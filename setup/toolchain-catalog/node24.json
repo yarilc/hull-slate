@@ -17,9 +17,12 @@
       "value": "/tmp/npm-cache"
     }
   },
+  "registries": [
+    "npm"
+  ],
   "notes": [
     "The runtime image's own Node.js 22 stays first on PATH; use this version through env.sh.",
-    "Dependency downloads are blocked unless the network policy allows the repository; keep dependencies in the workspace or use an unrestricted session."
+    "In mirror or provider mode, enable npm downloads with --container-mirror add npm (or an operator mirror profile) and select it via default or .sandbox-mirrors.json; npm_config_registry and npm_config_audit=false are set automatically."
   ],
   "check": [
     "node",

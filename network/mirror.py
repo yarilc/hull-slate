@@ -8,6 +8,7 @@ import re
 import socket
 import ssl
 import sys
+from typing import Optional
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
@@ -61,6 +62,7 @@ class Route:
     revision: str
     upstream: dict
     suffix: str
+    local_status: Optional[int] = None
 
     @property
     def url(self):
@@ -175,12 +177,21 @@ def cargo_route(parts):
     return '/'.join(parts)
 
 
-def go_module(parts, upstream):
+def decode_go_module(parts):
     if not parts or not all(GO_MODULE_SEGMENT.fullmatch(part) for part in parts):
         raise Rejected('go-module-denied')
-    module = re.sub(r'!([a-z])', lambda match: match[1].upper(), '/'.join(parts))
+    return re.sub(r'!([a-z])', lambda match: match[1].upper(), '/'.join(parts))
+
+
+def go_module(parts, upstream):
+    module = decode_go_module(parts)
     if not any(module == prefix or module.startswith(prefix + '/') for prefix in upstream['module_prefixes']):
         raise Rejected('go-module-denied')
+
+
+def go_module_ancestor(parts, upstream):
+    module = decode_go_module(parts)
+    return any(prefix.startswith(module + '/') for prefix in upstream['module_prefixes'])
 
 
 def go_route(parts, upstream):
@@ -208,6 +219,29 @@ def go_route(parts, upstream):
     if parts[-1] == 'list' or (dot and extension in ('info', 'mod', 'zip') and GO_VERSION.fullmatch(name)):
         return '/'.join(parts)
     raise Rejected('go-route-denied')
+
+
+def go_destination(name, identity, upstream, parts):
+    if parts[:2] == ['sumdb', 'sum.golang.org']:
+        suffix = go_route(parts, upstream)
+        if 'sumdb' in upstream:
+            if parts[2:] == ['supported']:
+                return Route(name, identity, upstream, suffix, local_status=200)
+            origin = upstream['sumdb']
+            actual = {**upstream, 'base_url': origin['base_url'],
+                      'addresses': origin.get('addresses'), 'sumdb_origin': True}
+            return Route(name, identity, actual, suffix.removeprefix('sumdb/sum.golang.org/'))
+        return Route(name, identity, upstream, suffix)
+    if parts[-1] == '@latest' or (len(parts) >= 3 and parts[-2:] == ['@v', 'list']):
+        try:
+            return Route(name, identity, upstream, go_route(parts, upstream))
+        except Rejected as error:
+            if str(error) == 'go-module-denied':
+                module_parts = parts[:-1] if parts[-1] == '@latest' else parts[:-2]
+                if go_module_ancestor(module_parts, upstream):
+                    return Route(name, identity, upstream, '/'.join(parts), local_status=404)
+            raise
+    return Route(name, identity, upstream, go_route(parts, upstream))
 
 
 ROUTES = {'rpm': rpm_route, 'maven': maven_route, 'pypi': pypi_route, 'npm': npm_route, 'cargo': cargo_route}
@@ -275,6 +309,8 @@ def route(target, profiles):
             suffix = route_parts(raw, ecosystem)
             if upstream['ecosystem'] == 'rpm' and upstream.get('artifact_bases'):
                 return split_rpm_route(name, identity, upstream, suffix)
+            if ecosystem == 'go':
+                return go_destination(name, identity, upstream, suffix)
             return Route(name, identity, upstream, primary_path(upstream, suffix))
     raise Rejected('mirror-upstream-unavailable')
 
@@ -420,7 +456,11 @@ def redirect_route(destination, location):
         raise Rejected('upstream-redirect-denied')
     ecosystem = destination.upstream['ecosystem']
     suffix = route_parts(target.path[len(base.path):], ecosystem)
-    if destination.upstream.get('artifact'):
+    if destination.upstream.get('sumdb_origin'):
+        if suffix == ['supported']:
+            raise Rejected('upstream-redirect-denied')
+        value = go_route(['sumdb', 'sum.golang.org', *suffix], destination.upstream).removeprefix('sumdb/sum.golang.org/')
+    elif destination.upstream.get('artifact'):
         value = rpm_artifact(suffix, destination.upstream.get('layout')) if ecosystem == 'rpm' else artifact_path(ecosystem, suffix)
     else:
         value = primary_path(destination.upstream, suffix)
@@ -576,11 +616,27 @@ class Client:
                 return
             if adapter == 'go':
                 try:
-                    if all(GO_VERSION.fullmatch(line) for line in data.decode('ascii').splitlines()):
-                        return
+                    if not all(GO_VERSION.fullmatch(line) for line in data.decode('ascii').splitlines()):
+                        raise Rejected('invalid-go-version-index')
                 except UnicodeDecodeError:
-                    pass
-                raise Rejected('invalid-go-version-index')
+                    raise Rejected('invalid-go-version-index') from None
+                if 'sumdb' in upstream:
+                    origin = upstream['sumdb']
+                    sumdb_upstream = {**upstream, 'base_url': origin['base_url'],
+                                      'addresses': origin.get('addresses'), 'sumdb_origin': True}
+                    sumdb_dest = Route(profile['name'], revision(profile), sumdb_upstream, 'latest')
+                    async with self.fetch(Request('GET', '', {}), sumdb_dest) as (sum_reader, sum_response):
+                        sum_status, _, _, _ = sum_response
+                        if sum_status != 200:
+                            raise Rejected(f'mirror-sumdb-http-{sum_status}')
+                        sum_data = await index_data(sum_reader, sum_response)
+                        try:
+                            sum_text = sum_data.decode('utf-8')
+                        except UnicodeDecodeError:
+                            raise Rejected('invalid-go-sumdb-index') from None
+                        if not sum_text.startswith('go.sum database tree\n'):
+                            raise Rejected('invalid-go-sumdb-index')
+                return
             if b'<!DOCTYPE' in data:
                 raise Rejected('invalid-repository-index')
             try:
@@ -592,6 +648,9 @@ class Client:
                 raise Rejected('invalid-repository-index')
 
     async def transfer(self, request, destination, sink, cache=None):
+        if destination.local_status is not None:
+            await sink(response_head((destination.local_status, {}, 0, False)))
+            return
         ecosystem = destination.upstream['ecosystem']
         metadata = (not destination.upstream.get('artifact') and (ecosystem == 'pypi' or
                     (ecosystem == 'npm' and not destination.suffix.endswith('.tgz')) or

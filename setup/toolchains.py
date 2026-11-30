@@ -1285,8 +1285,12 @@ through their env.sh or full paths until the next session.
 
 An eligible default toolchain can name operator-installed dependency mirror
 profiles in its recipe. Those profiles are selected at launch when the
-operator has enabled the mirror. Image-only and other non-default toolchains
-can list profile names for a workspace to request explicitly.
+operator has enabled the mirror (`mirror` or `provider` mode). Non-default
+and image-only toolchains list profile names for a workspace to request in
+`.sandbox-mirrors.json`. When matching mirror profiles are active, the launcher
+configures `GOPROXY`/`GOSUMDB`, `PIP_INDEX_URL`, `npm_config_registry`,
+`MAVEN_ARGS` (`/opt/sandbox-egress/client/maven-settings.xml`), and
+`/opt/sandbox-egress/client/cargo.toml` (pass `--config` to `cargo`).
 
 Toolchains may also provide container images. A session started while the
 library holds images has a private container engine: run the images with
@@ -1415,6 +1419,11 @@ def main(argv):
     if operation == 'add' and len(args) == 1:
         path = add(library, args[0], env)
         print('Added toolchain ' + path.name + ' to ' + str(library))
+        manifest = json.loads((path / 'toolchain.json').read_text())
+        if manifest.get('registries'):
+            print('Mirror profiles: ' + ', '.join(manifest['registries']))
+        for note in manifest.get('notes', ()):
+            print('Note: ' + note)
     elif operation == 'remove' and len(args) == 1:
         remove(library, args[0], env)
         print('Removed toolchain ' + args[0])

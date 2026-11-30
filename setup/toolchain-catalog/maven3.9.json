@@ -22,9 +22,12 @@
   "requires": [
     "java21"
   ],
+  "registries": [
+    "maven-central"
+  ],
   "notes": [
     "Maven prints a jansi native-library warning because /tmp is noexec; output is unaffected.",
-    "Dependency downloads are blocked unless the network policy allows the repository; keep dependencies in the workspace or use an unrestricted session."
+    "In mirror or provider mode, enable Maven Central downloads with --container-mirror add maven-central (or an operator mirror profile); MAVEN_ARGS then points Maven at /opt/sandbox-egress/client/maven-settings.xml automatically."
   ],
   "check": [
     "mvn",

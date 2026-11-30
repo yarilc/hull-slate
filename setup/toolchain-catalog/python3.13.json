@@ -17,9 +17,12 @@
       "value": "/tmp/pip-cache"
     }
   },
+  "registries": [
+    "pypi"
+  ],
   "notes": [
     "The runtime image's own python3 stays first on PATH; call python3.13 through env.sh and create virtual environments in the workspace, for example python3.13 -m venv .venv.",
-    "Dependency downloads are blocked unless the network policy allows the repository; keep dependencies in the workspace or use an unrestricted session."
+    "In mirror or provider mode, enable PyPI downloads with --container-mirror add pypi (or an operator mirror profile) and select it via default or .sandbox-mirrors.json; PIP_INDEX_URL is then configured automatically."
   ],
   "check": [
     "python3.13",

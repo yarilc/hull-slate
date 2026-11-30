@@ -1096,6 +1096,13 @@ class ToolchainTests(unittest.TestCase):
                     else:
                         self.assertTrue(source['url'].startswith('https://'))
                         self.assertRegex(source['sha256'], r'^[a-f0-9]{64}$')
+        expected_registries = {'go': ['go'], 'maven3.9': ['maven-central'], 'python3.13': ['pypi'],
+                               'node24': ['npm'], 'rust': ['crates-io']}
+        for toolchain, registries in expected_registries.items():
+            with self.subTest(catalog_mirror=toolchain):
+                self.assertEqual(recipes[toolchain].get('registries'), registries)
+                self.assertTrue(any('--container-mirror' in note for note in recipes[toolchain]['notes']))
+                self.assertFalse(any('use an unrestricted session' in note for note in recipes[toolchain]['notes']))
 
     # Verification
 
@@ -1250,11 +1257,27 @@ class ToolchainTests(unittest.TestCase):
         entries = {item['name']: item for item in self.index()['toolchains']}
         self.assertEqual(entries['base']['registries'], ['rpm'])
         self.assertEqual(entries['db']['registries'], ['image-rpm'])
-        self.assertIn('Mirror profiles: image-rpm', (self.library / 'toolchains.md').read_text())
+        guide = (self.library / 'toolchains.md').read_text()
+        self.assertIn('Mirror profiles: image-rpm', guide)
+        for token in ('GOPROXY', 'GOSUMDB', 'PIP_INDEX_URL', 'npm_config_registry', 'MAVEN_ARGS',
+                      '/opt/sandbox-egress/client/cargo.toml'):
+            self.assertIn(token, guide)
         lines, _ = toolchains.launch_env(self.library, BASE)
         self.assertEqual([item for item in lines if item[0] == 'registry'], [('registry', 'rpm')])
         lines, _ = toolchains.launch_env(self.library, 'docker.io/library/other@sha256:' + 'e' * 64)
         self.assertFalse([item for item in lines if item[0] == 'registry'])
+
+    def test_add_command_prints_mirror_profiles_and_notes(self):
+        source = self.archive_source(tool_archive(), strip_components=1)
+        recipe = self.recipe(schema=2, name='guided', sources=[source], registries=['maven-central'],
+                             notes=['Enable Maven Central with --container-mirror add maven-central.'])
+        output = io.StringIO()
+        with patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(output):
+            toolchains.main(['add', str(recipe)])
+        printed = output.getvalue()
+        self.assertIn('Added toolchain guided to ', printed)
+        self.assertIn('Mirror profiles: maven-central', printed)
+        self.assertIn('Note: Enable Maven Central with --container-mirror add maven-central.', printed)
 
     def test_launch_env_rejects_xdg_variables_in_the_index(self):
         # A wrapper may place its state with XDG variables; Podman keeps the last

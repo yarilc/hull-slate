@@ -49,9 +49,12 @@
       "value": "rust-lld"
     }
   },
+  "registries": [
+    "crates-io"
+  ],
   "notes": [
     "Builds target x86_64-unknown-linux-musl and link with rust-lld, because the runtime image has no C linker; crates with build scripts or procedural macros need a host C linker and fail.",
-    "Dependency downloads are blocked unless the network policy allows the repository; keep dependencies in the workspace or use an unrestricted session."
+    "In mirror or provider mode, enable crates.io downloads with --container-mirror add crates-io (or an operator mirror profile), then run cargo --config /opt/sandbox-egress/client/cargo.toml fetch|build."
   ],
   "check": [
     "cargo",

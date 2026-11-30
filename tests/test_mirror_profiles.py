@@ -60,6 +60,28 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(PolicyError):
                 profile(sample(artifact_bases=[{'base_url': url}]))
 
+    def test_go_sumdb_origin_is_validated_and_restricted_to_go(self):
+        go_value = sample(ecosystem='go', base_url='https://proxy.golang.org/',
+                          module_prefixes=['golang.org/x/text'],
+                          sumdb={'base_url': 'https://SUM.golang.org:443'})
+        parsed = profile(go_value)
+        self.assertEqual(parsed['upstreams'][0]['sumdb'], {'base_url': 'https://sum.golang.org/'})
+        lan_sumdb = sample(ecosystem='go', base_url='https://proxy.test/',
+                           module_prefixes=['example.test/mod'],
+                           sumdb={'base_url': 'https://sumdb.test/', 'addresses': ['192.168.5.4']})
+        self.assertEqual(profile(lan_sumdb)['upstreams'][0]['sumdb']['addresses'], ['192.168.5.4'])
+        with self.assertRaises(PolicyError):
+            profile(lan_sumdb, catalog=True)
+        for bad in (sample(sumdb={'base_url': 'https://sum.golang.org/'}),
+                    sample(ecosystem='go', base_url='https://proxy.test/', module_prefixes=['example.test/mod'],
+                           sumdb={'base_url': 'http://sum.golang.org/'}),
+                    sample(ecosystem='go', base_url='https://proxy.test/', module_prefixes=['example.test/mod'],
+                           sumdb='https://sum.golang.org/'),
+                    sample(ecosystem='go', base_url='https://proxy.test/', module_prefixes=['example.test/mod'],
+                           sumdb={'base_url': 'https://sum.golang.org/', 'extra': 1})):
+            with self.subTest(bad=bad), self.assertRaises(PolicyError):
+                profile(bad)
+
 
 class LibraryTests(unittest.TestCase):
     def setUp(self):
@@ -101,16 +123,27 @@ class LibraryTests(unittest.TestCase):
         self.assertIn('public\tavailable', self.run_command('list'))
 
     def test_release_catalog_uses_reviewed_public_rpm_prefixes(self):
+        directory = ROOT / 'setup/mirror-catalog'
+        files = sorted('setup/mirror-catalog/' + path.name for path in directory.glob('*.json'))
+        self.assertEqual(sorted(MIRROR_CATALOG), files)
         self.assertLessEqual(set(MIRROR_CATALOG), set(MANIFEST))
         for relative in MIRROR_CATALOG:
             path = ROOT / relative
             (self.catalog / path.name).write_bytes(path.read_bytes())
         available = mirrors.profiles(self.catalog, catalog=True)
-        self.assertEqual(set(available), {'rocky9', 'al2023'})
+        self.assertEqual(set(available), {'rocky9', 'al2023', 'maven-central', 'pypi', 'npm', 'crates-io'})
+        for item in available.values():
+            self.assertIs(item['default'], False)
         self.assertEqual([item['id'] for item in available['rocky9']['upstreams']], ['baseos', 'appstream', 'extras'])
         self.assertEqual(available['al2023']['revision'], '2023.12.20261120-x86_64')
         self.assertEqual(available['al2023']['upstreams'][0]['artifact_bases'],
                          [{'base_url': 'https://cdn.amazonlinux.com/al2023/blobstore/'}])
+        self.assertEqual(available['maven-central']['upstreams'][0]['base_url'], 'https://repo1.maven.org/maven2/')
+        self.assertEqual(available['pypi']['upstreams'][0]['artifact_bases'],
+                         [{'base_url': 'https://files.pythonhosted.org/packages/'}])
+        self.assertEqual(available['npm']['upstreams'][0]['probe_path'], 'ms')
+        self.assertEqual(available['crates-io']['upstreams'][0]['artifact_bases'],
+                         [{'base_url': 'https://static.crates.io/crates/'}])
 
     def test_invalid_replacement_preserves_installed_profile(self):
         source = self.write(self.base / 'local.json', sample())
@@ -155,9 +188,10 @@ class LibraryTests(unittest.TestCase):
                    {'profiles': ['project-only', 'a-default', 'project-only', 'unknown']})
         mounts = [self.project, self.state]
         with redirect_stderr(io.StringIO()) as diagnostics:
-            snapshot = mirrors.selection_snapshot(self.project, mounts, ['toolchain-only'], self.env)
+            snapshot = mirrors.selection_snapshot(self.project, mounts, ['toolchain-only', 'uninstalled-toolchain'], self.env)
         self.assertEqual(list(snapshot['profiles']), ['a-default', 'z-default', 'project-only', 'toolchain-only'])
         self.assertIn('profile unknown is not installed', diagnostics.getvalue())
+        self.assertNotIn('uninstalled-toolchain', diagnostics.getvalue())
         self.assertIn('mirror profile=project-only revision=1 ', diagnostics.getvalue())
         self.run_command('remove', 'project-only')
         self.assertIn('project-only', snapshot['profiles'])
