@@ -97,7 +97,9 @@ class SetupWrapperTests(unittest.TestCase):
                   ('Network mode', value['network'])]
         if value['network'] == 'provider':
             result += [('Acknowledge that allowed provider hosts', 'yes')]
-        if value['network'] != 'offline' and PROFILE.auth:
+        elif value['network'] == 'mirror':
+            result += [('Acknowledge that approved mirror upstreams', 'yes')]
+        if value['network'] not in ('offline', 'mirror') and PROFILE.auth:
             result += [('Authentication method', value['auth'])]
         result += [('State mode', 'isolated'), ('Private isolated state directory', str(self.base / 'state'))]
         if PROFILE.approval_bypass_env:
@@ -106,7 +108,7 @@ class SetupWrapperTests(unittest.TestCase):
                    ('Agent CPU limit', ''), ('Agent process limit', ''), ('Session lifetime in seconds', ''),
                    ('Trust a host CA bundle', 'no'),
                    ('Managed launch command path', value['command']), ('Podman launch endpoint', value['endpoint'])]
-        if value['network'] == 'provider':
+        if value['network'] in ('provider', 'mirror'):
             result += [('Private native egress runtime directory', str(self.base / 'egress'))]
         return result
 
@@ -264,8 +266,8 @@ class SetupWrapperTests(unittest.TestCase):
         # the shared helper validates the installation later.
         (release / 'network/bin').mkdir(mode=0o700, exist_ok=True)
         (release / 'network/bin/guard.sha256').write_text('c' * 64 + '\n')
-        for mode in ('offline', 'provider', 'unrestricted'):
-            saved = self.value | {'network': mode, 'auth': 'none' if mode == 'offline' else PROVIDER_METHOD,
+        for mode in ('offline', 'mirror', 'provider', 'unrestricted'):
+            saved = self.value | {'network': mode, 'auth': 'none' if mode in ('offline', 'mirror') else PROVIDER_METHOD,
                                  'endpoint': 'default' if mode != 'unrestricted' else 'local',
                                  'state_dir': str(self.base / 'state'),
                                  'runtime_dir': str(self.base / 'egress'),
@@ -282,12 +284,12 @@ class SetupWrapperTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertEqual(result.stdout, '')
                     # The empty override selects the provider default, never the saved mode;
-                    # a saved offline mode has no provider settings, so that needs setup.
-                    if override == '' and mode == 'offline':
+                    # saved offline and mirror modes have no provider settings, so that needs setup.
+                    if override == '' and mode in ('offline', 'mirror'):
                         self.assertIn('setup required: provider sessions', result.stderr)
                         self.assertFalse(self.calls())
                     elif override == 'invalid':
-                        self.assertIn('must be offline, provider, or unrestricted', result.stderr)
+                        self.assertIn('must be offline, mirror, provider, or unrestricted', result.stderr)
                         self.assertFalse(self.calls())
                     else:
                         # Deliberately fail the first engine query: reaching it

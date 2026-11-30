@@ -101,7 +101,7 @@ Session containers SHALL carry the ownership label `io.opencode-container.sessio
 - **THEN** the wrapper exits with status 1 and names the variable before any engine query or state creation
 
 ### Requirement: Explicit network mode admission
-Direct invocations of `opencode-container.sh` without a network mode SHALL apply OpenCode's provider default only when provider settings are present; otherwise they SHALL exit with status 1 and setup guidance before any engine call, state creation, or image operation. Options and environment variables other than `--container-help`, `--container-setup`, and `--container-toolchain` SHALL NOT bypass this gate.
+Direct invocations of `opencode-container.sh` without a network mode SHALL apply OpenCode's provider default only when provider settings are present; otherwise they SHALL exit with status 1 and setup guidance before any engine call, state creation, or image operation. Explicit `mirror` launches without private egress runtime and immutable proxy image settings SHALL likewise stop with setup guidance. Only `--container-help`, `--container-setup`, `--container-toolchain` and `--container-mirror` SHALL bypass this gate.
 
 #### Scenario: Existing invocation without a mode
 - **WHEN** a user runs `opencode-container.sh` with no `OPENCODE_CONTAINER_NETWORK` and no provider settings, interactively or with redirected input
@@ -121,8 +121,12 @@ Direct invocations of `opencode-container.sh` without a network mode SHALL apply
 - **THEN** it receives the same setup-required refusal
 - **AND** files in the current directory never admit the launch
 
+#### Scenario: Mirror command without a mode
+- **WHEN** `--container-mirror list` runs with no `OPENCODE_CONTAINER_NETWORK` and no provider settings
+- **THEN** the host mirror library command runs without engine queries or session startup
+
 ### Requirement: Restricted launches require current local qualification
-Before ordinary offline or provider execution, the wrapper SHALL validate a protected successful qualification report matching the current host, engine and enforcement inputs. The check SHALL use the mode the launcher resolved, including the provider default. Missing or mismatched evidence SHALL stop startup with requalification guidance. A report SHALL NOT replace per-launch engine, protected-path, guard, policy or readiness checks. Unrestricted launches and help SHALL NOT require it.
+Before ordinary offline, mirror or provider execution, the wrapper SHALL validate a protected successful qualification report matching the current host, engine and enforcement inputs. The check SHALL use the mode the launcher resolved, including the provider default. Missing or mismatched evidence SHALL stop startup with requalification guidance. A report SHALL NOT replace per-launch engine, protected-path, guard, policy or readiness checks. Unrestricted launches and help SHALL NOT require it.
 
 #### Scenario: Changed environment or artifacts
 - **WHEN** boot, engine version, backend or endpoint, effective security policy, guard or code, launcher core or agent part, runtime or proxy image identity, hardening, gate revision or selected mode, profile or policy differs from the report
@@ -142,6 +146,10 @@ Before ordinary offline or provider execution, the wrapper SHALL validate a prot
 - **WHEN** the operator runs `--container-qualify` without a current report
 - **THEN** only the protected gate fixtures run through normal confinement and resource preparation
 - **AND** no supplied application command or writable fixture can execute through the report-check exception
+
+#### Scenario: Explicit mirror mode requires qualification
+- **WHEN** an operator launches with `OPENCODE_CONTAINER_NETWORK=mirror` without a matching mirror qualification report
+- **THEN** startup fails before application execution and requests `--container-qualify`
 
 ### Requirement: Consistent restricted prerequisite decisions
 Restricted startup and qualification SHALL use the same protected platform eligibility rules and diagnostic categories. Malformed or unavailable engine or platform evidence SHALL fail closed. The rules SHALL keep launch endpoint verification and SHALL NOT reject SELinux or AppArmor merely for being enabled.
@@ -233,13 +241,13 @@ Every read-only engine query (`info`, `version`, `ps`, image and container exist
 - **THEN** the wrapper stops after the query timeout with the query's diagnostic and creates no container
 
 ### Requirement: First-user setup guidance
-README, wrapper help and setup guidance SHALL name `--container-setup` as the first step for new users. They SHALL explain the managed launcher and the explicit operator alternative. They SHALL state that provider is the default mode, and that offline sessions cannot reach any model provider.
+README, wrapper help and setup guidance SHALL name `--container-setup` as the first step for new users. They SHALL explain the managed launcher and the explicit operator alternative. They SHALL state that provider is the default mode, and that offline and mirror sessions cannot reach any model provider.
 
 #### Scenario: User follows first-run guidance
 - **WHEN** a new user reads the help or the README
 - **THEN** they find how to run setup and then use its managed launcher
-- **AND** they learn that offline cannot reach any model provider and that no unrestricted fallback is automatic
+- **AND** they learn that offline and mirror modes cannot reach any model provider and that no unrestricted fallback is automatic
 
 #### Scenario: Operator chooses a mode explicitly
 - **WHEN** an operator reads the guidance
-- **THEN** it explains that `OPENCODE_CONTAINER_NETWORK` selects offline, provider or unrestricted, that builds need `OPENCODE_CONTAINER_MAINTENANCE=1`, and that selecting a mode does not prove restricted readiness
+- **THEN** it explains that `OPENCODE_CONTAINER_NETWORK` selects offline, mirror, provider or unrestricted, that builds need `OPENCODE_CONTAINER_MAINTENANCE=1`, and that selecting a mode does not prove restricted readiness

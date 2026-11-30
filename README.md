@@ -4,8 +4,10 @@
 preserving the workspace and OpenCode configuration between sessions. The
 image filesystem is read-only, with a writable workspace, private OpenCode XDG
 state and explicit temporary storage. Every launch runs in one network mode:
-`provider` (the default; only the exact hosts of one provider profile),
-`offline` or `unrestricted`; see [Network modes](#network-modes). Sessions never
+`provider` (the default; only the exact hosts of one provider profile plus any
+active read-only dependency mirrors), `mirror` (read-only operator-approved
+dependency mirrors with no model provider), `offline` or `unrestricted`; see
+[Network modes](#network-modes). Sessions never
 receive a host Podman socket; when the toolchain library holds container images,
 each session gets a private, rootless container engine for container-based tests
 ([Container tests](#container-tests)).
@@ -82,16 +84,19 @@ Linux/WSL user who will use the sandbox:
 bash ./opencode-container.sh --container-setup
 ```
 
-Setup asks for the network mode (default `provider`), the API-key method
-(`anthropic`, `openai`, `openrouter` or `opencode-zen`), shared or isolated
+Setup asks for the network mode (default `provider`, or `mirror`, `offline` or
+`unrestricted`), the API-key method
+(`anthropic`, `openai`, `openrouter` or `opencode-zen`) for online modes, shared or isolated
 state, YOLO, CA trust, budgets and lifetime. It discloses the
-residual exfiltration risk of provider mode, prepares the runtime image, the
+residual exfiltration risk of provider mode (or request visibility in mirror
+mode), prepares the runtime image, the
 session container engine image (`localhost/opencode-cli-engine:latest`) and, in
-restricted modes, the guard and proxy image under explicit maintenance consent,
+restricted modes, the guard and egress/mirror proxy image under explicit maintenance consent,
 installs a protected release, saves schema 3 preferences (migrating saved
 schema 1/2 delegation preferences automatically), qualifies it and runs a
 credential-free smoke check. It never stores a key; provider mode
-ends with `Authentication pending` and the variable to supply. Afterward, launch
+ends with `Authentication pending` and the variable to supply, while offline
+and mirror modes report authentication as not applicable. Afterward, launch
 from a workspace with the managed command, by default
 `~/.local/bin/opencode-container`. See [docs/setup.md](docs/setup.md).
 
@@ -133,6 +138,7 @@ Building the image, including the first build, needs exact
 | `--container-shell` | bypass the OpenCode entrypoint and open `/bin/bash` with the remaining arguments, for example `--container-shell -c 'make test'`; YOLO never applies |
 | `--container-git-worktree` | expose the physical current directory's entire immediate parent read/write, retaining the original physical working directory and naming basename |
 | `--container-toolchain` | manage the shared read-only toolchain library; must be the first argument (see [Toolchains](#toolchains)) |
+| `--container-mirror` | manage the shared dependency mirror profile library (`add <profile.json\|name> \| list \| remove <name> \| verify [<name>]`); must be the first argument (see [Dependency mirror profiles](docs/setup.md#dependency-mirror-profiles)) |
 | `--container-help` | wrapper help without engine or state side effects |
 
 Normal `--help` remains an OpenCode argument. Other OpenCode arguments keep
@@ -148,7 +154,8 @@ image contains no user name, UID, GID or entrypoint script. A missing image is
 built on launch only with exact `OPENCODE_CONTAINER_MAINTENANCE=1`; without it
 the wrapper stops before any build or pull. Every image carries a
 `build-inputs-hash` label over `Containerfile`, `.containerignore`,
-`network/relay.py` and `network/mux.py`; a launch refuses an image built from
+`network/relay.py` and `network/mux.py` (the recipe copies `network/relay.py`,
+`network/mux.py` and `network/revisions.py` into `/opt/sandbox-egress/`); a launch refuses an image built from
 other inputs, or without the label, and names the rebuild command. Restricted
 launches run the immutable image ID resolved at launch.
 
@@ -194,7 +201,7 @@ Values remain visible to container processes and engine inspection. `HOME`,
 (when library images are present) the session engine endpoint (`CONTAINER_HOST`
 and `DOCKER_HOST`) are deliberate nonsecret assignments; `--env-host`
 is never used. Unrestricted sessions run with `--init` and see their container
-name as `CONTAINER_NAME`. In offline and provider sessions the confined guard
+name as `CONTAINER_NAME`. In offline, mirror and provider sessions the confined guard
 plays the role of `--init`: Ctrl+C and the shutdown signals reach OpenCode, and
 the session ends with OpenCode's status. Three sources are forwarded:
 
@@ -254,11 +261,16 @@ networking.
 | Mode | Agent network | Session container engine |
 | --- | --- | --- |
 | `offline` | Own loopback, pipes and connected socket pairs only; no model provider is reachable | Private rootless engine when library holds images (offline network); `OPENCODE_CONTAINER_PODMAN=1` refused |
-| `provider` (default) | As offline, plus the exact HTTPS hosts of one protected provider profile through an external proxy | Private rootless engine when library holds images (provider boundary); `OPENCODE_CONTAINER_PODMAN=1` refused |
+| `mirror` | As offline, plus read-only operator-approved dependency repositories through the confined loopback mirror (`http://127.0.0.1:18081/mirror/`); no model provider is reachable | Private rootless engine when library holds images (mirror boundary); `OPENCODE_CONTAINER_PODMAN=1` refused |
+| `provider` (default) | As offline, plus the exact HTTPS hosts of one protected provider profile (CONNECT with TLS SNI binding) and any active read-only dependency mirrors | Private rootless engine when library holds images (provider boundary); `OPENCODE_CONTAINER_PODMAN=1` refused |
 | `unrestricted` (explicit only) | Ordinary runtime networking | Private rootless engine when library holds images (session network); `OPENCODE_CONTAINER_PODMAN=1` refused |
 
+Manage dependency mirror profiles on the host with
+`opencode-container --container-mirror list|add|remove|verify`; see
+[Dependency mirror profiles](docs/setup.md#dependency-mirror-profiles).
+
 The restricted implementation is shared with `sandbox-container` and copied
-unchanged from its tag `sandbox-ref-36`; see
+unchanged from its tag `sandbox-ref-37`; see
 [docs/network-contract.md](docs/network-contract.md) and
 [network/README.md](network/README.md).
 
@@ -269,7 +281,7 @@ isolated home.
 
 ### Restricted prerequisites and qualification
 
-Offline and provider modes require:
+Offline, mirror and provider modes require:
 - host Python 3;
 - a same-host Unix rootless Podman >= 4.9 service with Netavark;
 - the standard OCI seccomp profile and usable Landlock ABI >= 3;
@@ -318,13 +330,13 @@ Provider mode needs:
 
 The profile selects the only forwarded credential.
 `OPENCODE_CONTAINER_PROVIDER` must be unset, `none` or the matching provider,
-and `OPENAI_BASE_URL` is never forwarded. Offline sessions forward no provider
+and `OPENAI_BASE_URL` is never forwarded. Offline and mirror sessions forward no provider
 variable. Use API keys: from the environment, or stored with
 `opencode auth login`. `OPENCODE_CONTAINER_ENV_VARS` cannot forward another
 profile's key in provider mode. Browser-callback and OAuth logins, cloud providers,
 custom `baseURL` values and local model servers have no profile.
 
-Offline and provider sessions set `OPENCODE_DISABLE_AUTOUPDATE`,
+Offline, mirror and provider sessions set `OPENCODE_DISABLE_AUTOUPDATE`,
 `OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_DISABLE_LSP_DOWNLOAD`,
 `OPENCODE_DISABLE_MODELS_FETCH` and `OPENCODE_DISABLE_SHARE` to `1` after
 forwarding. Writable configuration cannot re-enable these features. The
@@ -337,7 +349,7 @@ logs a warning.
 Plugins need `unrestricted` mode. OpenCode installs every plugin named in its
 configuration from `registry.npmjs.org` when a session starts. No profile allows
 that host, and none will: it would let the agent download and publish arbitrary
-packages. In `provider` and `offline` mode, a configuration that names plugins
+packages. In `provider`, `mirror` and `offline` mode, a configuration that names plugins
 can stall the session at startup without showing the TUI. The sanitized
 diagnostics printed when the session ends then list `policy-denied` entries for
 `registry.npmjs.org:443`.
@@ -350,7 +362,7 @@ fresh state started normally.
 If you use plugins, manage the switch between modes yourself, and keep a
 separate state for each:
 
-- **Restricted sessions** (`provider`, `offline`) use a configuration without
+- **Restricted sessions** (`provider`, `mirror`, `offline`) use a configuration without
   plugins: the shared state, or an isolated one.
 - **Plugin sessions** use `unrestricted` with their own isolated state. That
   state holds the plugin configuration and the installed packages.
@@ -378,6 +390,12 @@ Limits:
   the allowed host (`api.anthropic.com`, `api.openai.com`, `openrouter.ai` or
   `opencode.ai`) with a foreign key or account. Only offline removes this
   channel.
+- **Mirror request visibility.** In `mirror` and `provider` sessions with active
+  mirror profiles, clients use HTTP on the confined loopback endpoint
+  (`http://127.0.0.1:18081/mirror/`) and the trusted mirror connects over
+  verified HTTPS to each approved upstream. Approved upstreams can observe
+  allowed request paths and timing; only `offline` removes all external
+  channels.
 - **Opaque application routing.** Matching SNI does not prove exclusive
   communication with your account. TLS 1.2 renegotiation is not inspected.
 - **Hosted tools.** Provider-hosted tools such as web search run at the
@@ -455,7 +473,7 @@ preferences and images are installed there, in
 `~/.local/lib/opencode-container`. Its output leaves out the Linux shell
 guidance; the entry prints how to start sessions. Setup finds the machine's
 own Podman service, so it offers provider networking, the default, with the
-four API key methods, and offline and unrestricted networking, as on Linux.
+four API key methods, plus mirror, offline and unrestricted networking, as on Linux.
 
 Every method uses an API key. Set `$env:ANTHROPIC_API_KEY = '...'` in
 PowerShell before `opencode-container.ps1`, or `OPENAI_API_KEY`,
@@ -504,7 +522,7 @@ process budget uses the process rlimit, as the launch notices state (see
 
 | Variable | Meaning |
 | --- | --- |
-| `OPENCODE_CONTAINER_NETWORK` | `provider`, `offline` or `unrestricted` for one launch (default: the mode setup saved); a restricted mode needs a setup that prepared it |
+| `OPENCODE_CONTAINER_NETWORK` | `provider`, `mirror`, `offline` or `unrestricted` for one launch (default: the mode setup saved); a restricted mode needs a setup that prepared it |
 | `OPENCODE_CONTAINER_WSL_DISTRO` | WSL distribution (default `podman-machine-default`) |
 | `OPENCODE_CONTAINER_WSL_USER` | user in the distribution (default `user`) |
 | `OPENCODE_CONTAINER_WSL_INSTALLATION` | absolute installation path in the distribution, when setup used another one |
@@ -620,6 +638,12 @@ opencode-container --container-toolchain list
 - **Network:** pulls and downloads run inside the machine. On a network that
   re-signs TLS, they trust the CA that `podman machine set --import-native-ca`
   adds to the machine (see [Trusting a host CA on Windows](#trusting-a-host-ca-on-windows)).
+- **Dependency mirror profiles:** `--container-mirror add|list|remove|verify`
+  runs through `opencode-container.ps1` the same way, storing the installed
+  library in protected native storage inside the machine
+  (`~/.local/share/sandbox-mirrors`). Operator profile JSON files may reside on
+  a mounted Windows drive outside the workspace, widened worktree, state and
+  entry directories (see [Dependency mirror profiles](docs/setup.md#dependency-mirror-profiles)).
 
 ### Install as a command
 
@@ -983,6 +1007,7 @@ or kept and reviewed by the operator outside writable mounts:
 | `env` | variables: `{"toolchain": "<relative path>"}` or `{"value": "<literal>"}` |
 | `requires` | other toolchains whose environment is loaded first |
 | `notes` | short instructions shown to the agent in `toolchains.md` |
+| `registries` | optional list of installed dependency mirror profile names to activate in `mirror`/`provider` sessions when the toolchain is an eligible default |
 | `check` | command run in the runtime image before the toolchain is accepted |
 | `default` | `true` adds the toolchain to new sessions' environment (`false` required for image-only recipes) |
 
@@ -1018,9 +1043,13 @@ or kept and reviewed by the operator outside writable mounts:
   only the four OpenCode directories below it persist. Point caches to `/tmp`
   with literal values. Recipes shared with other wrappers keep notes such as
   `GOTMPDIR` under the workspace, because `/tmp` is `noexec` in some of them.
-- **Dependency downloads** (Maven, npm, pip, Cargo, Go modules) need network
-  access that provider and offline modes do not grant. Provide dependencies in
-  the workspace, or use an unrestricted session.
+- **Dependency downloads** (RPM/DNF, Maven, pip, npm, Cargo, Go modules) in
+  restricted sessions can use the read-only dependency mirror in `mirror` or
+  `provider` mode (`--container-mirror`, see
+  [Dependency mirror profiles](docs/setup.md#dependency-mirror-profiles));
+  `offline` sessions have no external access, so provide dependencies in the
+  workspace or switch to `mirror`/`provider` with an approved profile (or
+  `unrestricted`).
 
 #### Images
 
@@ -1100,8 +1129,9 @@ least one image toolchain, every session instead gets a private, rootless
 Podman engine of its own (`localhost/opencode-cli-engine:latest`), in every
 network mode. The engine shares the session's network namespace, so its
 containers have the session's egress: an offline session's containers reach
-nothing outside, and a provider session's containers reach only what the proxy
-policy allows. The session reaches its engine at
+nothing outside, a mirror session's containers reach only active dependency
+mirrors via `--network=host` (never `--network=none`), and a provider session's
+containers reach only what the proxy policy and active dependency mirrors allow. The session reaches its engine at
 `CONTAINER_HOST=tcp://127.0.0.1:2375`, also given as `DOCKER_HOST` for
 Docker-API clients such as Testcontainers. The engine runs the library's images
 offline by their pinned references, mounts only the workspace (at the same
@@ -1226,9 +1256,10 @@ they pull the exact base first, then run with `--pull=never` and the docker
 format, without a timeout.
 
 The sole `.containerignore` defaults to denying all inputs and allows only root
-`Containerfile` and `.containerignore`; the image needs no local COPY input.
-Update this allowlist deliberately for any future local input; nested
-lookalikes, credentials, state and unrelated files must remain excluded.
+`Containerfile`, `.containerignore`, `network/relay.py`, `network/mux.py` and
+`network/revisions.py`. Update this allowlist deliberately for any future local
+input; nested lookalikes, credentials, state and unrelated files must remain
+excluded.
 
 ### Updating pinned image inputs
 
@@ -1291,7 +1322,7 @@ them; never indiscriminately remove other managed sessions.
 ## Shared sandbox components and the agent profile
 
 `network/`, `setup/`, `launcher/` and the shared tests come unchanged from the
-reference repository `sandbox-container` (tag `sandbox-ref-36`) and are shared
+reference repository `sandbox-container` (tag `sandbox-ref-37`) and are shared
 with the Claude, Codex, Antigravity and Pi wrappers. They contain no
 OpenCode-specific names. `launcher/core.sh` is the whole launcher:
 `opencode-container.sh` is the thin entry script every wrapper shares, and
@@ -1310,6 +1341,7 @@ in `sandbox-container`):
 
 The shared launcher tests (`tests/test_launcher.py`, with the fake engine
 `tests/fake_podman.py`, plus `tests/test_engine.py`, `tests/test_toolchains.py`,
+`tests/test_dependency_mirror.py`, `tests/test_mirror_profiles.py`,
 `tests/test_windows_bootstrap.py` and `tests/test_windows_enter.py`) run the
 shared components against fixture agent parts; `tests/test_wrapper.py` and
 `tests/test_setup_wrapper.py` cover only OpenCode's part. Every other

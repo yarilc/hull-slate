@@ -18,13 +18,16 @@
 `test_tls_client_hello.py`, `test_tls_proxy.py`, `test_platform.py`,
 `test_qualification.py`, `test_guard.py`, `test_session.py`,
 `test_network_feasibility.py`, `test_toolchains.py`, `test_engine.py`,
+`test_dependency_mirror.py`, `test_mirror_profiles.py`,
 `test_windows_bootstrap.py`, `test_windows_enter.py`, `guard_terminal_probe.py`,
 `tests/windows/shim_tests.ps1` and their fixtures) are copied unchanged from
-`sandbox-container` at tag `sandbox-ref-36`. Never edit them here, and never add
+`sandbox-container` at tag `sandbox-ref-37`. Never edit them here, and never add
 an agent identifier (`opencode`, `anthropic`, `openai`, `openrouter`) to them.
 The shared `setup/toolchains.py` (with `setup/toolchain-catalog/`) manages the
 operator toolchain library, mounted read-only at `/toolchains`, and its
-read-only `.images` store; `setup/engine.py` and `launcher/engine/` define the
+read-only `.images` store; `setup/mirrors.py` (with `setup/mirror-catalog/`)
+manages the operator dependency mirror library (`--container-mirror`, shared at
+`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors`); `setup/engine.py` and `launcher/engine/` define the
 private per-session container engine for image toolchains. The launcher owns
 only their dispatch, mounts, lifecycle and environment. Fix a defect in
 `sandbox-container` first, then copy the files again and update the manifest in
@@ -150,7 +153,7 @@ Use concise imperative subjects. Keep commits focused. PRs should explain behavi
 - Host Podman delegation is removed in every mode. Exact `OPENCODE_CONTAINER_PODMAN=1` stops every launch and build-only operation before engine queries with migration guidance pointing to image toolchains (`--container-toolchain add`); other values and `OPENCODE_CONTAINER_PODMAN_SOCKET` are ignored. No session ever receives a host Podman socket. When the mounted toolchain library contains at least one image toolchain, the launcher starts a private, session-owned rootless Podman engine (`localhost/opencode-cli-engine:latest`) sharing the session's network namespace, reachable only on `CONTAINER_HOST=tcp://127.0.0.1:2375` (`DOCKER_HOST` set to the same endpoint), mounting only the workspace (or worktree parent) and the read-only `.images` store, and declaring `SETUID,SETGID,SYS_CHROOT,CHOWN` in `io.containers.capabilities`. Without library images (or with `OPENCODE_CONTAINER_TOOLCHAINS=0`), no engine starts and both `CONTAINER_HOST` and `DOCKER_HOST` are unset.
 - Preserve host security policy: no SELinux label disabling or automatic relabeling on session containers. Reject failed, incomplete, extra-record, or CR-containing engine responses, preserving trailing records and query status.
 - Preserve the host workspace at the same absolute path inside the container (and session engine) so nested containers can bind it correctly.
-- An unset or empty `OPENCODE_CONTAINER_NETWORK` selects `provider`, which needs the provider settings or stops with setup guidance; never fall back to unrestricted networking after a restricted failure. Refuse exact `OPENCODE_CONTAINER_PODMAN=1` in every mode. Every image build needs exact `OPENCODE_CONTAINER_MAINTENANCE=1`. Restricted modes never forward host proxy or CA variables, forward only the network profile's credential and set the protected `OPENCODE_DISABLE_*` values after forwarding.
+- An unset or empty `OPENCODE_CONTAINER_NETWORK` selects `provider`, which needs the provider settings or stops with setup guidance; explicit `mirror` serves read-only operator-approved dependency repositories over the confined loopback mirror without provider CONNECT (`provider` also serves active mirror profiles alongside CONNECT tunnels over multiplex protocol v2, `GUARD_REVISION` `abi3-seccomp-mux-v2`); never fall back to unrestricted networking after a restricted failure. Refuse exact `OPENCODE_CONTAINER_PODMAN=1` in every mode. Every image build needs exact `OPENCODE_CONTAINER_MAINTENANCE=1`. Restricted modes (`offline`, `mirror`, `provider`) never forward host proxy or CA variables, forward only the network profile's credential in `provider` mode (none in `offline` or `mirror`), and set the protected `OPENCODE_DISABLE_*` values after forwarding.
 - Keep the root filesystem read-only. Only the workspace and OpenCode state directories are host-writable. `.agents` and `/etc/opencode` are read-only mounts only on exact `OPENCODE_CONTAINER_AGENTS_DIR=1` / `OPENCODE_CONTAINER_SYSTEM_CONFIG=1`; never mount `~/.claude` or another agent's state.
 - Keep `native.exec_tmp: true` in the profile, so `/tmp` and the shared-state home stay executable: OpenTUI extracts a shared library there and loads it at startup.
 - Keep `--cap-drop=all`, `no-new-privileges`, the pinned image inputs and by-name forwarding on every session container; never add `--privileged` or add a capability back. Only the separate session engine container applies the fixed reference exceptions in `launcher/core.sh` and `setup/engine.py`.
@@ -174,7 +177,7 @@ The host must provide GNU coreutils `timeout` for bounded session cleanup. Use `
 
 ### Image inspection and build context
 
-Keep the pinned versions in `Containerfile` (`OPENCODE_VERSION=1.19.5`, `OPENSPEC_VERSION=2.0.0`) and the base digest; change them only through the README "Updating pinned image inputs" procedure, re-reading the OpenCode provider metadata and permission merge behavior. `OPENCODE_CONTAINER_IMAGE` overrides the image name; builds pass no build arguments. Only image-exists status 1 triggers an automatic build, and only under exact `OPENCODE_CONTAINER_MAINTENANCE=1`; other engine/storage errors stop startup. Explicit refresh still performs all preflights first. Builds use the wrapper's physical recipe directory. The sole `.containerignore` defaults to denying all inputs and allows only root `Containerfile`, `.containerignore`, `network/relay.py` and `network/mux.py`. Update this allowlist deliberately for any future local COPY input; nested lookalikes, credentials, state and unrelated files must remain excluded.
+Keep the pinned versions in `Containerfile` (`OPENCODE_VERSION=1.19.5`, `OPENSPEC_VERSION=2.0.0`) and the base digest; change them only through the README "Updating pinned image inputs" procedure, re-reading the OpenCode provider metadata and permission merge behavior. `OPENCODE_CONTAINER_IMAGE` overrides the image name; builds pass no build arguments. Only image-exists status 1 triggers an automatic build, and only under exact `OPENCODE_CONTAINER_MAINTENANCE=1`; other engine/storage errors stop startup. Explicit refresh still performs all preflights first. Builds use the wrapper's physical recipe directory. The sole `.containerignore` defaults to denying all inputs and allows only root `Containerfile`, `.containerignore`, `network/relay.py`, `network/mux.py` and `network/revisions.py`. Update this allowlist deliberately for any future local COPY input; nested lookalikes, credentials, state and unrelated files must remain excluded.
 
 ### Session lifecycle
 
