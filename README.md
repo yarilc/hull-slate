@@ -269,10 +269,19 @@ Manage dependency mirror profiles on the host with
 `opencode-container --container-mirror list|add|remove|verify`; see
 [Dependency mirror profiles](docs/setup.md#dependency-mirror-profiles).
 
+The catalog offers opt-in profiles for Maven Central, PyPI, npm and
+crates.io. Go uses an operator profile with approved module prefixes and can
+use a separate HTTPS checksum database origin while keeping checksum
+verification enabled. See the
+[Go profile example](docs/setup.md#public-go-proxy-and-checksum-database).
+
 The restricted implementation is shared with `sandbox-container` and copied
-unchanged from its tag `sandbox-ref-37`; see
+unchanged from its tag `sandbox-ref-38`; see
 [docs/network-contract.md](docs/network-contract.md) and
 [network/README.md](network/README.md).
+
+After adopting `sandbox-ref-38`, rerun guided setup and approve refreshing
+the prepared images to update the proxy and its qualification.
 
 Shared state always uses the fixed paths under `$HOME` (see
 [Mounts and security](#mounts-and-security)); `OPENCODE_CONTAINER_CONFIG_DIR`
@@ -1102,12 +1111,26 @@ sources:
 | `python3.13` | 3.13.18 | python-build-standalone `20261110` `install_only` archive from GitHub | no | the image's `python3` stays first; virtual environments in the workspace |
 | `rust` | 1.100.0 | `rustc`, `cargo` and `rust-std` (host and `x86_64-unknown-linux-musl`) archives from `static.rust-lang.org` | yes | target `x86_64-unknown-linux-musl` linked by `rust-lld`; crates with build scripts or procedural macros fail |
 
+The language recipes suggest these mirror profiles.
+
+| Toolchain | Mirror profile |
+| --- | --- |
+| `maven3.9` | `maven-central` |
+| `go` | `go` (operator profile) |
+| `node24` | `npm` |
+| `python3.13` | `pypi` |
+| `rust` | `crates-io` |
+
+Re-add a catalog toolchain with `opencode-container --container-toolchain add <name>`
+to refresh the stored suggestions and notes. The add command prints both.
+
 ### Telling the agent
 
 The wrapper never edits `AGENTS.md` or other instruction files. The library
 contains a generated `/toolchains/toolchains.md` with the usage rules and every
-installed toolchain (including image references and `podman run` examples), plus
-a machine-readable `/toolchains/index.json`. Add one line to the project's
+installed toolchain, including mirror profile names, client setup, image
+references and `podman run` examples. The library also provides a
+machine-readable `/toolchains/index.json`. Add one line to the project's
 `AGENTS.md`, or to `~/.config/opencode/AGENTS.md`
 (`/opencode-home/.config/opencode/AGENTS.md` in the session):
 
@@ -1322,7 +1345,7 @@ them; never indiscriminately remove other managed sessions.
 ## Shared sandbox components and the agent profile
 
 `network/`, `setup/`, `launcher/` and the shared tests come unchanged from the
-reference repository `sandbox-container` (tag `sandbox-ref-37`) and are shared
+reference repository `sandbox-container` (tag `sandbox-ref-38`) and are shared
 with the Claude, Codex, Antigravity and Pi wrappers. They contain no
 OpenCode-specific names. `launcher/core.sh` is the whole launcher:
 `opencode-container.sh` is the thin entry script every wrapper shares, and

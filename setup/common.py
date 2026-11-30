@@ -33,7 +33,8 @@ DRIVE_MOUNT = re.compile(r'/mnt/[A-Za-z](?:/|$)')
 # Reviewed toolchain recipes that every release installs (`--container-toolchain add <name>`).
 TOOLCHAIN_CATALOG = tuple('setup/toolchain-catalog/' + name + '.json'
                           for name in ('go', 'java21', 'maven3.9', 'node24', 'python3.13', 'rust'))
-MIRROR_CATALOG = ('setup/mirror-catalog/rocky9.json', 'setup/mirror-catalog/al2023.json')
+MIRROR_CATALOG = tuple('setup/mirror-catalog/' + name + '.json'
+                       for name in ('rocky9', 'al2023', 'maven-central', 'pypi', 'npm', 'crates-io'))
 MANIFEST = (
     PROFILE.wrapper, 'launcher/core.sh', 'launcher/windows/bootstrap.sh', 'launcher/windows/enter.sh',
     'agent/launcher.sh', 'Containerfile', '.containerignore', agent_profile.PROFILE, agent_profile.POLICY,

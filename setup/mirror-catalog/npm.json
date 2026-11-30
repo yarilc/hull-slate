@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "npm",
+  "revision": "1",
+  "default": false,
+  "upstreams": [
+    {
+      "id": "registry",
+      "ecosystem": "npm",
+      "base_url": "https://registry.npmjs.org/",
+      "probe_path": "ms"
+    }
+  ]
+}

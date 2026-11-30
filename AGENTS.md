@@ -21,7 +21,7 @@
 `test_dependency_mirror.py`, `test_mirror_profiles.py`,
 `test_windows_bootstrap.py`, `test_windows_enter.py`, `guard_terminal_probe.py`,
 `tests/windows/shim_tests.ps1` and their fixtures) are copied unchanged from
-`sandbox-container` at tag `sandbox-ref-37`. Never edit them here, and never add
+`sandbox-container` at tag `sandbox-ref-38`. Never edit them here, and never add
 an agent identifier (`opencode`, `anthropic`, `openai`, `openrouter`) to them.
 The shared `setup/toolchains.py` (with `setup/toolchain-catalog/`) manages the
 operator toolchain library, mounted read-only at `/toolchains`, and its

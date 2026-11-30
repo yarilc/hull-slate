@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `sandbox-container` at tag `sandbox-ref-37`
+It is copied unchanged from `sandbox-container` at tag `sandbox-ref-38`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -304,13 +304,23 @@ The profile library is shared by all wrappers at
 launcher uses that directory inside Podman Machine. A catalog name refers to a
 profile under the protected release's `setup/mirror-catalog/`.
 
+Refresh installations adopting `sandbox-ref-38` with
+`opencode-container --container-setup` on Linux or WSL, or
+`opencode-container.ps1 --container-setup` on Windows. To refresh the managed
+Windows command from a checkout, run `.\opencode-container.ps1 --container-install`.
+Approve the prepared image refresh so the installed release and proxy image
+use the new mirror code and setup qualifies them together. Older releases
+such as `sandbox-ref-37` reject Go profiles with `sumdb`. Refresh the other
+wrappers that use this library before installing a profile with that field.
+
 An operator file uses JSON with `schema` set to `1`, a `name`, a `revision`,
 a Boolean `default` and an `upstreams` array. Each upstream has an `id`, an
 `ecosystem` (`rpm`, `maven`, `pypi`, `npm`, `cargo`, `go`) and an HTTPS
 `base_url` directory prefix. A LAN repository also lists its approved IP
-`addresses`. A Go upstream names its approved `module_prefixes`. A split
-repository can also list `artifact_bases`. Each entry names one HTTPS
-`base_url` and can declare its own LAN `addresses`. On native Linux and
+`addresses`. A Go upstream names its approved `module_prefixes` and can
+declare a separate `sumdb` origin with an HTTPS `base_url` and optional LAN
+`addresses`. A split repository can also list `artifact_bases`. Each entry
+names one HTTPS `base_url` and can declare its own LAN `addresses`. On native Linux and
 standalone WSL, keep these files in native protected storage outside the
 workspace and state mounts, including the parent workspace when worktree scope
 is selected. Through the Windows entry, operator profile files may also live on
@@ -324,9 +334,11 @@ marked as defaults are selected in name order. A project can select other
 installed profiles in `.sandbox-mirrors.json` at its workspace root. The file
 contains a single `profiles` array. Selections from the file follow its array
 order, with matching default toolchain declarations (`registries`) appended in
-toolchain name order. The launcher keeps the first occurrence of each name,
-warns about unknown names and reports the selected revisions. Edits apply to
-subsequent sessions. `offline` sessions never activate mirror profiles.
+toolchain name order. The launcher keeps the first occurrence of each name
+and reports the active revisions. An uninstalled profile requested in
+`.sandbox-mirrors.json` produces a warning. An uninstalled profile suggested
+only by a toolchain is omitted silently. Edits apply to subsequent sessions.
+`offline` sessions never activate mirror profiles.
 
 For DNF, configure a scenario repository with `baseurl` pointing to the active
 local mirror URL (`http://127.0.0.1:18081/mirror/<profile>/<upstream>/`) and
@@ -343,12 +355,69 @@ The catalog ships Rocky Linux 9 x86_64 BaseOS, AppStream and Extras under
 `core` local route with the `/al2023/core/guids/<guid>/x86_64/` path from its
 catalog `base_url`).
 
-Client settings generated automatically for active ecosystems:
+The public language profiles `maven-central`, `pypi`, `npm` and `crates-io`
+are opt-in. Install the desired profiles with `--container-mirror add <name>`
+and probe them with `--container-mirror verify <name>`. The corresponding
+language toolchain recipes suggest their mirror names in `registries`.
+Re-add an installed catalog recipe with `--container-toolchain add <name>`
+to refresh its suggestions and notes. The add command prints both, and the
+generated `/toolchains/toolchains.md` includes the client guidance.
+
+The launcher generates client settings for active ecosystems.
+
 - **Maven:** sets `MAVEN_ARGS` to `--settings /opt/sandbox-egress/client/maven-settings.xml`.
 - **PyPI:** sets `PIP_INDEX_URL` to the local `/simple/` route while preserving hashes and compatibility metadata.
 - **npm:** sets `npm_config_registry` and suppresses automatic audit POST requests.
 - **Cargo:** generates `/opt/sandbox-egress/client/cargo.toml` (`cargo --config /opt/sandbox-egress/client/cargo.toml fetch`) replacing crates.io with the approved sparse index.
-- **Go:** sets `GOPROXY` to the approved mirror route with checksum database verification retained and module-prefix enforcement on segment boundaries.
+- **Go:** sets `GOPROXY` to the approved mirror route and keeps
+  `GOSUMDB=sum.golang.org` enabled.
+
+### Public Go proxy and checksum database
+
+Use an operator profile to choose the approved Go module prefixes. For the
+public Go proxy, set `sumdb.base_url` to `https://sum.golang.org/`. The mirror
+responds locally with HTTP `200` on
+`/sumdb/sum.golang.org/supported` and uses verified HTTPS to reach the
+configured checksum origin for approved routes. Verification probes both
+origins and checks the UTF-8 tree head at `latest`. A Go proxy that serves
+the checksum protocol itself can omit `sumdb`.
+
+During module discovery, a strict path-segment ancestor of an approved
+module gets a local HTTP `404` for `@v/list` or `@latest`. This lets Go
+continue resolving the approved child module. Artifact and checksum lookups
+still require a matching module prefix.
+
+Save the following example as a protected `~/mirrors/go.json` outside
+session-writable mounts. The `go` name matches the shipped Go recipe.
+
+```json
+{
+  "schema": 1,
+  "name": "go",
+  "revision": "1",
+  "default": false,
+  "upstreams": [
+    {
+      "id": "goproxy",
+      "ecosystem": "go",
+      "base_url": "https://proxy.golang.org/",
+      "module_prefixes": ["golang.org/x/text"],
+      "probe_path": "golang.org/x/text/@v/list",
+      "sumdb": {
+        "base_url": "https://sum.golang.org/"
+      }
+    }
+  ]
+}
+```
+
+```bash
+opencode-container --container-mirror add ~/mirrors/go.json
+opencode-container --container-mirror verify go
+```
+
+Select the installed profile in `.sandbox-mirrors.json` with
+`{"profiles":["go"]}` or use the suggestion from an eligible default Go toolchain.
 
 ## Managed installation and launch
 

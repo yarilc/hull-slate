@@ -1587,3 +1587,55 @@ Existing installations must rerun `--container-setup` (with image refresh) so
 the runtime image (`network/revisions.py`), egress/mirror proxy image
 (`MUX_PROTOCOL=2`), static guard (`abi3-seccomp-mux-v2`) and local qualification
 report match `sandbox-ref-37`.
+
+## Adoption of `sandbox-ref-38`: 2026-11-30
+
+Propagated 13 shared updates and four additions from `sandbox-container`
+commit `8f5495a6a12b4698e106ebdf0103dafed30811a4`, with zero removals.
+The manifest, tagged sibling check, thin PowerShell entry and `.gitattributes`
+match the reference. OpenCode 1.19.5 and OpenSpec 2.0.0 remain the runtime pins.
+
+The working session reached Windows Podman Machine over TCP. The rootless
+engine ran Podman 6.2.0 with Netavark and `cgroupfs` on WSL2 kernel
+`6.6.87.2-microsoft-standard-WSL2`. The client was Podman 4.3.1. Synthetic
+suites requiring protected paths ran as UID 1000 on private executable
+`0700` tmpfs storage. Host Python 3.11.2 handled Git-aware checks and the
+transport suite with npm.
+
+| Check | Working-session result |
+| --- | --- |
+| Reference copy, alignment and image pins | 34 passed on host Python 3.11.2. |
+| Dependency mirror | 27 passed on host Python 3.11.2. Includes an npm install against the controlled mirror, approved Go checksum routing, local support and strict-ancestor responses, and unapproved module denial. |
+| Mirror profiles and toolchains | 84 passed in Docgen on Python 3.12.3. Includes opt-in profiles, selection diagnostics, the generated client guide, and the operator's profile and note output. |
+| Rocky Linux 9 compatibility | 31 passed with Python 3.9.25 across the mirror profile, request-policy and verified-upstream suites. Probes covered the module index and the checksum tree head over controlled HTTPS. |
+| Documented Go profile and catalog commands | The tagged schema accepted the example and all five toolchain profile mappings matched the recipes. A disposable OpenCode installation listed the catalog, installed the four language profiles and the example Go profile, confirmed their opt-in status and removed the Go profile. |
+| Proxy build context | A real Podman build using Docgen as the fixture base loaded the tagged proxy, mirror and policy modules. The build and import ran with networking disabled and the fixture image was removed. |
+| Shared launcher | 115 passed across three independent Docgen test groups on Python 3.12.3. |
+| Guided setup and wrapper suites | 117 ran in Docgen. There were 116 passes and one PTY completion timeout in the saved-default review test during the concurrent run. All nine setup-wrapper tests passed when rerun as their own suite, including the timed-out case. |
+| Shared runtime and unit discovery | 266 ran in Docgen, with 177 passes and 89 opt-in skips. Covers transport, TLS, guard, policy, qualification, engine, Windows bootstrap and runtime discovery. |
+| Official runner | `--shared`, `--setup`, `--setup-runtime` and `--qualification` stopped at the same-host Unix Podman socket, which this session cannot open. The OpenCode runtime, guard-toolchain and private engine images were also absent. Full setup activation, OpenTUI and live Go or provider checks need a prepared installation. |
+| Static checks and lint | Syntax passed for 13 tracked Bash scripts, nine changed Python files compiled, and PowerShell scripts were ASCII with LF. The pinned ShellCheck and PSScriptAnalyzer images and local equivalents were unavailable. |
+| OpenSpec | Strict validation of the change and `git diff --check` passed. The sync preview modified six requirements and retained all existing scenarios, including Windows setup without the checkout. All 14 canonical specs passed standard validation. The same 21 preexisting length warnings appeared in strict canonical validation. |
+
+The tagged reference records a separate Windows Podman Machine run at
+`c140b41`. The reference refreshed its installation, verified the Go
+profile, completed an approved `go get` with `GOSUMDB=sum.golang.org` and
+received HTTP `403` for an unapproved module. That evidence is for
+`sandbox-container`.
+
+### Follow-up after closure
+
+- Refresh the prepared OpenCode images and qualification on WSL or native
+  Linux. From `sandbox-container`, run
+  `bash tools/adoption-run.sh ../opencode-container sandbox-ref-37 sandbox-ref-38`
+  and `bash tools/mirror-validate.sh ../opencode-container`. Include Go
+  checksum validation with the Go toolchain installed, the unapproved module
+  case and provider CONNECT coexistence. Run the pinned lint tools where
+  available.
+- Refresh the Windows installation through guided setup. Run
+  `.\tools\mirror-validate.ps1 -Checkout <Windows checkout>` with Windows
+  PowerShell 5.1 and PowerShell 7, and the reference Windows launcher
+  validator with Windows PowerShell 5.1. Record the Go, provider mirror and
+  OpenTUI results when exercised.
+- Propagate OpenCode's parity row after merge. Track any new defects from
+  post-closure runs in separate changes.

@@ -137,9 +137,15 @@ def selection_snapshot(workspace, mounts, toolchains, env):
     installed = installed_profiles(open_library(env, mounts))
     defaults = [name for name, value in installed.items() if value['default']]
     selected = {}
-    for name in dict.fromkeys([*defaults, *requested, *toolchains]):
+    for name in dict.fromkeys([*defaults, *requested]):
         if name not in installed:
             print(PROFILE.message_prefix + f'Mirror profile {name} is not installed.', file=sys.stderr)
+            continue
+        value = installed[name]
+        selected[name] = value
+        print(PROFILE.message_prefix + f'mirror profile={name} revision={revision(value)}', file=sys.stderr)
+    for name in dict.fromkeys(toolchains):
+        if name in selected or name not in installed:
             continue
         value = installed[name]
         selected[name] = value

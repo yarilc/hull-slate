@@ -105,7 +105,7 @@ Before accepting a toolchain, `add` SHALL run the recipe's check command with th
 - **THEN** the check runs in the runtime image against a temporary engine without network, and `add` fails, leaving the library unchanged, if the image cannot run offline
 
 ### Requirement: Self-describing library for the agent
-The library SHALL contain a generated `toolchains.md` and `index.json`, and each toolchain SHALL contain a manifest and an `env.sh`. `toolchains.md` SHALL state the usage rules: the toolchains are read-only, the agent must not install toolchains or system packages, and it should ask the operator for missing ones. It SHALL list each toolchain with its version, commands, environment, required toolchains, notes, `env.sh` usage and verified base, and each image with its exact reference and the command form that runs it through the session engine.
+The library SHALL contain a generated `toolchains.md` and `index.json`, and each toolchain SHALL contain a manifest and an `env.sh`. `toolchains.md` SHALL state the usage rules: the toolchains are read-only, the agent must not install toolchains or system packages, and it should ask the operator for missing ones. It SHALL list each toolchain with its version, commands, environment, required toolchains, notes, `env.sh` usage and verified base, and each image with its exact reference and the command form that runs it through the session engine. The guide SHALL include declared mirror profile names and summarize client settings.
 
 #### Scenario: One instruction is enough
 - **WHEN** an agent is told only to read `/toolchains/toolchains.md`
@@ -122,6 +122,10 @@ The library SHALL contain a generated `toolchains.md` and `index.json`, and each
 #### Scenario: Images listed for the agent
 - **WHEN** the library holds a toolchain with images
 - **THEN** `toolchains.md` lists each image's pinned reference with an example `podman run` command, and states that images are available only in sessions with an engine
+
+#### Scenario: Mirror client guidance reaches the agent
+- **WHEN** an agent reads `/toolchains/toolchains.md` in a mirror-enabled session
+- **THEN** the guide and installed toolchain entries identify the declared mirror profile names and client settings (such as `cargo --config /opt/sandbox-egress/client/cargo.toml` and automatic `GOPROXY`/`GOSUMDB`, `MAVEN_ARGS`, `PIP_INDEX_URL`, and `npm_config_registry`)
 
 ### Requirement: Read-only session mount with live updates
 Every session SHALL mount the library at `/toolchains` read-only with `nosuid` and `nodev`, unless `OPENCODE_CONTAINER_TOOLCHAINS=0` is set. The launcher SHALL create the library privately when it is missing. A toolchain added or removed on the host SHALL become visible to running sessions without a restart. The mount SHALL add no network, IPC or socket access.
@@ -248,7 +252,7 @@ The agent profile SHALL be able to declare the variables and variable prefixes t
 - **THEN** the download verifies the server certificate against that bundle and succeeds
 
 ### Requirement: Release catalog of reviewed recipes
-The protected release SHALL contain a catalog of reviewed recipes, shared by every wrapper. `add <name>`, with an argument that contains no `/` and does not end in `.json`, SHALL install the catalog recipe of that name; any other argument SHALL be read as a recipe file. Catalog recipes SHALL use only digest-pinned images and HTTPS archive URLs with SHA-256. `list` SHALL show the catalog recipes that are not installed.
+The protected release SHALL contain a shared catalog of reviewed recipes. `add <name>` (without `/` and not ending in `.json`) SHALL install that catalog recipe; other arguments SHALL be read as recipe files. Catalog recipes SHALL use only digest-pinned images and HTTPS archive URLs with SHA-256, and language recipes (`go`, `maven3.9`, `python3.13`, `node24`, `rust`) SHALL declare optional mirror profile names and mirror guidance notes. `list` SHALL show uninstalled catalog recipes.
 
 #### Scenario: Toolchain by name
 - **WHEN** the operator runs `--container-toolchain add java21`
@@ -265,6 +269,10 @@ The protected release SHALL contain a catalog of reviewed recipes, shared by eve
 #### Scenario: Available recipes listed
 - **WHEN** the operator runs `--container-toolchain list` with only `java21` installed
 - **THEN** the output lists `java21` as installed and the other catalog recipes as available
+
+#### Scenario: Language catalog recipes document mirror profiles
+- **WHEN** the operator inspects or installs `go`, `maven3.9`, `python3.13`, `node24`, or `rust` from the release catalog
+- **THEN** each recipe declares its matching optional mirror profile name in `registries` (`go`, `maven-central`, `pypi`, `npm`, `crates-io`) and carries up-to-date dependency mirror notes instead of claiming downloads require unrestricted networking
 
 ### Requirement: Operator recipes outside writable mounts
 `add` SHALL refuse a recipe file inside a writable mount that a session started from the current directory would have: the workspace, widened to its parent by the saved worktree scope, and the state directories. The refusal SHALL name the recipe and happen before any fetch. Catalog recipes and local archive files SHALL NOT be subject to this check, because the release protects the former and the recipe pins the latter.
@@ -357,7 +365,7 @@ Documentation SHALL state that on Windows the toolchain library lives inside the
 - **THEN** it states where the library lives and that recreating the machine removes it
 
 ### Requirement: Recipes can name dependency mirror profiles
-Schema 2 recipes SHALL accept an optional bounded `registries` array of profile names, including for image-only toolchains. The library SHALL expose the names as optional index metadata. An absent declaration SHALL be treated as empty. A recipe SHALL have no authority to define an upstream or select the network mode.
+Schema 2 recipes SHALL accept an optional bounded `registries` array of profile names, including for image-only toolchains. The library SHALL expose the names as optional index metadata. After installation, `--container-toolchain add` SHALL print the declared mirror profile names and notes. An absent declaration SHALL be treated as empty. A recipe SHALL have no authority to define an upstream or select the network mode.
 
 #### Scenario: Valid declaration and legacy recipe
 - **WHEN** a schema 2 recipe names profiles or a recipe predates the field
@@ -376,3 +384,7 @@ Schema 2 recipes SHALL accept an optional bounded `registries` array of profile 
 #### Scenario: Library disabled or offline
 - **WHEN** the library is disabled or the session uses offline networking
 - **THEN** recipes add no mirror profile or network access to that session
+
+#### Scenario: Operator sees mirror guidance on add
+- **WHEN** `--container-toolchain add` installs a recipe that declares `registries` or `notes`
+- **THEN** the command prints the declared mirror profile names and each note after confirming installation

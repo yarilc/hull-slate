@@ -95,7 +95,7 @@ def prefix_config(value, *, catalog):
 
 
 def upstream(value, *, catalog=False):
-    fields(value, ('id', 'ecosystem', 'base_url'), ('addresses', 'module_prefixes', 'artifact_bases', 'layout', 'probe_path'))
+    fields(value, ('id', 'ecosystem', 'base_url'), ('addresses', 'module_prefixes', 'artifact_bases', 'layout', 'probe_path', 'sumdb'))
     ecosystem = value['ecosystem']
     if not is_name(value['id']) or not isinstance(ecosystem, str) or ecosystem not in ECOSYSTEMS:
         raise PolicyError('invalid mirror upstream ID or unsupported ecosystem')
@@ -133,6 +133,11 @@ def upstream(value, *, catalog=False):
         if ecosystem != 'go':
             raise PolicyError('module prefixes require a Go upstream')
         result['module_prefixes'] = module_prefixes(value.get('module_prefixes'))
+    if 'sumdb' in value:
+        if ecosystem != 'go':
+            raise PolicyError('sumdb requires a Go upstream')
+        fields(value['sumdb'], ('base_url',), ('addresses',))
+        result['sumdb'] = prefix_config(value['sumdb'], catalog=catalog)
     return result
 
 

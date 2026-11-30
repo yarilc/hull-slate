@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "name": "crates-io",
+  "revision": "1",
+  "default": false,
+  "upstreams": [
+    {
+      "id": "crates",
+      "ecosystem": "cargo",
+      "base_url": "https://index.crates.io/",
+      "artifact_bases": [
+        {
+          "base_url": "https://static.crates.io/crates/"
+        }
+      ]
+    }
+  ]
+}

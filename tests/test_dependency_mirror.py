@@ -151,6 +151,49 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(values['GOPROXY'], 'http://127.0.0.1:18081' + prefix)
         self.assertEqual(values['GOSUMDB'], 'sum.golang.org')
 
+    def test_go_separate_sumdb_origin_and_redirects(self):
+        value = profile(PROFILES['rocky'] | {'name': 'modules', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://proxy.test/',
+             'module_prefixes': ['example.test/Team'],
+             'sumdb': {'base_url': 'https://sumdb.test/'}},
+        ]})
+        profiles = {'modules': value}
+        prefix = '/mirror/modules/proxy/'
+        supported = route(prefix + 'sumdb/sum.golang.org/supported', profiles)
+        self.assertEqual(supported.local_status, 200)
+        for suffix in ('latest', 'lookup/example.test/!team/demo@v1.2.3', 'tile/8/0/x001/000.p/8'):
+            with self.subTest(suffix=suffix):
+                dest = route(prefix + 'sumdb/sum.golang.org/' + suffix, profiles)
+                self.assertIsNone(dest.local_status)
+                self.assertEqual(dest.url, 'https://sumdb.test/' + suffix)
+                self.assertTrue(dest.upstream.get('sumdb_origin'))
+        self.assertEqual(mirror.redirect_route(dest, '/tile/8/0/x001/001').url, 'https://sumdb.test/tile/8/0/x001/001')
+        for bad_redir in ('https://elsewhere.test/latest', '/supported', '/lookup/another.test/demo@v1.2.3'):
+            with self.subTest(bad_redir=bad_redir), self.assertRaises(Rejected):
+                mirror.redirect_route(dest, bad_redir)
+        with self.assertRaisesRegex(Rejected, 'go-module-denied'):
+            route(prefix + 'sumdb/sum.golang.org/lookup/another.test/demo@v1.2.3', profiles)
+
+    def test_go_strict_ancestor_discovery_probes_return_local_404(self):
+        value = profile(PROFILES['rocky'] | {'name': 'modules', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://proxy.test/',
+             'module_prefixes': ['golang.org/x/text']},
+        ]})
+        profiles = {'modules': value}
+        prefix = '/mirror/modules/proxy/'
+        for probe in ('golang.org/@v/list', 'golang.org/@latest', 'golang.org/x/@v/list', 'golang.org/x/@latest'):
+            with self.subTest(probe=probe):
+                dest = route(prefix + probe, profiles)
+                self.assertEqual(dest.local_status, 404)
+        approved = route(prefix + 'golang.org/x/text/@v/list', profiles)
+        self.assertIsNone(approved.local_status)
+        self.assertEqual(approved.url, 'https://proxy.test/golang.org/x/text/@v/list')
+        for denied in ('golang.org/@v/v1.0.0.zip', 'golang.org/x/@v/v1.0.0.info', 'golang.org/x/@v/v1.0.0.mod',
+                       'sumdb/sum.golang.org/lookup/golang.org/x@v1.0.0', 'golang.org/x/sys/@v/list',
+                       'golang.org/y/@v/list', 'other.test/@v/list'):
+            with self.subTest(denied=denied), self.assertRaisesRegex(Rejected, 'go-module-denied'):
+                route(prefix + denied, profiles)
+
     def test_invalid_methods_and_body_framing(self):
         for data in (request('POST'), request('CONNECT'), request(fields=('Content-Length: 1',)),
                      request(fields=('Transfer-Encoding: chunked',)),
@@ -278,6 +321,32 @@ class UpstreamTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(received.startswith(f'GET {suffix} HTTP/1.1\r\n'.encode()))
                 self.assertEqual(returned.split(b'\r\n\r\n', 1)[1], payload)
 
+    async def test_go_local_responses_avoid_upstream_connections(self):
+        configured = profile(PROFILES['rocky'] | {'name': 'gomod', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://proxy.test/',
+             'module_prefixes': ['golang.org/x/text'],
+             'sumdb': {'base_url': 'https://sumdb.test/'}},
+        ]})
+
+        def fail_resolver(*_args):
+            raise AssertionError('local mirror response must not resolve upstream')
+
+        client = Client(resolver=fail_resolver)
+        for path, expected in (('sumdb/sum.golang.org/supported', b'HTTP/1.1 200 Mirror response'),
+                               ('golang.org/@v/list', b'HTTP/1.1 404 Mirror response'),
+                               ('golang.org/x/@latest', b'HTTP/1.1 404 Mirror response')):
+            with self.subTest(path=path):
+                dest = route('/mirror/gomod/proxy/' + path, {'gomod': configured})
+                chunks = []
+
+                async def sink(chunk):
+                    chunks.append(chunk)
+
+                await client.transfer(parse_request(request('GET', '/mirror/gomod/proxy/' + path)), dest, sink)
+                reply = b''.join(chunks)
+                self.assertTrue(reply.startswith(expected), reply)
+                self.assertIn(b'Content-Length: 0\r\n', reply)
+
 
 class VerifiedUpstreamTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -308,6 +377,13 @@ class VerifiedUpstreamTests(unittest.IsolatedAsyncioTestCase):
             self.observed.append(target)
             if target.endswith('/repomd.xml'):
                 response = f'HTTP/1.1 302 Moved\r\nLocation: {self.redirect}\r\nContent-Length: 0\r\n\r\n'.encode()
+            elif target.endswith('/@v/list'):
+                body = b'v0.20.0\nv0.21.0\n'
+                response = f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body
+            elif target.endswith('/sumdb/latest'):
+                body = getattr(self, 'sumdb_body', 'go.sum database tree\n100\nabc=\n\n\u2014 sum.golang.org sig\n'.encode('utf-8'))
+                status = getattr(self, 'sumdb_status', 200)
+                response = f'HTTP/1.1 {status} OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body
             else:
                 index = b'<repomd xmlns="http://linux.duke.edu/metadata/repo"/>'
                 response = f'HTTP/1.1 200 OK\r\nContent-Length: {len(index)}\r\n\r\n'.encode() + index
@@ -329,6 +405,22 @@ class VerifiedUpstreamTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Rejected, 'redirect-denied'):
             await client.verify(value, value['upstreams'][0])
         self.assertEqual(self.observed[-1], '/releases/os/repodata/repomd.xml')
+
+    async def test_verify_go_with_separate_sumdb_origin(self):
+        client = Client(self.cert, resolver=self.resolve)
+        go_profile = profile(PROFILES['rocky'] | {'name': 'gomod', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://repo.test/',
+             'module_prefixes': ['golang.org/x/text'],
+             'sumdb': {'base_url': 'https://repo.test/sumdb/'}},
+        ]})
+        await client.verify(go_profile, go_profile['upstreams'][0])
+        self.assertEqual(self.observed, ['/golang.org/x/text/@v/list', '/sumdb/latest'])
+        self.sumdb_body = b'not-a-sumdb-tree\n'
+        with self.assertRaisesRegex(Rejected, 'invalid-go-sumdb-index'):
+            await client.verify(go_profile, go_profile['upstreams'][0])
+        self.sumdb_status = 500
+        with self.assertRaisesRegex(Rejected, 'mirror-sumdb-http-500'):
+            await client.verify(go_profile, go_profile['upstreams'][0])
 
     async def test_untrusted_certificate_sends_no_http_request(self):
         client = Client(resolver=self.resolve)
@@ -586,6 +678,72 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(running, 3)
                 with self.assertRaises(ConnectionRefusedError):
                     await asyncio.open_connection(*addresses[0])
+            finally:
+                peer_writer.close()
+                running.cancel()
+                await asyncio.gather(running, peer, return_exceptions=True)
+
+    async def test_go_separate_sumdb_and_parent_probes_over_confined_transport(self):
+        asyncio.get_running_loop().set_debug(False)
+        selected = profile(PROFILES['rocky'] | {'name': 'gomod', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://proxy.test/',
+             'module_prefixes': ['golang.org/x/text'],
+             'sumdb': {'base_url': 'https://sumdb.test/'}},
+        ]})
+        seen = []
+        fixture = Client()
+
+        @asynccontextmanager
+        async def fetch(_value, destination):
+            seen.append(destination.url)
+            payload = b'sumdb-record\n'
+            reader = asyncio.StreamReader()
+            reader.feed_data(payload)
+            reader.feed_eof()
+            yield reader, (200, {'content-type': 'text/plain'}, len(payload), False)
+
+        fixture.fetch = fetch
+
+        class Audit:
+            def record(self, *_):
+                pass
+
+        proxy = Proxy(None, Audit(), mirror_profiles={'gomod': selected}, mirror_client=fixture)
+        left, right = socket.socketpair()
+        left.setblocking(False)
+        right.setblocking(False)
+        peer_reader, peer_writer = await asyncio.open_connection(sock=right)
+        peer = asyncio.create_task(proxy.handle(peer_reader, peer_writer))
+        ready_read, ready_write = os.pipe()
+        self.addCleanup(os.close, ready_read)
+        start_server = asyncio.start_server
+        addresses = []
+
+        async def ephemeral(handler, host, port, **kwargs):
+            listener = await start_server(handler, host, 0, **kwargs)
+            addresses.append(listener.sockets[0].getsockname())
+            return listener
+
+        with patch.object(relay.asyncio, 'start_server', ephemeral):
+            running = asyncio.create_task(relay.run(left, ready_write, provider=False, dependency=True))
+            try:
+                self.assertEqual(await asyncio.wait_for(asyncio.to_thread(os.read, ready_read, 1), 2), b'1')
+                cases = (
+                    ('/mirror/gomod/proxy/sumdb/sum.golang.org/supported', b'HTTP/1.1 200'),
+                    ('/mirror/gomod/proxy/golang.org/@v/list', b'HTTP/1.1 404'),
+                    ('/mirror/gomod/proxy/golang.org/@v/v1.0.0.zip', b'HTTP/1.1 403'),
+                    ('/mirror/gomod/proxy/sumdb/sum.golang.org/lookup/golang.org/x/text@v0.21.0', b'HTTP/1.1 200'),
+                )
+                for target, prefix in cases:
+                    reader, writer = await asyncio.open_connection(*addresses[0])
+                    try:
+                        writer.write(request('GET', target))
+                        await writer.drain()
+                        reply = await asyncio.wait_for(reader.read(), 5)
+                        self.assertTrue(reply.startswith(prefix), (target, reply))
+                    finally:
+                        writer.close()
+                self.assertEqual(seen, ['https://sumdb.test/lookup/golang.org/x/text@v0.21.0'])
             finally:
                 peer_writer.close()
                 running.cancel()

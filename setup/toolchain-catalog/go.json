@@ -25,9 +25,12 @@
       "value": "/tmp/go"
     }
   },
+  "registries": [
+    "go"
+  ],
   "notes": [
     "go test and go run execute files from GOTMPDIR and /tmp is noexec: create a workspace directory and set GOTMPDIR to it, for example mkdir -p .gotmp && GOTMPDIR=$PWD/.gotmp go test ./...",
-    "Dependency downloads are blocked unless the network policy allows the repository; keep dependencies in the workspace or use an unrestricted session."
+    "In mirror or provider mode, download Go modules by adding an operator mirror profile (for example named go) with ecosystem go, approved module_prefixes, and sumdb https://sum.golang.org/ via --container-mirror add <file>; GOPROXY and GOSUMDB are then set automatically."
   ],
   "check": [
     "go",
