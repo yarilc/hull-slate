@@ -7,7 +7,7 @@ Expose consistent wrapper controls while preserving OpenCode arguments and predi
 ## Requirements
 
 ### Requirement: Transparent arguments and wrapper help
-The wrapper SHALL consume only `--container-build`, `--container-shell`, `--container-git-worktree`, `--container-qualify`, the internal `--container-qualify-probe` and `--container-help`, forwarding all other arguments unchanged and in order to OpenCode. Wrapper help MUST succeed without Podman, state creation, image operations, or service access, and SHALL use the layout of the shared launcher core followed by OpenCode's agent part; native OpenCode `--help` MUST remain an agent argument. Help SHALL describe the network modes and their limits.
+The wrapper SHALL consume only `--container-build`, `--container-shell`, `--container-git-worktree`, `--container-toolchain`, `--container-mirror`, `--container-qualify`, internal `--container-qualify-probe`, `--container-setup` and `--container-help`, forwarding all other arguments unchanged and in order to OpenCode. Help MUST succeed without Podman, state or engine side effects using the shared core layout followed by OpenCode's part; native `--help` stays an agent argument.
 
 #### Scenario: Side-effect-free help
 - **WHEN** `--container-help` is requested with Podman absent or invalid runtime settings
@@ -20,8 +20,8 @@ The wrapper SHALL consume only `--container-build`, `--container-shell`, `--cont
 
 #### Scenario: Help describes the network contract
 - **WHEN** `--container-help` is requested
-- **THEN** the output names `OPENCODE_CONTAINER_NETWORK` with its three values and the provider default, `OPENCODE_CONTAINER_MAINTENANCE`, `OPENCODE_CONTAINER_CONFIG_DIR`, the CA variables and `--container-qualify`
-- **AND** it states the residual exfiltration limit of provider mode with each base profile's hosts
+- **THEN** the output names `OPENCODE_CONTAINER_NETWORK` with its four values (`offline`, `mirror`, `provider`, `unrestricted`) and the provider default, `OPENCODE_CONTAINER_MAINTENANCE`, `OPENCODE_CONTAINER_CONFIG_DIR`, the CA variables, `--container-mirror` and `--container-qualify`
+- **AND** it states the residual exfiltration limit of provider mode with each base profile's hosts and discloses mirror request visibility
 
 ### Requirement: Explicit image refresh and error handling
 `--container-build` with OpenCode arguments SHALL rebuild the selected image, using the layer cache, before starting the selected session. Without OpenCode arguments (`--container-shell` and `--container-git-worktree` do not count) it SHALL validate every launch setting, build the image and exit without creating a container. Ordinary startup SHALL build only when image inspection returns missing-image status 1 and MUST stop on every other inspection error. Every image SHALL carry a `build-inputs-hash` label over its build inputs; ordinary startup SHALL refuse an image whose label differs, naming the rebuild command. Every build SHALL require exact `OPENCODE_CONTAINER_MAINTENANCE=1`, or stop before any build or pull, and SHALL pull the exact base first, then run with `--pull=never` and the docker format, without a timeout. All modes except help MUST apply engine, delegation, restricted and state preflights before image operations.
@@ -132,7 +132,7 @@ The wrapper MUST retain query failure status and complete output including trail
 Exact `OPENCODE_CONTAINER_PODMAN=1` SHALL stop every session launch and build-only operation before engine queries or image operations, stating that host Podman delegation was removed and pointing to image toolchains (`--container-toolchain add`). Any other value of `OPENCODE_CONTAINER_PODMAN`, and any value of `OPENCODE_CONTAINER_PODMAN_SOCKET`, SHALL be ignored.
 
 #### Scenario: Leftover delegation opt-in in any mode
-- **WHEN** an operator invokes `opencode-container.sh` with `OPENCODE_CONTAINER_PODMAN=1` in offline, provider, or unrestricted mode, or with `--container-build`
+- **WHEN** an operator invokes `opencode-container.sh` with `OPENCODE_CONTAINER_PODMAN=1` in offline, mirror, provider, or unrestricted mode, or with `--container-build`
 - **THEN** the launch exits nonzero before any engine call and states that host Podman delegation was removed in favor of image toolchains
 
 #### Scenario: Non-enabling delegation values ignored

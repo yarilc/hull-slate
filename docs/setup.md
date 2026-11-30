@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `sandbox-container` at tag `sandbox-ref-36`
+It is copied unchanged from `sandbox-container` at tag `sandbox-ref-37`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -16,7 +16,8 @@ available through `--container-help` without loading preferences or using Podman
 
 ## Choices and preparation
 
-The prompts cover network access, the API-key authentication method for online
+The prompts cover network access (`provider`, `mirror`, `offline`, or
+`unrestricted`), the API-key authentication method for online
 use, shared/fresh isolated state, permission bypass, worktree scope,
 host CA trust, installation/command paths and the Podman endpoint. The methods
 `anthropic`, `openai`, `openrouter` and `opencode-zen` select the protected
@@ -26,15 +27,15 @@ defaults to provider mode with the `anthropic` method, shared state,
 ordinary OpenCode permissions, current workspace only and CA trust off.
 Accept defaults with Enter; invalid choices are requested again. Existing saved
 choices are offered for review on rerun, including a previously selected offline
-mode. The managed launcher applies the saved network choice. A direct
+or mirror mode. The managed launcher applies the saved network choice. A direct
 invocation with `OPENCODE_CONTAINER_NETWORK` unset or empty selects `provider`;
 without a protected installation or the saved provider settings it stops with
 setup guidance before engine queries or state creation. Setup is never started
 automatically. An explicit empty network override on a managed invocation also
 selects `provider`, never the saved mode; remove the override to use the saved
-choice. Offline mode cannot reach any model provider.
+choice. Offline and mirror modes cannot reach any model provider.
 
-Offline and provider networking need a same-host Unix
+Offline, mirror and provider networking need a same-host Unix
 Podman service. Before the network question, setup checks, without changing
 anything, whether a service answers at `CONTAINER_HOST`, at the saved endpoint
 or at the default endpoint. It also checks whether a usable systemd user manager
@@ -85,7 +86,7 @@ directories and WSL drive roots unless exact
 `OPENCODE_CONTAINER_ALLOW_UNSAFE_WORKSPACE=1` is set.
 
 Operators can still invoke a manually prepared wrapper with explicit `offline`,
-`provider` or `unrestricted` mode. All existing prerequisites, protected paths,
+`mirror`, `provider` or `unrestricted` mode. All existing prerequisites, protected paths,
 qualification and authority checks apply. Image maintenance additionally
 requires exact `OPENCODE_CONTAINER_MAINTENANCE=1`; that consent alone does not select
 a mode. Help and standalone setup/qualification retain their own dispatch checks.
@@ -118,12 +119,20 @@ receive data sent with foreign credentials? (yes/no)`. Destination binding canno
 tell your credentials from attacker-supplied ones, so a prompt-injected agent can
 send workspace data to an allowed host with a foreign API key or account. Answering
 `no` returns to the network-mode question; no other mode is chosen for you. The acknowledgement is required on every setup run that selects provider mode
-and is not saved. Only offline mode removes this channel; see
-[Residual exfiltration](network-contract.md#residual-exfiltration-to-allowed-services).
+and is not saved. Selecting `mirror` mode similarly prints a mirror visibility
+notice stating that approved upstreams can observe allowed request paths and
+timing and asks for an explicit unstored acknowledgement; declining returns to
+the network-mode question without substituting another mode. Only offline mode
+removes all external channels; see
+[Residual exfiltration](network-contract.md#limits).
 
 The candidate image and protected release must both implement
-`tls-clienthello-sni-v2`; missing/old enforcement identity fails readiness before
-agent startup and candidate activation. Deploy matching code and image together.
+`tls-clienthello-sni-v2`, multiplex protocol `2` (`MUX_PROTOCOL=2`) and guard
+revision `abi3-seccomp-mux-v2`; missing/old enforcement identity fails readiness before
+agent startup and candidate activation. Deploy matching code, guard, runtime
+image (including `network/revisions.py`) and egress/mirror proxy image together.
+Setup includes `network/.containerignore` in proxy image reuse inputs so
+build-context filter changes rebuild the proxy image automatically.
 Unsupported clients require a supported non-ECH configuration; failures never
 trigger unchecked tunneling. A rollback to a historical release also removes
 this guarantee; use offline mode if the stronger boundary is required until a
@@ -242,9 +251,12 @@ Consent grants exact maintenance authorization only to these preparation
 commands. It is not saved or enabled for subsequent ordinary launches.
 
 Every mode needs a runtime image; restricted modes also need the static guard
-and its digest manifest. Provider additionally needs the immutable proxy image,
-selected policy and private egress runtime directory. Setup reuses inspected
-artifacts when suitable and prepares missing ones from the existing recipes.
+and its digest manifest. Mirror and provider modes additionally need the
+immutable egress/mirror proxy image and private egress runtime directory, and
+provider mode needs its selected policy. Setup reuses inspected
+artifacts when suitable (rebuilding the proxy image whenever its recipe,
+`network/.containerignore` or copied modules change) and prepares missing ones
+from the existing recipes.
 It builds a new runtime image by running the installed release's
 `opencode-container.sh --container-build` alone with the candidate tag and the
 scoped maintenance authorization, so the image carries the `build-inputs-hash`
@@ -272,6 +284,71 @@ nested containers get their own host name. The profile is written to
 `launcher/engine/seccomp.json` in the release, and its SHA-256 is saved with
 the engine image ID in schema 3 preferences; a changed host default therefore
 gives a new profile and a new qualification identity.
+
+## Dependency mirror profiles
+
+Manage read-only dependency mirror profiles on the host before starting
+`mirror` or `provider` sessions (`--container-mirror` must be the first
+argument):
+
+```bash
+opencode-container --container-mirror list
+opencode-container --container-mirror add rocky9
+opencode-container --container-mirror add ~/mirrors/company.json
+opencode-container --container-mirror verify rocky9
+opencode-container --container-mirror remove rocky9
+```
+
+The profile library is shared by all wrappers at
+`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors`. On Windows the managed
+launcher uses that directory inside Podman Machine. A catalog name refers to a
+profile under the protected release's `setup/mirror-catalog/`.
+
+An operator file uses JSON with `schema` set to `1`, a `name`, a `revision`,
+a Boolean `default` and an `upstreams` array. Each upstream has an `id`, an
+`ecosystem` (`rpm`, `maven`, `pypi`, `npm`, `cargo`, `go`) and an HTTPS
+`base_url` directory prefix. A LAN repository also lists its approved IP
+`addresses`. A Go upstream names its approved `module_prefixes`. A split
+repository can also list `artifact_bases`. Each entry names one HTTPS
+`base_url` and can declare its own LAN `addresses`. On native Linux and
+standalone WSL, keep these files in native protected storage outside the
+workspace and state mounts, including the parent workspace when worktree scope
+is selected. Through the Windows entry, operator profile files may also live on
+a local Windows drive outside the workspace, widened worktree, state and
+Windows entry directories; the installed library itself always stays in
+protected native storage inside the Podman machine. A profile contains only
+routing information.
+
+In a mirror-enabled session (`mirror` or `provider` mode), installed profiles
+marked as defaults are selected in name order. A project can select other
+installed profiles in `.sandbox-mirrors.json` at its workspace root. The file
+contains a single `profiles` array. Selections from the file follow its array
+order, with matching default toolchain declarations (`registries`) appended in
+toolchain name order. The launcher keeps the first occurrence of each name,
+warns about unknown names and reports the selected revisions. Edits apply to
+subsequent sessions. `offline` sessions never activate mirror profiles.
+
+For DNF, configure a scenario repository with `baseurl` pointing to the active
+local mirror URL (`http://127.0.0.1:18081/mirror/<profile>/<upstream>/`) and
+`gpgcheck=1`. Set `gpgkey` to the distribution or operator signing key already
+trusted inside the target. Enable `repo_gpgcheck=1` for repositories that
+publish signed metadata. A nested Podman container or build step joins this
+session's network namespace with `--network=host` and uses its already
+registered images with `--pull=never`; `--network=none` blocks mirror access.
+For a split RPM repository, append the entire upstream base path to the mirror
+URL so relative RPM paths remain inside the approved local upstream route.
+
+The catalog ships Rocky Linux 9 x86_64 BaseOS, AppStream and Extras under
+`rocky9`, and Amazon Linux `2023.12.20261120` on x86_64 under `al2023` (use the
+`core` local route with the `/al2023/core/guids/<guid>/x86_64/` path from its
+catalog `base_url`).
+
+Client settings generated automatically for active ecosystems:
+- **Maven:** sets `MAVEN_ARGS` to `--settings /opt/sandbox-egress/client/maven-settings.xml`.
+- **PyPI:** sets `PIP_INDEX_URL` to the local `/simple/` route while preserving hashes and compatibility metadata.
+- **npm:** sets `npm_config_registry` and suppresses automatic audit POST requests.
+- **Cargo:** generates `/opt/sandbox-egress/client/cargo.toml` (`cargo --config /opt/sandbox-egress/client/cargo.toml fetch`) replacing crates.io with the approved sparse index.
+- **Go:** sets `GOPROXY` to the approved mirror route with checksum database verification retained and module-prefix enforcement on segment boundaries.
 
 ## Managed installation and launch
 
@@ -463,7 +540,7 @@ Setup then works as on Linux:
   the state go to the distribution's native storage, at the default paths
   above;
 - setup finds the machine's own service at
-  `/run/user/<uid>/podman/podman.sock`, so it offers provider, offline and
+  `/run/user/<uid>/podman/podman.sock`, so it offers provider, mirror, offline and
   unrestricted networking, with provider and the `anthropic` method as the
   default (see [Choices and preparation](#choices-and-preparation));
 - host CA trust offers the machine's system bundle. On a network that
@@ -503,7 +580,7 @@ Completion distinguishes:
 | Result | Meaning |
 | --- | --- |
 | `Sandbox: ready`, authentication pending | Installation/smoke passed; login/key configuration still needs user action. Setup returns zero. |
-| `Sandbox: ready`, authentication not applicable | Offline sandbox is usable without provider authentication. |
+| `Sandbox: ready`, authentication not applicable | Offline or mirror sandbox is usable without provider authentication. |
 | setup incomplete | A prerequisite/preparation/smoke step failed. Setup returns nonzero and leaves the last activated release selected. |
 
 OpenCode's four profiles use API keys, so setup always finishes provider mode
@@ -561,7 +638,8 @@ The `container-setup` requirement coverage is:
 | Reviewed setup mutations and maintenance | Declined plan has no filesystem/image mutation; scoped maintenance/environment tests |
 | Protected complete installation | Native manifest copy from Windows checkout; path/ancestor/overlap/state/privacy checks |
 | Installation inputs with carriage returns are refused | CRLF manifest input refused before a release exists, with the LF re-checkout command |
-| Mode-specific image and guard preparation | Inspection/recipe pin/build failure/guard preflight tests; real compilation and provider/offline/unrestricted smoke |
+| Mode-specific image and guard preparation | Inspection/recipe pin/build failure/guard preflight tests; real compilation and provider/mirror/offline/unrestricted smoke |
+| Self-contained image build contexts | `BuildContextTests` in `tests/test_image_pins.py` across `.`, `network/`, and `launcher/engine/`; proxy image reuse invalidation on `network/.containerignore` changes |
 | Persistent non-secret managed launch preferences | Schema/privacy/secret rejection, empty overrides, argv/stdin/cwd/TTY/status/signal and future-mount tests |
 | Credential-preserving authentication assistance | Synthetic direct-terminal login success/failure/cancellation and absent-key cases; real login separately opt-in |
 | Verified readiness with separate authentication status | Actual installed guard, proxy deny path, CA off/on, version/shell and explicit pending/not-applicable results |

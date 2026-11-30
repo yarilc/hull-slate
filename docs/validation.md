@@ -1475,3 +1475,115 @@ The installed launcher core, setup, guard and engine recipe change, and setup
 builds `localhost/opencode-cli-engine:latest` and migrates schema 1/2
 preferences to schema 3, so existing installations must rerun
 `--container-setup`.
+
+## Adoption of `sandbox-ref-37` (`adopt-sandbox-ref-37`): 2026-11-30
+
+Propagated from `sandbox-container` tag `sandbox-ref-37` (commit
+`be3756828e78aef03770ad8ad9d273051bfe2311`) with `tools/propagate.py --apply`:
+- modified (33): `launcher/core.sh`, `launcher/windows/core.ps1`,
+  `network/.containerignore`, `network/Containerfile`, `network/README.md`,
+  `network/control.py`, `network/guard.c`, `network/mux.py`,
+  `network/policy.py`, `network/proxy.py`, `network/qualification_probe.py`,
+  `network/qualification_proxy.py`, `network/qualification_records.py`,
+  `network/qualify.py`, `network/relay.py`, `network/revisions.py`,
+  `network/session.py`, `setup/common.py`, `setup/launch.py`, `setup/setup.py`,
+  `setup/smoke.py`, `setup/toolchains.py`, `tests/mux_fault_boundary.py`,
+  `tests/test_alignment.py`, `tests/test_guard.py`, `tests/test_launcher.py`,
+  `tests/test_mux.py`, `tests/test_network_policy.py`,
+  `tests/test_qualification.py`, `tests/test_session.py`, `tests/test_setup.py`,
+  `tests/test_toolchains.py`, `tests/windows/shim_tests.ps1`;
+- added (10): `network/mirror.py`, `network/mirror_cache.py`,
+  `network/mirror_metadata.py`, `network/mirror_policy.py`,
+  `network/mirror_settings.py`, `setup/mirrors.py`,
+  `setup/mirror-catalog/al2023.json`, `setup/mirror-catalog/rocky9.json`,
+  `tests/test_dependency_mirror.py`, `tests/test_mirror_profiles.py`;
+- removed: none.
+
+The `tests/test_reference_copy.py` manifest moved to `sandbox-ref-37`
+(`be3756828e78aef03770ad8ad9d273051bfe2311`, 102 entries).
+`opencode-container.ps1`, `.gitattributes`, `opencode-container.sh`,
+`agent/profile.json` and `agent/policies/default.json` already matched
+`sandbox-ref-37` / OpenCode's pinned `1.19.5` / `2.0.0` contract unchanged.
+
+OpenCode-specific updates:
+- `Containerfile` and `.containerignore`: copied `network/revisions.py` beside
+  `network/relay.py` and `network/mux.py` into `/opt/sandbox-egress/` and
+  admitted `!/network/revisions.py`.
+- `agent/launcher.sh`: updated restricted-switch comment and help text to
+  `Offline, mirror and provider sessions`.
+- `tests/run-runtime.sh`: added `test_dependency_mirror` and
+  `test_mirror_profiles` to `shared=(...)`.
+- `tests/test_image_pins.py`: ported `BuildContextTests` validating `.`,
+  `network` and `launcher/engine` build contexts and copied local Python
+  imports, using OpenCode's leading-slash `.containerignore` mutations.
+- `tests/test_runtime.py`: added `network/revisions.py` to `test_build_context`
+  (asserting 5 context files instead of 4).
+- `tests/test_wrapper.py`: updated `RestrictedTests.tail()` to strip
+  `--mirror-only` / `--mirror-with-provider` after `RELAY`, added `run_mirror`
+  coverage across OpenCode's restricted switches, XDG bases, native variables,
+  no-provider-key and YOLO/shell checks, and verified `--container-mirror` /
+  `Offline, mirror` in help output.
+- `tests/test_setup_wrapper.py`: updated `answers()` for `mirror` mode, added
+  saved `mirror` mode to `test_managed_real_wrapper_admits_saved_modes_and_preserves_network_overrides`
+  (confirming empty `OPENCODE_CONTAINER_NETWORK` over saved `mirror` selects
+  OpenCode's `provider` default requiring setup), and updated the invalid-mode
+  assertion to `must be offline, mirror, provider, or unrestricted`.
+- `tests/test_network_runtime.py`: copied `setup/mirrors.py` and
+  `setup/mirror-catalog/` in `setUp()` and updated
+  `test_readiness_binds_policy_guard_and_protocol` to mutate `mux=2` → `mux=1`
+  for `MUX_PROTOCOL = 2`.
+- `tests/test_setup_runtime.py`: updated `answers()` for `mirror` mode, updated
+  expected guard revision to `abi3-seccomp-mux-v2`, and mutated
+  `network/proxy.py` readiness by stripping ` tls={ENFORCEMENT}` with an
+  explicit inequality check.
+- `README.md`, `docs/setup.md`, `AGENTS.md`, `docs/network-contract.md`:
+  documented `mirror` mode, `/mirror/` coexistence in `provider` mode,
+  `--container-mirror`, `.sandbox-mirrors.json`, client settings, request
+  visibility disclosure, `MUX_PROTOCOL=2` / `abi3-seccomp-mux-v2` refresh
+  requirements, the five-file runtime build context and the updated OpenCode
+  parity row.
+
+### Working session (2026-11-30)
+
+Guarded Linux/WSL2 working session (`CONTAINER_HOST=tcp://127.0.0.1:2375`,
+rootless `cgroupfs`, kernel `6.6.87.2-microsoft-standard-WSL2`, host Python
+`3.11.2`, drvfs `/mnt/d/`). Containerized private-storage suites ran as
+non-root `--userns=keep-id` with private `0700` `tmpfs` (`SANDBOX_TEST_TMPDIR=/sandbox-test-tmp`)
+inside offline `localhost/docgen:1.0.0` (Python `3.12.3`) and Rocky Linux 9
+(`c7307cfbcff9`, Python `3.9.25`). No real credentials or model requests were
+used.
+
+| Check | Result |
+| --- | --- |
+| `bash -n` across all tracked `*.sh` files, `py_compile` on modified Python tests, `git diff --check`, `openspec validate adopt-sandbox-ref-37 --strict` | Passed (0 errors, 0 warnings) |
+| Host Python `3.11.2`: 12 non-`0700`-tmpfs modules (`test_reference_copy`, `test_alignment` including `LineEndings`, `test_image_pins`, `test_agent_profile`, `test_network_policy`, `test_mux`, `test_tls_client_hello`, `test_tls_proxy`, `test_platform`, `test_network_feasibility`, `test_windows_bootstrap`, `test_windows_enter`) | Passed: 143 ran, 140 passed, 3 skipped (opt-in real-engine tests), 0 failed |
+| Host Python `3.11.2` (with `npm`): `PYTHONPATH=tests python3 -B -m unittest tests.test_dependency_mirror -v` | Passed: 22 ran, 22 passed, 0 skipped, 0 failed (includes `test_npm_install_uses_rewritten_tarball_in_a_fresh_cache` and Python 3.9/timeout verification test) |
+| `localhost/docgen:1.0.0` (Python `3.12.3`, private `0700` tmpfs): targeted `tests.test_wrapper` and `tests.test_setup_wrapper` | Passed: 14/14 (`test_wrapper`, including `mirror` mode) and 9/9 (`test_setup_wrapper`, including saved `mirror` mode) |
+| `localhost/docgen:1.0.0` (Python `3.12.3`, private `0700` tmpfs): full unit discovery `python3 -B -m unittest discover -s tests -p 'test_*.py' -v` | 636 ran: 541 passed, 93 skipped (`test_runtime` 29, `test_network_runtime` 25, `test_guard` 24, `test_qualification` 8, `test_setup_runtime` 2, `test_network_feasibility` 1, `test_launcher` 1, `test_reference_copy` 1, `test_alignment` 1, `test_dependency_mirror` 1 `npm`-absent), 0 failures; the only 2 errors are `FileNotFoundError: 'git'` in `test_alignment.LineEndings` (both passed on host above) |
+| Rocky Linux 9 (`c7307cfbcff9`, Python `3.9.25`, private `0700` tmpfs, `PYTHONPATH=/work/tests`): 15 host-runnable modules (`test_mirror_profiles`, `test_dependency_mirror.{RequestTests,UpstreamTests,VerifiedUpstreamTests,CacheTests}`, `test_setup`, `test_setup_wrapper`, `test_wrapper`, `test_toolchains`, `test_session`, `test_qualification`, `test_image_pins`, `test_platform`, `test_windows_bootstrap`, `test_windows_enter`, `test_engine`, `test_tls_client_hello`, `test_reference_copy`) | Passed: 341 ran, 332 passed, 9 skipped (8 opt-in real-engine + 1 sibling checkout), 0 failures, 0 errors (14/14 `test_mirror_profiles` + 20/20 host-runnable `test_dependency_mirror`; `ConfinedTransportTests` runs inside the Python 3.11+ Debian Bookworm runtime/proxy images and passed in `docgen:1.0.0` and host Python `3.11.2`) |
+| `bash tests/run-runtime.sh --shared` / `--setup` / `--setup-runtime` / `--qualification` / `--wrapper` / default / `--network-policy` / `--mux` / `--guard` / `--network` | Unavailable in the working session (`localhost/opencode-cli:latest` and `localhost/opencode-guard-toolchain:development` absent from session image store, and host Unix Podman socket blocked by session guard); all modified runtime test modules compiled and discovered cleanly |
+| `tools/shellcheck.sh .`, `tools/powershell.sh .` | Unavailable in the working session (pinned ShellCheck and PSScriptAnalyzer images absent offline); passed on `sandbox-container` at `sandbox-ref-37` (`be37568`) on Rocky Linux 9 |
+
+Reference evidence for the byte-identical shared files at `sandbox-ref-37`
+(`be37568`, recorded in `sandbox-container/docs/validation.md`):
+- Native Rocky Linux 9 (`Python 3.9.25`, Podman `5.8.0`): `tools/shellcheck.sh .`
+  OK, `tools/powershell.sh .` OK, `tools/mirror-validate.sh .` `22 passed, 0 failed, 0 skipped`.
+- WSL: `tools/mirror-validate.sh .` `21 passed, 0 failed, 1 skipped`.
+- Windows Podman Machine (PowerShell 7): `tools/mirror-validate.ps1` `23 passed, 0 failed, 1 skipped`.
+
+### Follow-up after closure
+
+- On WSL or the native Linux host (after refreshing `opencode-container --container-setup` images), from `sandbox-container`:
+  - `bash tools/shellcheck.sh ../opencode-container` and `bash tools/powershell.sh ../opencode-container`: pending.
+  - `bash tools/adoption-run.sh /mnt/d/Workspace/sandboxes/opencode-container sandbox-ref-36 sandbox-ref-37`: pending (including interactive OpenTUI PTY startup/quit).
+  - `bash tools/mirror-validate.sh ../opencode-container`: pending.
+- On a Windows host (after rerunning `.\opencode-container.ps1 --container-setup` with image refresh), from `sandbox-container`:
+  - `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>` on Windows PowerShell 5.1: pending.
+  - `.\tools\mirror-validate.ps1 -Checkout <the Windows checkout>` on Windows PowerShell 5.1 and PowerShell 7: pending.
+- Cross-repository parity table synchronization across `sandbox-container` and sibling wrappers: pending after all wrappers adopt `sandbox-ref-37`.
+- Operator-run authenticated checks for `openai-api` and `opencode-zen` profiles remain separately tracked as pending.
+
+Existing installations must rerun `--container-setup` (with image refresh) so
+the runtime image (`network/revisions.py`), egress/mirror proxy image
+(`MUX_PROTOCOL=2`), static guard (`abi3-seccomp-mux-v2`) and local qualification
+report match `sandbox-ref-37`.

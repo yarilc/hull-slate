@@ -63,7 +63,7 @@ RUN --mount=type=secret,id=build-ca,required=false \
 
 # Agent-side relay for restricted sessions; the guard is mounted from the
 # protected installation at launch, never baked into this image.
-COPY network/relay.py network/mux.py /opt/sandbox-egress/
+COPY network/relay.py network/mux.py network/revisions.py /opt/sandbox-egress/
 
 # /workspace is created in the package step above: a WORKDIR missing from every
 # layer is created and chowned by the engine at each container start, which

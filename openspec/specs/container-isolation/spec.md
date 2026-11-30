@@ -72,7 +72,7 @@ The root filesystem SHALL remain read-only. Automatic read-only tmpfs provisioni
 - **AND** interactive OpenTUI startup can extract and load its shared library from `/tmp`
 
 ### Requirement: Explicit environment allowlist without credential arguments
-The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, in unrestricted mode the proxy variables (`ALL_PROXY` included), the OpenCode native variables, the credential the mode allows and `OPENCODE_CONTAINER_ENV_VARS`. Values MUST be forwarded by name and kept out of engine-client arguments. Every session SHALL set `USER` to the caller's name and `EDITOR` and `VISUAL` to `nano`; other nonsecret identity/path assignments SHALL remain explicit. Forwarded and image-default settings MUST NOT override disabled delegation. Offline and provider modes SHALL forward no inherited proxy or CA variable.
+The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, in unrestricted mode the proxy variables (`ALL_PROXY` included), OpenCode native variables, the mode's allowed credential and `OPENCODE_CONTAINER_ENV_VARS`, by name and out of engine arguments. Sessions SHALL set `USER`, `EDITOR=nano`, `VISUAL=nano` explicitly and never override disabled delegation. Restricted modes (`offline`, `mirror`, `provider`) SHALL forward no inherited proxy or CA variable.
 
 #### Scenario: Credential forwarding
 - **WHEN** a key of the selected provider, `OPENCODE_SERVER_PASSWORD`, a key of another provider and an unlisted variable are set
@@ -81,7 +81,7 @@ The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, 
 - **AND** documentation states that container processes and engine inspection can still observe forwarded credentials
 
 #### Scenario: Host proxy settings in a restricted mode
-- **WHEN** the host sets `HTTPS_PROXY`, `no_proxy` and `NODE_EXTRA_CA_CERTS`, and the mode is offline or provider
+- **WHEN** the host sets `HTTPS_PROXY`, `no_proxy` and `NODE_EXTRA_CA_CERTS`, and the mode is offline, mirror or provider
 - **THEN** none of these host values reaches the session, and provider sessions see only the relay values and `NO_PROXY=localhost,127.0.0.1,::1`
 - **AND** in unrestricted mode `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lowercase forms are forwarded by name
 
@@ -165,7 +165,7 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** with `OPENCODE_CONTAINER_ENV_VARS=OPENAI_API_KEY` the name is skipped with a notice
 
 ### Requirement: Operator-listed extra variables
-`OPENCODE_CONTAINER_ENV_VARS` SHALL accept a whitespace-separated list of variable names, and each nonempty listed variable SHALL be forwarded by name. A token that is not a valid name (`[A-Za-z_][A-Za-z0-9_]*`) SHALL stop with status 1 naming the token before any engine query or state creation. Names the launcher sets itself SHALL be skipped with one stderr notice each. In offline and provider modes the proxy, CA and protected optional-traffic variables SHALL also be treated as reserved, and in provider mode every other policy profile's credential.
+`OPENCODE_CONTAINER_ENV_VARS` SHALL accept whitespace-separated valid variable names (`[A-Za-z_][A-Za-z0-9_]*`), forwarding each nonempty value by name and failing with status 1 on invalid tokens before engine queries or state creation. Launcher-set names SHALL be skipped with one stderr notice each. Restricted modes (`offline`, `mirror`, `provider`) SHALL also reserve proxy, CA and protected optional-traffic names, and `provider` mode every other policy profile's credential.
 
 #### Scenario: Extra names forwarded
 - **WHEN** `OPENCODE_CONTAINER_ENV_VARS="GH_TOKEN DATABASE_URL"` is set and both variables are nonempty
@@ -181,7 +181,7 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** with delegation disabled the session still has `CONTAINER_HOST` unset
 
 #### Scenario: Restricted mode reserves network variables
-- **WHEN** offline or provider mode runs with `OPENCODE_CONTAINER_ENV_VARS="HTTPS_PROXY SSL_CERT_FILE OPENCODE_DISABLE_AUTOUPDATE"`
+- **WHEN** offline, mirror or provider mode runs with `OPENCODE_CONTAINER_ENV_VARS="HTTPS_PROXY SSL_CERT_FILE OPENCODE_DISABLE_AUTOUPDATE"`
 - **THEN** the wrapper warns that each name is skipped, and the session keeps the helper, CA and protected values
 
 #### Scenario: Native variables from the Windows entry

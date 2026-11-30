@@ -134,6 +134,7 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for text in ('OPENCODE_CONTAINER_YOLO', 'OPENCODE_CONTAINER_PROVIDER', 'amazon-bedrock', 'azure',
                      'OPENCODE_CONTAINER_AGENTS_DIR', 'OPENCODE_CONTAINER_SYSTEM_CONFIG', *KEYS.values(),
+                     '--container-mirror', 'Offline, mirror',
                      'OPENCODE_DISABLE_AUTOUPDATE', *(f'{p}: {h}' for p, h in HOSTS.items())):
             self.assertIn(text, result.stdout)
         self.assertLess(result.stdout.index('OPENCODE_CONTAINER_NETWORK'), result.stdout.index('OPENCODE_CONTAINER_YOLO'))
@@ -265,7 +266,7 @@ class WrapperTests(unittest.TestCase):
 
 
 class RestrictedTests(WrapperTests):
-    """Offline and provider sessions through a synthetic installation (argument instrumentation only)."""
+    """Offline, mirror and provider sessions through a synthetic installation (argument instrumentation only)."""
     def setUp(self):
         super().setUp()
         self.wrapper = synthetic_install(self.base, ROOT, WRAPPER.name)
@@ -282,6 +283,11 @@ class RestrictedTests(WrapperTests):
         return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='offline',
                                 **(self.restricted | env))
 
+    def run_mirror(self, *args, **env):
+        return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='mirror',
+                                OPENCODE_CONTAINER_NETWORK_RUNTIME_DIR=str(self.runtime),
+                                OPENCODE_CONTAINER_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
+
     def run_provider(self, *args, profile='anthropic-api', **env):
         return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='provider',
                                 OPENCODE_CONTAINER_NETWORK_PROFILE=profile,
@@ -290,13 +296,17 @@ class RestrictedTests(WrapperTests):
                                 OPENCODE_CONTAINER_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
 
     def tail(self, create):
-        """The application after the guard's mode separator and, in provider mode, the relay."""
+        """The application after the guard's mode separator and, in mirror/provider mode, the relay."""
         command = create[create.index('--') + 1:]
-        return command[len(RELAY):] if command[:len(RELAY)] == RELAY else command
+        if command[:len(RELAY)] == RELAY:
+            command = command[len(RELAY):]
+            if command and command[0] in ('--mirror-only', '--mirror-with-provider'):
+                command = command[1:]
+        return command
 
     def test_restricted_application_settings_and_native_variables(self):
         native = {name: 'host-' + name for name in NATIVE + SWITCHES}
-        for run in (self.run_offline, self.run_provider):
+        for run in (self.run_offline, self.run_mirror, self.run_provider):
             with self.subTest(mode=run.__name__):
                 result = run('run', 'hello world', '', **native)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -313,7 +323,7 @@ class RestrictedTests(WrapperTests):
     def test_restricted_switches_win_over_toolchain_and_forwarded_variables(self):
         self.toolchain_index([{'name': 'noisy', 'path': ['/toolchains/noisy/bin'],
                                'env': {'OPENCODE_DISABLE_AUTOUPDATE': '0'}}])
-        for run in (self.run_offline, self.run_provider):
+        for run in (self.run_offline, self.run_mirror, self.run_provider):
             with self.subTest(mode=run.__name__):
                 result = run(OPENCODE_DISABLE_SHARE='0',
                              OPENCODE_CONTAINER_ENV_VARS='OPENCODE_DISABLE_SHARE OPENCODE_DISABLE_AUTOUPDATE')
@@ -326,11 +336,13 @@ class RestrictedTests(WrapperTests):
                     self.assertIn(f'skipping {name}', result.stderr)
 
     def test_offline_forwards_no_provider_variable(self):
-        result = self.run_offline(OPENCODE_CONTAINER_PROVIDER='anthropic')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        create = self.agent_create()
-        self.assertFalse(any(e in ALL_PROVIDER_NAMES for e in self.environment(create)))
-        self.assertFalse(any(value in ' '.join(create) for value in self.keys.values()))
+        for run in (self.run_offline, self.run_mirror):
+            with self.subTest(mode=run.__name__):
+                result = run(OPENCODE_CONTAINER_PROVIDER='anthropic')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.agent_create()
+                self.assertFalse(any(e in ALL_PROVIDER_NAMES for e in self.environment(create)))
+                self.assertFalse(any(value in ' '.join(create) for value in self.keys.values()))
 
     def test_provider_key_per_profile(self):
         for profile, key in KEYS.items():
@@ -356,7 +368,7 @@ class RestrictedTests(WrapperTests):
                                           'OPENCODE_CONTAINER_NETWORK_PROFILE=openrouter-api')
 
     def test_restricted_shell_and_probe_get_no_bypass(self):
-        for run in (self.run_offline, self.run_provider):
+        for run in (self.run_offline, self.run_mirror, self.run_provider):
             with self.subTest(mode=run.__name__):
                 result = run('--container-shell', '-c', 'echo ok', OPENCODE_CONTAINER_YOLO='1')
                 self.assertEqual(result.returncode, 0, result.stderr)

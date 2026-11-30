@@ -1288,6 +1288,17 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
             with self.assertRaises(common.SetupError):
                 setup.prepare_artifacts(self.value.copy(), None, release, self.env, {'runtime': ''}, False, [])
 
+    def test_proxy_reuse_invalidates_when_network_containerignore_changes(self):
+        _, old = self.release()
+        previous = self.value | {'network': 'mirror', 'proxy_image': 'c' * 64}
+        self.assertIn('network/.containerignore', setup.PROXY_INPUTS)
+        self.assertTrue(setup.proxy_reusable(previous, old, source=setup.SOURCE))
+        ignore = old / 'network/.containerignore'
+        ignore.write_text(ignore.read_text() + '\n# changed\n')
+        self.assertFalse(setup.proxy_reusable(previous, old, source=setup.SOURCE))
+        ignore.unlink()
+        self.assertFalse(setup.proxy_reusable(previous, old, source=setup.SOURCE))
+
     def test_guard_reuse_requires_preflight_and_matching_source_identity(self):
         root, old = self.release()
         (old / 'network/bin').mkdir(mode=0o700)
@@ -2077,14 +2088,14 @@ class ProfileWithoutMethodsSetupTests(unittest.TestCase):
         answers = [str(self.root / 'installed'), 'provider', '', 'shared', '', 'no', '', '', '', '', 'no',
                    str(self.root / 'bin/command'), 'default']
         result = self.run_harness(answers)
-        self.assertEqual(result['modes'], ['offline', 'unrestricted'])
+        self.assertEqual(result['modes'], ['offline', 'mirror', 'unrestricted'])
         self.assertEqual((result['defaults']['network'], result['defaults']['auth']), ('offline', 'none'))
         self.assertEqual(result['chosen']['network'], 'offline')
         self.assertEqual(result['chosen']['auth'], 'none')
         self.assertIs(result['chosen']['yolo'], False)
         prompts = '\n'.join(result['prompts'])
         self.assertEqual(prompts.count('Network mode [offline]'), 2)
-        self.assertIn('Choose one of: offline, unrestricted', result['printed'])
+        self.assertIn('Choose one of: offline, mirror, unrestricted', result['printed'])
         for absent in ('Authentication method', 'permission bypass', 'Acknowledge', 'provider/'):
             self.assertNotIn(absent, prompts)
         self.assertTrue(any('provider mode is unavailable' in line for line in result['printed']))

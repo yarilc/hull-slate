@@ -31,7 +31,7 @@ AGENT_POLICY_HOSTS=("anthropic-api=api.anthropic.com" "openai-api=api.openai.com
 # relocate it, and the forwarding list cannot replace them.
 AGENT_SESSION_ENV=(XDG_CONFIG_HOME=/opencode-home/.config XDG_DATA_HOME=/opencode-home/.local/share
     XDG_CACHE_HOME=/opencode-home/.cache XDG_STATE_HOME=/opencode-home/.local/state)
-# Optional traffic stays off in offline and provider sessions. The core sets
+# Optional traffic stays off in offline, mirror and provider sessions. The core sets
 # these after toolchain and forwarded variables and reserves them in those modes.
 AGENT_RESTRICTED_ENV=(OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_DEFAULT_PLUGINS=1
     OPENCODE_DISABLE_LSP_DOWNLOAD=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_SHARE=1)
@@ -159,7 +159,7 @@ agent_help() {
     printf '                          respectively; credentials stored by opencode auth login\n'
     printf '                          work without them\n'
     printf '\nOPENCODE_CONFIG, OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_CONTENT, OPENCODE_PERMISSION\n'
-    printf 'and OPENCODE_SERVER_USERNAME/PASSWORD are forwarded by name when set. Offline and\n'
-    printf 'provider sessions set OPENCODE_DISABLE_AUTOUPDATE, _DEFAULT_PLUGINS, _LSP_DOWNLOAD,\n'
+    printf 'and OPENCODE_SERVER_USERNAME/PASSWORD are forwarded by name when set. Offline, mirror\n'
+    printf 'and provider sessions set OPENCODE_DISABLE_AUTOUPDATE, _DEFAULT_PLUGINS, _LSP_DOWNLOAD,\n'
     printf '_MODELS_FETCH and _SHARE to 1; forwarded variables and settings cannot override them.\n'
 }

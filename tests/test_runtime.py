@@ -469,14 +469,14 @@ bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true && echo BWRAP_OK
         shutil.copyfile(ROOT/'.containerignore',context/'.containerignore')
         for name in ('unknown','.env','.git/config','auth.json','.local/state/token','opencode-entrypoint',
                      'nested/Containerfile','nested/opencode-entrypoint','nested/.containerignore',
-                     'network/relay.py','network/mux.py','network/proxy.py','network/bin/sandbox-egress-guard',
-                     'nested/network/relay.py'):
+                     'network/relay.py','network/mux.py','network/revisions.py','network/proxy.py',
+                     'network/bin/sandbox-egress-guard','nested/network/relay.py'):
             path=context/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('SYNTHETIC')
         recipe=context/'Containerfile'
         recipe.write_text('FROM '+IMAGE+'\nUSER root\nCOPY . /context\n'
-                          'RUN test "$(find /context -type f | wc -l)" = 4 && test -f /context/Containerfile '
+                          'RUN test "$(find /context -type f | wc -l)" = 5 && test -f /context/Containerfile '
                           '&& test -f /context/.containerignore && test -f /context/network/relay.py '
-                          '&& test -f /context/network/mux.py\n')
+                          '&& test -f /context/network/mux.py && test -f /context/network/revisions.py\n')
         iid=self.base/'context-iid'
         try:
             self.assert_success(self.engine('build','--no-cache','--iidfile',str(iid),str(context),timeout=180))
