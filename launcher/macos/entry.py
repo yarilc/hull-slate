@@ -111,7 +111,7 @@ def establish_state(path, setup):
     if setup:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not path.exists():
-        fail('No macOS machine trust state. Run --container-setup from the checkout.')
+        fail('No macOS machine trust state. Run --hull-setup from the checkout.')
     root = checked_host_path(path)
     if not root.is_dir() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         fail('Use a private macOS machine trust directory owned by the operator.')
@@ -124,7 +124,7 @@ def establish_state(path, setup):
         else:
             os.close(fd)
     if not known_hosts.is_file() or known_hosts.is_symlink():
-        fail('Missing or unsafe machine host key state. Run --container-setup.')
+        fail('Missing or unsafe machine host key state. Run --hull-setup.')
     checked_host_path(known_hosts, private=True)
     return known_hosts
 
@@ -175,7 +175,7 @@ def trusted_location(path):
 
 
 def check_host_sandbox_dir(path):
-    """Verify ~/.config/sandboxes is caller-owned, non-symlink, and private (0700) when present."""
+    """Verify ~/.config/hull is caller-owned, non-symlink, and private (0700) when present."""
     trusted_location(path.parent)
     if os.path.lexists(path):
         info = path.lstat()
@@ -346,16 +346,16 @@ def prompt_yes(question, default=False):
 
 
 def main(entry, args, env):
-    if '--container-help' in args or args[:1] == ['--help']:
+    if '--hull-help' in args or args[:1] == ['--help']:
         print(f'{PROFILE.name} on macOS uses the dedicated rootless Apple Silicon Podman Machine '
               f'(default: {mac_machine.DEFAULT_MACHINE}).')
         print(f'Set {PROFILE.env("MACOS_MACHINE")} to select another local machine; the wrapper starts and stops it automatically.')
-        print(f'Run {PROFILE.wrapper} --container-setup from its checkout in an interactive terminal.')
-        print(f'Use {PROFILE.wrapper} --container-advanced-setup for machine and installation choices.')
+        print(f'Run {PROFILE.wrapper} --hull-setup from its checkout in an interactive terminal.')
+        print(f'Use {PROFILE.wrapper} --hull-advanced-setup for machine and installation choices.')
         return 0
     if sys.platform != 'darwin' or os.uname().machine != 'arm64':
         fail('Run the macOS launcher natively on Apple Silicon.')
-    setup_option = next((arg for arg in args if arg in ('--container-setup', '--container-advanced-setup')), None)
+    setup_option = next((arg for arg in args if arg in ('--hull-setup', '--hull-advanced-setup')), None)
     setup = setup_option is not None
     if setup and len(args) != 1:
         fail(setup_option + ' must be its own invocation.')
@@ -374,7 +374,7 @@ def main(entry, args, env):
                        host_home / '.ssh', host_home / '.config/containers',
                        host_home / '.local/share/containers/podman/machine', host_home / 'Library/LaunchAgents',
                        installation, installation / 'current', command, shared_config, shared_state}
-    scope = directory.parent if '--container-git-worktree' in args else directory
+    scope = directory.parent if '--hull-git-worktree' in args else directory
     if not setup:
         protects_workspace(scope, early_protected)
     if directory in (Path('/'), Path('/Users'), host_home):
@@ -387,7 +387,7 @@ def main(entry, args, env):
         inputs = setup_inputs()
         machine_cfg = mac_machine.prepare_machine_for_setup(
             machine_name, host_home, env,
-            advanced=(setup_option == '--container-advanced-setup'),
+            advanced=(setup_option == '--hull-advanced-setup'),
             known_hosts_path=state / 'known_hosts',
             ask_fn=prompt_ask, yes_fn=prompt_yes,
         )
@@ -411,11 +411,11 @@ def main(entry, args, env):
                               'files': files}).encode('ascii')
         token = uuid.uuid4().hex
         guest = (Path(__file__).resolve().parent / 'guest.py').read_text()
-        probe = directory / ('.sandbox-macos-share-' + token)
+        probe = directory / ('.hull-macos-share-' + token)
         # A disposable marker proves the guest sees this Mac directory. It only
         # contains a public constant and is separate from the private request.
         with probe.open('xb') as handle:
-            handle.write(b'sandbox-macos-share\n')
+            handle.write(b'hull-macos-share\n')
         try:
             status = invoke(lambda interactive: ssh_command(machine_name, machine, known_hosts, interactive, setup),
                             payload, token, guest, tty)
@@ -429,7 +429,7 @@ def main(entry, args, env):
     except (OSError, SetupError) as error:
         reason = str(error) if isinstance(error, SetupError) else (error.strerror or type(error).__name__)
         print(PROFILE.message_prefix + 'the guest release is active, but the macOS command was not updated: '
-              + reason + '; rerun --container-setup', file=sys.stderr)
+              + reason + '; rerun --hull-setup', file=sys.stderr)
         return 1
     mac_path_guidance(command, env)
     return 0

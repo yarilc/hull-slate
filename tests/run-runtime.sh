@@ -2,7 +2,7 @@
 # Same-host service runner with disposable state on native Linux volume storage.
 set -Eeuo pipefail
 project_root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-image=${OPENCODE_CONTAINER_IMAGE:-localhost/opencode-cli:latest}
+image=${HULL_SLATE_IMAGE:-localhost/hull-slate:latest}
 # The runner image needs Python 3.11+, Bash, GNU timeout, Git and Podman remote.
 tools_image=${OPENCODE_TEST_TOOLS_IMAGE:-$image}
 # The launch service's socket: a Unix CONTAINER_HOST, else the runtime directory's.
@@ -30,37 +30,37 @@ case "${1:-}" in
     --guard|--guard-idle)
         pattern=test_guard.py
         guard_toolchain=$(podman image inspect --format '{{.Id}}' \
-            "${SANDBOX_GUARD_TOOLCHAIN:-localhost/opencode-guard-toolchain:development}")
-        guard_environment=(--env SANDBOX_GUARD_TESTS=1 --env "SANDBOX_GUARD_TOOLCHAIN=$guard_toolchain")
+            "${HULL_GUARD_TOOLCHAIN:-localhost/hull-slate-guard-toolchain:development}")
+        guard_environment=(--env HULL_GUARD_TESTS=1 --env "HULL_GUARD_TOOLCHAIN=$guard_toolchain")
         if [[ "$1" == --guard-idle ]]; then
-            guard_environment+=(--env SANDBOX_IDLE_TESTS=1)
+            guard_environment+=(--env HULL_IDLE_TESTS=1)
             set -- "$1" -k test_guarded_multiplex_idle_resume "${@:2}"
         fi
         ;;
     *) set -- '' "$@"; project_mode=rw ;;
 esac
 shift
-volume=$(podman volume create --label io.opencode-container.acceptance=runner)
+volume=$(podman volume create --label io.hull-slate.acceptance=runner)
 cleanup() { podman volume rm --force "$volume" >/dev/null; }
 trap cleanup EXIT
 native_root=$(podman volume inspect --format '{{.Mountpoint}}' "$volume")
 selection=(discover -s tests -p "$pattern" -v)
 # Wrapper fixtures need private, executable temporary storage: the runner's
 # /tmp is world-writable, and the toolchain library refuses such ancestors.
-podman run --rm --interactive --label io.opencode-container.acceptance=runner \
+podman run --rm --interactive --label io.hull-slate.acceptance=runner \
     --userns=keep-id --user "$(id -u):$(id -g)" \
     --volume "$project_root:$project_root:$project_mode" \
     --volume "$native_root:$native_root:rw" \
     --volume "$host_socket:/run/podman/podman.sock:rw" \
     --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 \
-    --mount type=tmpfs,destination=/sandbox-test-tmp,tmpfs-mode=0700,U=true,tmpfs-size=1g \
-    --env SANDBOX_TEST_TMPDIR=/sandbox-test-tmp \
+    --mount type=tmpfs,destination=/hull-test-tmp,tmpfs-mode=0700,U=true,tmpfs-size=1g \
+    --env HULL_TEST_TMPDIR=/hull-test-tmp \
     --workdir "$project_root" \
     --env HOME=/tmp \
     --env CONTAINER_HOST=unix:///run/podman/podman.sock \
-    --env OPENCODE_RUNTIME_TESTS=1 --env SANDBOX_RUNTIME_TESTS=1 \
-    --env "OPENCODE_CONTAINER_IMAGE=$image" --env "OPENCODE_TEST_TOOLS_IMAGE=$tools_image" \
-    --env "OPENCODE_TEST_STATE_ROOT=$native_root" --env "SANDBOX_TEST_STATE_ROOT=$native_root" \
+    --env OPENCODE_RUNTIME_TESTS=1 --env HULL_RUNTIME_TESTS=1 \
+    --env "HULL_SLATE_IMAGE=$image" --env "OPENCODE_TEST_TOOLS_IMAGE=$tools_image" \
+    --env "OPENCODE_TEST_STATE_ROOT=$native_root" --env "HULL_TEST_STATE_ROOT=$native_root" \
     "${guard_environment[@]}" \
     --entrypoint python3 "$tools_image" \
     -B -m unittest "${selection[@]}" "$@"

@@ -30,8 +30,8 @@ SKIPPED = shutil.ignore_patterns('__pycache__', 'bin', 'fixtures')
 
 
 def test_setting(name, default=None):
-    """Neutral test-harness controls, for example SANDBOX_TEST_TMPDIR."""
-    return os.environ.get('SANDBOX_' + name, default)
+    """Neutral test-harness controls, for example HULL_TEST_TMPDIR."""
+    return os.environ.get('HULL_' + name, default)
 
 
 def _real_wrapper_name():
@@ -46,7 +46,7 @@ def fixture_root(fixture=AGENT_FIXTURE, parent=None):
     The caller owns the returned directory unless it is the module's own root.
     """
     parent = parent or test_setting('TEST_STATE_ROOT') or test_setting('TEST_TMPDIR')
-    root = Path(tempfile.mkdtemp(prefix='sandbox-fixture-', dir=parent)).resolve()
+    root = Path(tempfile.mkdtemp(prefix='hull-fixture-', dir=parent)).resolve()
     for name in ('network', 'setup', 'tests', 'launcher'):
         if (REAL_ROOT / name).is_dir():
             shutil.copytree(REAL_ROOT / name, root / name, ignore=SKIPPED)
@@ -90,7 +90,7 @@ WIDE_METHOD = max(PROFILE.auth, key=lambda method: (len(PROFILE.auth[method]['ho
 NARROW_PROFILE = PROFILE.policy_profile(NARROW_METHOD)
 WIDE_PROFILE = PROFILE.policy_profile(WIDE_METHOD)
 HOST = PROFILE.auth[NARROW_METHOD]['hosts'][0]
-GUARD = 'sandbox-egress-guard'
+GUARD = 'hull-egress-guard'
 # Runtime tests run the checkout's real images; fixture image names are never
 # built or pulled. The runner selects the image with the real wrapper variable.
 AGENT_IMAGE = (os.environ.get(REAL_PROFILE.env('IMAGE')) or test_setting('TEST_IMAGE')

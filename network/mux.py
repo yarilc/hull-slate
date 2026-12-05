@@ -4,7 +4,7 @@ import struct
 
 from revisions import MUX_PROTOCOL
 
-MAGIC = b'SANDBOX-EGRESS\x00' + bytes((MUX_PROTOCOL,))
+MAGIC = b'HULL-EGRESS\x00' + bytes((MUX_PROTOCOL,))
 HEADER = struct.Struct('!BII')
 OPEN, OPEN_OK, OPEN_ERR, DATA, HALF_CLOSE, CLOSE, WINDOW_UPDATE, MIRROR_OPEN = range(1, 9)
 MAX_STREAMS = 64

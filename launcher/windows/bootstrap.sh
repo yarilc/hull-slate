@@ -43,7 +43,7 @@ print(name)
 print(command)
 print("supported" if saved.get("podman", False) is False else "unsupported")'
 details=$(python3 -I -c "$read_release" "$release" 2>/dev/null) \
-    || die "the installation in $release is incomplete; rerun setup from Windows with --container-setup"
+    || die "the installation in $release is incomplete; rerun setup from Windows with --hull-setup"
 prefix=${details%%$'\n'*}
 details=${details#*$'\n'}
 managed_command=${details%%$'\n'*}
@@ -51,7 +51,7 @@ managed_command=${details%%$'\n'*}
 # shim refuses only the variable. Saved network modes are the launcher's to check.
 [[ "${details#*$'\n'}" == supported ]] \
     || die "the installation in $release saved host Podman delegation, which was removed; rerun setup from" \
-        "Windows with --container-setup, which removes the setting"
+        "Windows with --hull-setup, which removes the setting"
 
 # Only a distribution that Podman started has the user's runtime directory;
 # after a start by wsl.exe alone no podman command works (design D6).

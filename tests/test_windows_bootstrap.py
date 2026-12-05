@@ -184,7 +184,7 @@ class WindowsBootstrapTests(unittest.TestCase):
         result = self.run_bootstrap()
         self.assertEqual(result.returncode, 1)
         self.assertIn('bootstrap: the installation in ' + str(self.release) + ' is incomplete', result.stderr)
-        self.assertIn('--container-setup', result.stderr)
+        self.assertIn('--hull-setup', result.stderr)
         self.assertFalse(self.record.exists())
 
     def test_distribution_started_without_the_machine_stops_before_the_command(self):
@@ -216,7 +216,7 @@ class WindowsBootstrapTests(unittest.TestCase):
                 result = self.run_bootstrap()
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(PROFILE.name + ': the installation in ' + str(self.release) + ' saved host Podman '
-                              'delegation, which was removed; rerun setup from Windows with --container-setup, '
+                              'delegation, which was removed; rerun setup from Windows with --hull-setup, '
                               'which removes the setting', result.stderr)
                 self.assertFalse(self.record.exists())
         for value in ({**self.saved, 'podman': False}, self.saved):
@@ -247,28 +247,28 @@ class WindowsBootstrapTests(unittest.TestCase):
 
     def test_optional_windows_sandbox_paths_are_translated_and_protected(self):
         result = self.run_bootstrap(
-            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
-            WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\hull',
+            WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\hull',
             WRAPPER_WINDOWS_SANDBOX_TRUSTED='1',
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         recorded = self.recorded()['env']
-        expected_cfg = str(self.drives / 'c/Users/me/.config/sandboxes')
+        expected_cfg = str(self.drives / 'c/Users/me/.config/hull')
         self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_CONFIG'], expected_cfg)
         self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DIR'], expected_cfg)
         self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DRVFS'], '1')
         self.assertNotIn('WRAPPER_WINDOWS_SANDBOX_TRUSTED', recorded)
-        self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_STATE'], str(self.drives / 'c/Users/me/AppData/Local/sandboxes'))
+        self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_STATE'], str(self.drives / 'c/Users/me/AppData/Local/hull'))
         # Without WRAPPER_WINDOWS_SANDBOX_TRUSTED=1, ambient WRAPPER_HOST_SANDBOX_DRVFS is stripped.
         untrusted = self.run_bootstrap(
-            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\hull',
             WRAPPER_HOST_SANDBOX_DRVFS='1',
         )
         self.assertEqual(untrusted.returncode, 0, untrusted.stderr)
         untrusted_env = self.recorded()['env']
         self.assertEqual(untrusted_env['WRAPPER_HOST_SANDBOX_DIR'], expected_cfg)
         self.assertNotIn('WRAPPER_HOST_SANDBOX_DRVFS', untrusted_env)
-        bad = self.run_bootstrap(WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\sandboxes')
+        bad = self.run_bootstrap(WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\hull')
         self.assertEqual(bad.returncode, 1)
         self.assertIn('not a Windows file system path', bad.stderr)
 

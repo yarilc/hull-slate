@@ -1,7 +1,7 @@
 /* Additional restriction, stacked on the existing OCI seccomp profile.
  * Native Linux x86_64 and aarch64. Argument checks match kernel truncation. */
-#ifndef SANDBOX_GUARD_SECCOMP_H
-#define SANDBOX_GUARD_SECCOMP_H
+#ifndef HULL_GUARD_SECCOMP_H
+#define HULL_GUARD_SECCOMP_H
 #include <stdint.h>
 #include <stddef.h>
 #include <sys/socket.h>

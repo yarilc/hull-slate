@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'setup'))
 from common import SetupError  # noqa: E402
 
-DEFAULT_MACHINE = 'sandboxes'
+DEFAULT_MACHINE = 'hull'
 SCHEMA_VERSION = 1
 DEFAULT_CPUS = 4
 DEFAULT_MEMORY_MIB = 8192
@@ -39,7 +39,7 @@ def clean_env(env):
 
 
 def config_dir(host_home):
-    return Path(host_home) / '.config/sandboxes'
+    return Path(host_home) / '.config/hull'
 
 
 def config_path(host_home):
@@ -47,7 +47,7 @@ def config_path(host_home):
 
 
 def state_root(host_home):
-    return Path(host_home) / '.local/state/sandboxes'
+    return Path(host_home) / '.local/state/hull'
 
 
 def lock_root(host_home, name):
@@ -253,7 +253,7 @@ def effective_volumes(host_home, extra_volumes=()):
     volumes = list(BASELINE_VOLUMES)
     cfg = config_dir(host_home)
     resolved_home = Path(host_home).resolve() if Path(host_home).exists() else Path(host_home)
-    resolved_cfg = resolved_home / '.config/sandboxes'
+    resolved_cfg = resolved_home / '.config/hull'
     if not (_path_within(resolved_cfg, '/Users') or _path_within(resolved_cfg, '/Volumes')):
         mount = f'{resolved_cfg}:{resolved_cfg}'
         if mount not in volumes:
@@ -499,7 +499,7 @@ def machine_session(name, host_home, env):
     with lifecycle_lock(host_home, name) as (_, sessions_dir):
         target = check_no_other_running(name, env)
         if target is None:
-            fail(f'Podman Machine {name} does not exist. Run --container-setup to initialize it.')
+            fail(f'Podman Machine {name} does not exist. Run --hull-setup to initialize it.')
         session_path = sessions_dir / f'{os.getpid()}-{uuid.uuid4().hex}.lock'
         flags = os.O_CREAT | os.O_EXCL | os.O_RDWR | getattr(os, 'O_CLOEXEC', 0)
         session_fd = os.open(session_path, flags, 0o600)
@@ -628,7 +628,7 @@ def prepare_machine_for_setup(name, host_home, env, *, advanced, known_hosts_pat
 
             ref_cpus, ref_mem, cur_disk = _setup_machine_resources(name, env)
             if (desired['cpus'], desired['memory_mib']) != (ref_cpus, ref_mem):
-                option = '--container-advanced-setup' if advanced else '--container-setup'
+                option = '--hull-advanced-setup' if advanced else '--hull-setup'
                 fail(f'Podman Machine {name} has {ref_cpus} CPUs and {ref_mem} MiB RAM. '
                      f'You requested {desired["cpus"]} CPUs and {desired["memory_mib"]} MiB RAM. '
                      f'Close active wrapper sessions and run `podman machine stop {name}` if it is running. '

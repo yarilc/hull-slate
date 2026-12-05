@@ -21,8 +21,8 @@ from guard_terminal_probe import terminal_skip_reason  # noqa: E402
 sys.path.insert(0, str(ROOT / 'setup'))
 import engine  # noqa: E402
 import qualification_records as records  # noqa: E402
-IMAGE = os.environ.get('OPENCODE_CONTAINER_IMAGE', 'localhost/opencode-cli:latest')
-ENGINE_IMAGE = os.environ.get('OPENCODE_CONTAINER_ENGINE_IMAGE', 'localhost/opencode-cli-engine:latest')
+IMAGE = os.environ.get('HULL_SLATE_IMAGE', 'localhost/hull-slate:latest')
+ENGINE_IMAGE = os.environ.get('HULL_SLATE_ENGINE_IMAGE', 'localhost/hull-slate-engine:latest')
 # The guard pair is taken from the class's guard build.
 GUARD_FILES = tuple('network/bin/' + name for name in (records.GUARD, records.GUARD + '.sha256'))
 
@@ -36,7 +36,7 @@ def installation_files():
     their one list; the whole network/ package.
     """
     names = [path for path in records.SHARED_CODE if path not in GUARD_FILES]
-    names += ['opencode-container.sh', 'agent/launcher.sh', 'agent/profile.json', 'agent/policies/default.json',
+    names += ['hull-slate.sh', 'agent/launcher.sh', 'agent/profile.json', 'agent/policies/default.json',
               'setup/common.py', 'setup/toolchains.py', 'setup/mirrors.py', 'setup/engine.py', 'Containerfile',
               '.containerignore', 'launcher/core.sh', *engine.INPUTS, 'network/resolv.conf']
     names += ['network/' + source.name for source in (ROOT / 'network').glob('*.py')]
@@ -55,7 +55,7 @@ class NetworkRuntimeInstallation(unittest.TestCase):
     """The test installation holds every qualified file; no real engine needed."""
 
     def test_checkout_installation_holds_every_qualified_file(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get('SANDBOX_TEST_TMPDIR')) as directory:
+        with tempfile.TemporaryDirectory(dir=os.environ.get('HULL_TEST_TMPDIR')) as directory:
             install(Path(directory), installation_files())
             missing = [path for path in records.SHARED_CODE
                        if path not in GUARD_FILES and not (Path(directory) / path).is_file()]
@@ -63,7 +63,7 @@ class NetworkRuntimeInstallation(unittest.TestCase):
         self.assertIn('launcher/macos/guest.py', records.SHARED_CODE)
 
 
-@unittest.skipUnless(os.environ.get('SANDBOX_RUNTIME_TESTS') == '1', 'requires real rootless engine')
+@unittest.skipUnless(os.environ.get('HULL_RUNTIME_TESTS') == '1', 'requires real rootless engine')
 class NetworkRuntime(unittest.TestCase):
     _shared_fixtures = False
     _provider_cache = None
@@ -72,10 +72,10 @@ class NetworkRuntime(unittest.TestCase):
     def setUpClass(cls):
         cls._shared_fixtures = True
         cls._provider_cache = None
-        cls.guard_output = tempfile.TemporaryDirectory(prefix='network-guard-', dir=os.environ.get('SANDBOX_TEST_STATE_ROOT'))
+        cls.guard_output = tempfile.TemporaryDirectory(prefix='network-guard-', dir=os.environ.get('HULL_TEST_STATE_ROOT'))
         cls.addClassCleanup(cls.guard_output.cleanup)
         result = subprocess.run(['bash', str(ROOT / 'network/build-guard.sh'), cls.guard_output.name],
-            env=os.environ | {'OPENCODE_CONTAINER_MAINTENANCE': '1'}, capture_output=True, text=True, timeout=60)
+            env=os.environ | {'HULL_SLATE_MAINTENANCE': '1'}, capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
 
@@ -101,19 +101,19 @@ class NetworkRuntime(unittest.TestCase):
         return result.stdout.strip()
 
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix='network-runtime-', dir=os.environ.get('SANDBOX_TEST_STATE_ROOT')))
+        self.base = Path(tempfile.mkdtemp(prefix='network-runtime-', dir=os.environ.get('HULL_TEST_STATE_ROOT')))
         self.addCleanup(shutil.rmtree, self.base)
         self.install = Path(self.guard_output.name) / 'installed' if self._shared_fixtures else self.base / 'installed'
         self.install.mkdir(mode=0o700, exist_ok=True)
         install(self.install, installation_files())
-        self.wrapper = self.install / 'opencode-container.sh'
+        self.wrapper = self.install / 'hull-slate.sh'
         self.wrapper.chmod(0o700)
         binary_dir = self.install / 'network/bin'
         binary_dir.mkdir(mode=0o700, exist_ok=True)
-        for name in ('sandbox-egress-guard', 'sandbox-egress-guard.sha256'):
+        for name in ('hull-egress-guard', 'hull-egress-guard.sha256'):
             (binary_dir / name).unlink(missing_ok=True)
             shutil.copyfile(Path(self.guard_output.name) / name, binary_dir / name)
-        (binary_dir / 'sandbox-egress-guard').chmod(0o500)
+        (binary_dir / 'hull-egress-guard').chmod(0o500)
         engine_profile = self.engine_profile()
         if engine_profile:
             shutil.copyfile(engine_profile, self.install / engine.SECCOMP)
@@ -125,19 +125,19 @@ class NetworkRuntime(unittest.TestCase):
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.base / 'home'),
                     'CONTAINER_HOST': os.environ['CONTAINER_HOST'], 'TMPDIR': str(self.base),
                     # Ordinary launches require explicit mode since N20.
-                    'OPENCODE_CONTAINER_NETWORK': 'offline',
-                    'OPENCODE_CONTAINER_STATE_DIR': str(self.base / 'state'),
-                    'OPENCODE_CONTAINER_IMAGE': IMAGE,
-                    'OPENCODE_CONTAINER_NETWORK_RUNTIME_DIR': str(self.runtime)}
+                    'HULL_SLATE_NETWORK': 'offline',
+                    'HULL_SLATE_STATE_DIR': str(self.base / 'state'),
+                    'HULL_SLATE_IMAGE': IMAGE,
+                    'HULL_SLATE_NETWORK_RUNTIME_DIR': str(self.runtime)}
         self._qualified = set()
 
     def ensure_qualification(self, environment):
         values = self.env | environment
         # Prepare real reports on the same protected installation. Never copy or
         # fabricate receipts; both state modes are covered by each actual gate.
-        inputs = {key:value for key,value in values.items() if key.startswith('OPENCODE_CONTAINER_')
-                  and key not in ('OPENCODE_CONTAINER_STATE_DIR','OPENCODE_CONTAINER_NETWORK_RUNTIME_DIR')}
-        for key in ('OPENCODE_CONTAINER_NETWORK_POLICY','OPENCODE_CONTAINER_CA_BUNDLE'):
+        inputs = {key:value for key,value in values.items() if key.startswith('HULL_SLATE_')
+                  and key not in ('HULL_SLATE_STATE_DIR','HULL_SLATE_NETWORK_RUNTIME_DIR')}
+        for key in ('HULL_SLATE_NETWORK_POLICY','HULL_SLATE_CA_BUNDLE'):
             path = values.get(key)
             if path and Path(path).is_file():
                 inputs[key + '_sha256'] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -149,7 +149,7 @@ class NetworkRuntime(unittest.TestCase):
         check = subprocess.run(['python3','-I',str(self.install/'network/qualify.py'),'check'],
             cwd=self.project,env=clean,capture_output=True,text=True,timeout=360)
         if check.returncode:
-            result = subprocess.run([str(self.wrapper),'--container-qualify'],cwd=self.project,
+            result = subprocess.run([str(self.wrapper),'--hull-qualify'],cwd=self.project,
                 env=clean,capture_output=True,text=True,timeout=360)
             self.assert_success(result)
         self._qualified.add(token)
@@ -157,7 +157,7 @@ class NetworkRuntime(unittest.TestCase):
     def shell(self, script, qualify=True, **environment):
         if qualify:
             self.ensure_qualification(environment)
-        return subprocess.run([str(self.wrapper), '--container-shell'], cwd=self.project,
+        return subprocess.run([str(self.wrapper), '--hull-shell'], cwd=self.project,
                               env=self.env | environment, input='set -Eeuo pipefail\n' + script,
                               text=True, capture_output=True, timeout=45)
 
@@ -165,27 +165,27 @@ class NetworkRuntime(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_leftover_delegation_opt_in_and_other_values(self):
-        # Host Podman delegation was removed: exact OPENCODE_CONTAINER_PODMAN=1 stops
+        # Host Podman delegation was removed: exact HULL_SLATE_PODMAN=1 stops
         # every launch in all modes, and other values or the old socket override are ignored.
         _, provider = self.provider_fixture()
         for mode in ('offline', 'provider', 'unrestricted'):
             # Provider mode checks its own settings first, so the grid supplies them.
             settings = provider if mode == 'provider' else {}
-            for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
+            for state in ('', self.env['HULL_SLATE_STATE_DIR']):
                 for shell in (False, True):
                     for yolo in ('0', '1'):
-                        result = subprocess.run([str(self.wrapper), *(['--container-shell'] if shell else ['--version'])],
-                            cwd=self.project, env=self.env | settings | {'OPENCODE_CONTAINER_NETWORK':mode,
-                                'OPENCODE_CONTAINER_STATE_DIR':state, 'OPENCODE_CONTAINER_YOLO':yolo,
-                                'OPENCODE_CONTAINER_PODMAN':'1'}, input='', capture_output=True, text=True, timeout=10)
+                        result = subprocess.run([str(self.wrapper), *(['--hull-shell'] if shell else ['--version'])],
+                            cwd=self.project, env=self.env | settings | {'HULL_SLATE_NETWORK':mode,
+                                'HULL_SLATE_STATE_DIR':state, 'HULL_SLATE_YOLO':yolo,
+                                'HULL_SLATE_PODMAN':'1'}, input='', capture_output=True, text=True, timeout=10)
                         self.assertEqual(result.returncode, 1)
-                        self.assertIn('OPENCODE_CONTAINER_PODMAN=1: host Podman delegation was removed', result.stderr)
+                        self.assertIn('HULL_SLATE_PODMAN=1: host Podman delegation was removed', result.stderr)
         for mode in ('offline', 'provider'):
-            for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
-                environment = provider | {'OPENCODE_CONTAINER_NETWORK':mode}
+            for state in ('', self.env['HULL_SLATE_STATE_DIR']):
+                environment = provider | {'HULL_SLATE_NETWORK':mode}
                 result = self.shell('test ! -S /run/podman/podman.sock; test -z "${CONTAINER_HOST+x}${DOCKER_HOST+x}"\n',
-                    **environment, OPENCODE_CONTAINER_STATE_DIR=state,
-                    OPENCODE_CONTAINER_PODMAN='true', OPENCODE_CONTAINER_PODMAN_SOCKET='/absent/disabled.sock')
+                    **environment, HULL_SLATE_STATE_DIR=state,
+                    HULL_SLATE_PODMAN='true', HULL_SLATE_PODMAN_SOCKET='/absent/disabled.sock')
                 self.assert_success(result)
 
     def provider_fixture(self):
@@ -195,14 +195,14 @@ class NetworkRuntime(unittest.TestCase):
             policy_file.write_text(json.dumps(value)); policy_file.chmod(0o600)
             self.policy_file = policy_file
             shutil.copyfile(context/'cert.pem',self.project/'cert.pem')
-            return context, dict(OPENCODE_CONTAINER_NETWORK='provider',
-                OPENCODE_CONTAINER_NETWORK_POLICY=str(policy_file),OPENCODE_CONTAINER_NETWORK_PROFILE='controlled-test',
-                OPENCODE_CONTAINER_EGRESS_IMAGE=fixture_id)
+            return context, dict(HULL_SLATE_NETWORK='provider',
+                HULL_SLATE_NETWORK_POLICY=str(policy_file),HULL_SLATE_NETWORK_PROFILE='controlled-test',
+                HULL_SLATE_EGRESS_IMAGE=fixture_id)
         context = (Path(self.guard_output.name) if self._shared_fixtures else self.base) / 'fixture'
         context.mkdir(mode=0o700)
         # Build production proxy from the checked-out source and pin the result
         # by immutable image ID for this disposable operator policy invocation.
-        proxy_tag = 'localhost/opencode-egress-test-' + uuid.uuid4().hex
+        proxy_tag = 'localhost/hull-slate-egress-test-' + uuid.uuid4().hex
         cleanup = type(self).addClassCleanup if self._shared_fixtures else self.addCleanup
         cleanup(self.podman, 'rmi', '--force', proxy_tag)
         self.podman('build', '--pull=never', '--tag', proxy_tag, '--file',
@@ -237,10 +237,10 @@ class NetworkRuntime(unittest.TestCase):
         policy_file = self.install / 'test-policy.json'
         policy_file.write_text(json.dumps(value))
         shutil.copyfile(context / 'cert.pem', self.project / 'cert.pem')
-        environment = {'OPENCODE_CONTAINER_NETWORK': 'provider',
-                       'OPENCODE_CONTAINER_NETWORK_POLICY': str(policy_file),
-                       'OPENCODE_CONTAINER_NETWORK_PROFILE': 'controlled-test',
-                       'OPENCODE_CONTAINER_EGRESS_IMAGE': fixture_id}
+        environment = {'HULL_SLATE_NETWORK': 'provider',
+                       'HULL_SLATE_NETWORK_POLICY': str(policy_file),
+                       'HULL_SLATE_NETWORK_PROFILE': 'controlled-test',
+                       'HULL_SLATE_EGRESS_IMAGE': fixture_id}
         import sys
         sys.path.insert(0, str(ROOT / 'network'))
         from policy import revision
@@ -260,7 +260,7 @@ class NetworkRuntime(unittest.TestCase):
                                ('controlled-openrouter-api', 'openrouter.ai'),
                                ('controlled-opencode-zen', 'opencode.ai')):
             result = self.shell('python3 binding.py ' + hosts + '\n', **(environment | {
-                'OPENCODE_CONTAINER_NETWORK_PROFILE': profile}))
+                'HULL_SLATE_NETWORK_PROFILE': profile}))
             self.assert_success(result)
             self.assertIn('tls-destination-binding-ok', result.stdout)
         # Optional OpenCode hosts and other providers are policy denials, even
@@ -275,7 +275,7 @@ for host in ('models.dev', 'opncd.ai', 'registry.npmjs.org', 'api.openai.com'):
     connection.close()
 print('optional-hosts-denied')
 PY
-""", **(environment | {'OPENCODE_CONTAINER_NETWORK_PROFILE': 'controlled-opencode-zen'}))
+""", **(environment | {'HULL_SLATE_NETWORK_PROFILE': 'controlled-opencode-zen'}))
         self.assert_success(result)
         self.assertIn('optional-hosts-denied', result.stdout)
         self.assertIn('policy-denied', result.stderr)
@@ -301,8 +301,8 @@ sys.exit(37)
         tag = 'localhost/opencode-invocation-test-' + uuid.uuid4().hex
         self.addCleanup(self.podman, 'rmi', '--force', tag)
         self.podman('build', '--pull=never', '--tag', tag, str(context))
-        for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
-            environment = self.env | {'OPENCODE_CONTAINER_STATE_DIR': state, 'OPENCODE_CONTAINER_IMAGE': tag}
+        for state in ('', self.env['HULL_SLATE_STATE_DIR']):
+            environment = self.env | {'HULL_SLATE_STATE_DIR': state, 'HULL_SLATE_IMAGE': tag}
             self.ensure_qualification(environment)
             arguments = ['run', 'space value', '', '--help']
             try:
@@ -353,7 +353,7 @@ sys.exit(37)
                 'OPENCODE_DISABLE_SHARE': '0'}
         protected = ' '.join(f'test "${{OPENCODE_DISABLE_{flag}}}" = 1;' for flag in
                              ('AUTOUPDATE', 'DEFAULT_PLUGINS', 'LSP_DOWNLOAD', 'MODELS_FETCH', 'SHARE'))
-        for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
+        for state in ('', self.env['HULL_SLATE_STATE_DIR']):
             # Each key reaches only its exact profile; host proxy settings never do.
             for profile, credential in (('controlled-test', None), ('anthropic-api', 'ANTHROPIC_API_KEY'),
                                         ('openai-api', 'OPENAI_API_KEY'), ('openrouter-api', 'OPENROUTER_API_KEY'),
@@ -363,13 +363,13 @@ sys.exit(37)
                               for name, value in keys.items() if name not in ('HTTPS_PROXY', 'OPENCODE_DISABLE_SHARE')]
                     checks.append('test "$HTTPS_PROXY" = http://127.0.0.1:18080')
                     result = self.shell('\n'.join(checks) + '\n' + protected + '\n', **(environment | keys | {
-                        'OPENCODE_CONTAINER_STATE_DIR': state, 'OPENCODE_CONTAINER_NETWORK_PROFILE': profile}))
+                        'HULL_SLATE_STATE_DIR': state, 'HULL_SLATE_NETWORK_PROFILE': profile}))
                     self.assert_success(result)
-            values = self.env | environment | {'OPENCODE_CONTAINER_STATE_DIR': state}
+            values = self.env | environment | {'HULL_SLATE_STATE_DIR': state}
             for yolo in ('0', '1'):
                 with self.subTest(state=state, yolo=yolo):
                     result = subprocess.run([str(self.wrapper), '--version'], cwd=self.project,
-                                            env=values | {'OPENCODE_CONTAINER_YOLO': yolo}, input='',
+                                            env=values | {'HULL_SLATE_YOLO': yolo}, input='',
                                             text=True, capture_output=True, timeout=60)
                     self.assert_success(result)
                     self.assertEqual(result.stdout.strip(), '1.19.5')
@@ -383,15 +383,15 @@ sys.exit(37)
             'npm': '@ai-sdk/openai-compatible', 'name': 'Fixture',
             'options': {'baseURL': 'https://localhost.localdomain:8443/v1', 'apiKey': 'synthetic-not-a-real-key'},
             'models': {'fixture-model': {'name': 'fixture-model', 'tool_call': True}}}}})
-        for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
+        for state in ('', self.env['HULL_SLATE_STATE_DIR']):
             with self.subTest(state=state):
                 sentinel = self.project / 'opencode-tool-sentinel'
                 sentinel.unlink(missing_ok=True)
                 script = ("OPENCODE_CONFIG_CONTENT='" + configuration + "' opencode run -m fixture/fixture-model "
                           "fixture-tool-operation </dev/null\n"
                           "test \"$(cat opencode-tool-sentinel)\" = actual-opencode-tool-ok\n")
-                result = self.shell(script, **environment, OPENCODE_CONTAINER_STATE_DIR=state, OPENCODE_CONTAINER_YOLO='1',
-                    OPENCODE_CONTAINER_TRUST_HOST_CA='1', OPENCODE_CONTAINER_CA_BUNDLE=str(context / 'cert.pem'))
+                result = self.shell(script, **environment, HULL_SLATE_STATE_DIR=state, HULL_SLATE_YOLO='1',
+                    HULL_SLATE_TRUST_HOST_CA='1', HULL_SLATE_CA_BUNDLE=str(context / 'cert.pem'))
                 self.assert_success(result)
                 self.assertIn('fixture-tool-complete', result.stdout + result.stderr)
                 self.assertEqual(sentinel.read_text(), 'actual-opencode-tool-ok')
@@ -401,9 +401,9 @@ sys.exit(37)
         reason = terminal_skip_reason(IMAGE)
         if reason:
             self.skipTest(reason)
-        for state in ('', self.env['OPENCODE_CONTAINER_STATE_DIR']):
+        for state in ('', self.env['HULL_SLATE_STATE_DIR']):
             with self.subTest(state=state):
-                environment = self.env | {'OPENCODE_CONTAINER_STATE_DIR': state}
+                environment = self.env | {'HULL_SLATE_STATE_DIR': state}
                 self.ensure_qualification(environment)
                 master, slave = pty.openpty()
                 proc = subprocess.Popen([str(self.wrapper)], cwd=self.project, env=environment | {'TERM': 'xterm-256color'},

@@ -47,13 +47,13 @@ class MacOSLauncherTests(unittest.TestCase):
 
     # Managed command on the Mac (install-macos-managed-command) -----------------
 
-    def mac_main(self, home, args=('--container-setup',), root=ROOT, status=0, cwd=None, path='/usr/bin:/bin',
+    def mac_main(self, home, args=('--hull-setup',), root=ROOT, status=0, cwd=None, path='/usr/bin:/bin',
                  import_ca=False, extra_env=None):
         """Run the entry with a stubbed machine and transport; returns (status, payloads, stdout, stderr)."""
         project = cwd or self.base / 'shared project'
         project.mkdir(parents=True, exist_ok=True)
         payloads = []
-        machine_cfg = entry.mac_machine.default_config('sandboxes', host_ram_mib=16384) | {'import_native_ca': import_ca}
+        machine_cfg = entry.mac_machine.default_config('hull', host_ram_mib=16384) | {'import_native_ca': import_ca}
 
         def invoke(transport, payload, token, bootstrap, tty):
             payloads.append(json.loads(payload))
@@ -148,9 +148,9 @@ class MacOSLauncherTests(unittest.TestCase):
 
     def test_advanced_setup_uses_the_same_mac_installation_and_forwards_the_mode(self):
         home, installation, command = self.mac_home()
-        option = '--container-advanced-setup'
+        option = '--hull-advanced-setup'
         with self.assertRaisesRegex(entry.SetupError, 'must be its own invocation'):
-            self.mac_main(home, args=(option, '--container-setup'))
+            self.mac_main(home, args=(option, '--hull-setup'))
         status, payloads, out, err = self.mac_main(home, args=(option,), status=1)
         self.assertEqual(status, 1, err)
         self.assertEqual(payloads[0]['args'], [option])
@@ -163,8 +163,8 @@ class MacOSLauncherTests(unittest.TestCase):
         self.assertTrue(command.exists())
 
     def test_guest_requires_staged_inputs_for_either_standalone_setup_option(self):
-        basic = '--container-setup'
-        advanced = '--container-advanced-setup'
+        basic = '--hull-setup'
+        advanced = '--hull-advanced-setup'
         files = {'agent/profile.json': 'e30='}
         for args, staged in (([advanced], {}), ([basic, advanced], files), (['--version'], files)):
             with self.subTest(args=args), self.assertRaisesRegex(guest.GuestError, 'Invalid guest setup'):
@@ -236,7 +236,7 @@ class MacOSLauncherTests(unittest.TestCase):
         status, _, out, err = self.mac_main(home, root=self.checkout('newer checkout', b'# newer\n'))
         self.assertEqual(status, 1)
         self.assertIn('the guest release is active, but the macOS command was not updated', err)
-        self.assertIn('rerun --container-setup', err)
+        self.assertIn('rerun --hull-setup', err)
         self.assertNotIn('macOS command: ', out)
         self.assertEqual((installation / 'current').resolve(), current)
         self.assertEqual(command.read_bytes(), dispatcher)
@@ -246,7 +246,7 @@ class MacOSLauncherTests(unittest.TestCase):
         home, installation, command = self.mac_home()
         self.assertEqual(self.mac_main(home)[0], 0)
         for workspace in (home / '.local', installation / 'current', command.parent,
-                          home / '.config/sandboxes', home / '.local/state/sandboxes'):
+                          home / '.config/hull', home / '.local/state/hull'):
             with self.subTest(workspace=workspace):
                 with self.assertRaisesRegex(entry.SetupError, 'outside the macOS entry'):
                     self.mac_main(home, args=('-c', 'true'), cwd=workspace)
@@ -256,9 +256,9 @@ class MacOSLauncherTests(unittest.TestCase):
                 patch.object(entry.mac_machine, 'prepare_machine_for_setup', side_effect=AssertionError), \
                 patch.object(entry.mac_machine, 'machine_session', side_effect=AssertionError), \
                 patch('sys.stdout', new=io.StringIO()) as out:
-            self.assertEqual(entry.main(ROOT / PROFILE.wrapper, ['--container-advanced-setup', '--container-help'], {}), 0)
+            self.assertEqual(entry.main(ROOT / PROFILE.wrapper, ['--hull-advanced-setup', '--hull-help'], {}), 0)
             self.assertIn('rootless Apple Silicon Podman Machine', out.getvalue())
-            self.assertIn('sandboxes', out.getvalue())
+            self.assertIn('hull', out.getvalue())
 
     def test_entry_uses_dedicated_sandboxes_lifecycle_and_host_ca_handoff(self):
         home, _, _ = self.mac_home()
@@ -266,8 +266,8 @@ class MacOSLauncherTests(unittest.TestCase):
         status, payloads, _, err = self.mac_main(home, import_ca=True)
         self.assertEqual(status, 0, err)
         self.assertEqual(payloads[0]['env']['WRAPPER_HOST_CA_TRUST'], '1')
-        self.assertIn(str(home / '.config/sandboxes'), payloads[0]['paths'])
-        self.assertIn(str(home / '.local/state/sandboxes'), payloads[0]['paths'])
+        self.assertIn(str(home / '.config/hull'), payloads[0]['paths'])
+        self.assertIn(str(home / '.local/state/hull'), payloads[0]['paths'])
 
         status, payloads, _, err = self.mac_main(home, import_ca=False)
         self.assertEqual(status, 0, err)
@@ -281,11 +281,11 @@ class MacOSLauncherTests(unittest.TestCase):
         project = self.base / 'shared project'
         project.mkdir(parents=True, exist_ok=True)
         for listing, args, expected in (
-            ([], ['-c', 'true'], 'Run --container-setup'),
+            ([], ['-c', 'true'], 'Run --hull-setup'),
             ([{'Name': 'podman-machine-default', 'Running': True, 'Starting': False}],
              ['-c', 'true'], 'podman-machine-default'),
             ([{'Name': 'podman-machine-default', 'Running': True, 'Starting': False}],
-             ['--container-setup'], 'podman-machine-default'),
+             ['--hull-setup'], 'podman-machine-default'),
         ):
             with self.subTest(args=args, expected=expected), \
                     patch.object(entry, 'ROOT', ROOT), \
@@ -371,7 +371,7 @@ class MacOSLauncherTests(unittest.TestCase):
         request = self.base / ('session-' + 'e' * 32)
         with self.assertRaises(guest.GuestError):
             guest.verify_share_marker(project, request)
-        (project / ('.sandbox-macos-share-' + 'e' * 32)).write_bytes(b'sandbox-macos-share\n')
+        (project / ('.hull-macos-share-' + 'e' * 32)).write_bytes(b'hull-macos-share\n')
         guest.verify_share_marker(project, request)
 
     def test_private_stage_refuses_traversal_and_consumes_request_once(self):
@@ -420,8 +420,8 @@ class MacOSLauncherTests(unittest.TestCase):
         runtime = self.base / 'runtime'
         runtime.mkdir(mode=0o700)
         directory = runtime / ('session-' + 'e' * 32)
-        (self.base / ('.sandbox-macos-share-' + 'e' * 32)).write_bytes(b'sandbox-macos-share\n')
-        value = fixture_request(self.base, args=['--container-setup'], files={'agent/profile.json': 'e30='})
+        (self.base / ('.hull-macos-share-' + 'e' * 32)).write_bytes(b'hull-macos-share\n')
+        value = fixture_request(self.base, args=['--hull-setup'], files={'agent/profile.json': 'e30='})
         raw = json.dumps(value).encode() + b'\n'
         incoming, outgoing = io.BytesIO(raw), io.BytesIO()
         with patch.object(guest, 'require_guest'), patch.object(guest, 'shared_project', return_value=self.base), \
@@ -519,28 +519,28 @@ class MacOSLauncherTests(unittest.TestCase):
     def test_check_host_sandbox_dir_refuses_unsafe_permissions_and_symlinks(self):
         home = self.base / 'mac-home'
         (home / '.config').mkdir(mode=0o700, parents=True)
-        sandboxes = home / '.config/sandboxes'
+        hull = home / '.config/hull'
         # Missing directory under trusted parent is allowed (setup will create it).
-        self.assertEqual(entry.check_host_sandbox_dir(sandboxes), sandboxes)
+        self.assertEqual(entry.check_host_sandbox_dir(hull), hull)
         # Private 0700 directory is accepted.
-        sandboxes.mkdir(mode=0o700)
-        self.assertEqual(entry.check_host_sandbox_dir(sandboxes), sandboxes)
+        hull.mkdir(mode=0o700)
+        self.assertEqual(entry.check_host_sandbox_dir(hull), hull)
         # Mode 0755 is refused without mutating existing permissions.
-        sandboxes.chmod(0o755)
+        hull.chmod(0o755)
         with self.assertRaisesRegex(entry.SetupError, 'chmod 700'):
-            entry.check_host_sandbox_dir(sandboxes)
-        self.assertEqual(sandboxes.stat().st_mode & 0o777, 0o755)
-        sandboxes.rmdir()
+            entry.check_host_sandbox_dir(hull)
+        self.assertEqual(hull.stat().st_mode & 0o777, 0o755)
+        hull.rmdir()
         # Symlink is refused.
-        real = self.base / 'real-sandboxes'
+        real = self.base / 'real-hull'
         real.mkdir(mode=0o700)
-        sandboxes.symlink_to(real, target_is_directory=True)
+        hull.symlink_to(real, target_is_directory=True)
         with self.assertRaisesRegex(entry.SetupError, 'symbolic link'):
-            entry.check_host_sandbox_dir(sandboxes)
+            entry.check_host_sandbox_dir(hull)
 
     def test_entry_forwards_host_sandbox_dir_on_setup_and_ordinary_launch(self):
         home = self.base / 'mac-entry-home'
-        (home / '.config/sandboxes').mkdir(mode=0o700, parents=True)
+        (home / '.config/hull').mkdir(mode=0o700, parents=True)
         project = self.base / 'mac-project'
         project.mkdir(mode=0o700)
         key = self.base / 'ssh-key'
@@ -558,7 +558,7 @@ class MacOSLauncherTests(unittest.TestCase):
         # Ordinary launch: forwards WRAPPER_HOST_SANDBOX_DIR and strips caller spoof.
         (home / '.local/state' / PROFILE.name / 'macos').mkdir(mode=0o700, parents=True)
         kh = home / '.local/state' / PROFILE.name / 'macos' / 'known_hosts'
-        kh.write_text('podman-machine-sandboxes ssh-ed25519 AAAA\n')
+        kh.write_text('podman-machine-hull ssh-ed25519 AAAA\n')
         kh.chmod(0o600)
         previous_cwd = Path.cwd()
         os.chdir(project)
@@ -574,7 +574,7 @@ class MacOSLauncherTests(unittest.TestCase):
                 patch.object(entry, 'invoke', side_effect=fake_invoke):
             status = entry.main(script, ['-c', 'true'], {'PATH': '/usr/bin', 'WRAPPER_HOST_SANDBOX_DIR': '/spoof'})
             self.assertEqual(status, 0)
-            self.assertEqual(captured[-1]['env']['WRAPPER_HOST_SANDBOX_DIR'], str((home / '.config/sandboxes').resolve()))
+            self.assertEqual(captured[-1]['env']['WRAPPER_HOST_SANDBOX_DIR'], str((home / '.config/hull').resolve()))
             # Setup launch also forwards WRAPPER_HOST_SANDBOX_DIR.
             with patch.object(entry.sys.stdin, 'isatty', return_value=True), \
                     patch.object(entry.sys.stdout, 'isatty', return_value=True), \
@@ -583,12 +583,12 @@ class MacOSLauncherTests(unittest.TestCase):
                                  return_value={'import_native_ca': False}), \
                     patch.object(entry, 'install_mac_command'), \
                     patch('builtins.print'):
-                status = entry.main(script, ['--container-setup'], {'PATH': '/usr/bin'})
+                status = entry.main(script, ['--hull-setup'], {'PATH': '/usr/bin'})
             self.assertEqual(status, 0)
-            self.assertEqual(captured[-1]['env']['WRAPPER_HOST_SANDBOX_DIR'], str((home / '.config/sandboxes').resolve()))
+            self.assertEqual(captured[-1]['env']['WRAPPER_HOST_SANDBOX_DIR'], str((home / '.config/hull').resolve()))
 
     def test_guest_consume_admits_virtiofs_host_state_and_rejects_control_or_sibling_overlaps(self):
-        host_root = self.base / 'shared-sandboxes'
+        host_root = self.base / 'shared-hull'
         host_root.mkdir(mode=0o700)
         with patch.object(guest, 'mount_at', return_value={'fstype': 'virtiofs', 'options': 'rw,nosuid'}):
             self.assertEqual(guest.host_sandbox_root(str(host_root)), host_root.resolve())
@@ -617,9 +617,9 @@ class MacOSLauncherTests(unittest.TestCase):
         project.mkdir(mode=0o700)
         runtime_dir = self.base / 'guest-runtime'
         runtime_dir.mkdir(mode=0o700)
-        lease_dir = runtime_dir / ('sandbox-macos-' + 'c' * 32)
+        lease_dir = runtime_dir / ('hull-macos-' + 'c' * 32)
         lease_dir.mkdir(mode=0o700)
-        (project / ('.sandbox-macos-share-' + 'c' * 32)).write_bytes(b'sandbox-macos-share\n')
+        (project / ('.hull-macos-share-' + 'c' * 32)).write_bytes(b'hull-macos-share\n')
         setup_data = {
             'schema_version': 3, 'installation': str(inst), 'command': str(cmd),
             'network': 'offline', 'auth': 'none', 'state_dir': '',
@@ -716,7 +716,7 @@ class MacOSMachineTests(unittest.TestCase):
         self.assertEqual(
             machine_mod.effective_volumes(Path('/opt/home/operator'), ['/srv/data:/srv/data']),
             ('/Users:/Users', '/Volumes:/Volumes',
-             '/opt/home/operator/.config/sandboxes:/opt/home/operator/.config/sandboxes',
+             '/opt/home/operator/.config/hull:/opt/home/operator/.config/hull',
              '/srv/data:/srv/data'),
         )
         for bad in ('/Users/operator', '/Volumes/Data', '/', '/a:/b', 'relative/dir'):
@@ -725,7 +725,7 @@ class MacOSMachineTests(unittest.TestCase):
 
     def test_machine_config_persistence_and_validation(self):
         self.assertIsNone(machine_mod.load_config(self.home))
-        cfg = machine_mod.default_config('sandboxes', host_ram_mib=16384)
+        cfg = machine_mod.default_config('hull', host_ram_mib=16384)
         cfg['import_native_ca'] = True
         cfg['extra_volumes'] = ['/opt/shared:/opt/shared']
         saved = machine_mod.save_config(self.home, cfg)
@@ -755,40 +755,40 @@ class MacOSMachineTests(unittest.TestCase):
         env = {'PATH': '/usr/bin', 'CONTAINER_HOST': 'ssh://bad', 'CONTAINER_CONNECTION': 'bad', 'DOCKER_HOST': 'tcp://x'}
         listing = [
             {'Name': 'podman-machine-default*', 'Running': True, 'Starting': False},
-            {'Name': 'sandboxes', 'Running': False, 'Starting': False},
+            {'Name': 'hull', 'Running': False, 'Starting': False},
         ]
         with patch.object(machine_mod.subprocess, 'run') as run:
             run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr='')
             with self.assertRaisesRegex(machine_mod.SetupError, 'podman-machine-default'):
-                machine_mod.check_no_other_running('sandboxes', env)
+                machine_mod.check_no_other_running('hull', env)
             self.assertEqual(run.call_args.kwargs['env'], {'PATH': '/usr/bin'})
 
             listing[0]['Running'] = False
             run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr='')
-            target = machine_mod.check_no_other_running('sandboxes', env)
-            self.assertEqual(target['Name'], 'sandboxes')
+            target = machine_mod.check_no_other_running('hull', env)
+            self.assertEqual(target['Name'], 'hull')
 
             run.return_value = subprocess.CompletedProcess([], 125, stdout='', stderr='Error: unknown flag: --import-native-ca')
-            cfg = machine_mod.default_config('sandboxes', host_ram_mib=16384) | {'import_native_ca': True}
+            cfg = machine_mod.default_config('hull', host_ram_mib=16384) | {'import_native_ca': True}
             with self.assertRaisesRegex(machine_mod.SetupError, 'Podman to 6\\.0\\+'):
-                machine_mod.init_machine('sandboxes', cfg, self.home, env)
+                machine_mod.init_machine('hull', cfg, self.home, env)
 
     def test_clear_known_host_removes_only_matching_machine_alias(self):
         known = self.home / 'known_hosts'
         known.write_text(
-            'podman-machine-sandboxes ssh-ed25519 AAAAold\n'
+            'podman-machine-hull ssh-ed25519 AAAAold\n'
             'podman-machine-other ssh-ed25519 AAAAkeep\n'
-            'podman-machine-sandboxes,127.0.0.1 ssh-ed25519 AAAAold2\n'
+            'podman-machine-hull,127.0.0.1 ssh-ed25519 AAAAold2\n'
         )
         known.chmod(0o600)
-        machine_mod.clear_known_host(known, 'sandboxes')
+        machine_mod.clear_known_host(known, 'hull')
         self.assertEqual(known.read_text(), 'podman-machine-other ssh-ed25519 AAAAkeep\n')
         self.assertEqual(known.stat().st_mode & 0o777, 0o600)
 
     def test_cold_start_uses_noninteractive_podman_with_another_default_connection(self):
         listing = [
             {'Name': 'podman-machine-default*', 'Default': True, 'Running': False},
-            {'Name': 'sandboxes', 'Default': False, 'Running': False},
+            {'Name': 'hull', 'Default': False, 'Running': False},
         ]
         results = [
             subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr=''),
@@ -796,11 +796,11 @@ class MacOSMachineTests(unittest.TestCase):
             subprocess.CompletedProcess([], 0, stdout='', stderr=''),
         ]
         with patch.object(machine_mod.subprocess, 'run', side_effect=results) as run:
-            with machine_mod.machine_session('sandboxes', self.home, {}):
+            with machine_mod.machine_session('hull', self.home, {}):
                 start = run.call_args
-                self.assertEqual(start.args[0], ['podman', 'machine', 'start', 'sandboxes'])
+                self.assertEqual(start.args[0], ['podman', 'machine', 'start', 'hull'])
                 self.assertEqual(start.kwargs['timeout'], 180)
-            self.assertEqual(run.call_args.args[0], ['podman', 'machine', 'stop', 'sandboxes'])
+            self.assertEqual(run.call_args.args[0], ['podman', 'machine', 'stop', 'hull'])
         self.assertEqual([call.kwargs['stdin'] for call in run.call_args_list], [subprocess.DEVNULL] * 3)
 
     def test_multi_session_flock_starts_shares_stops_and_recovers_after_crash(self):
@@ -811,48 +811,48 @@ class MacOSMachineTests(unittest.TestCase):
             calls.append(args)
             if args[:3] == ['machine', 'list', '--format']:
                 return subprocess.CompletedProcess(args, 0, stdout=json.dumps([
-                    {'Name': 'sandboxes', 'Running': state['running'], 'Starting': False},
+                    {'Name': 'hull', 'Running': state['running'], 'Starting': False},
                 ]), stderr='')
-            if args == ['machine', 'start', 'sandboxes']:
+            if args == ['machine', 'start', 'hull']:
                 state['running'] = True
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
-            if args == ['machine', 'stop', 'sandboxes']:
+            if args == ['machine', 'stop', 'hull']:
                 state['running'] = False
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
             raise AssertionError(f'unexpected podman call: {args}')
 
         with patch.object(machine_mod, 'run_podman', side_effect=fake_podman):
             # Single session: stopped -> start -> stop on exit.
-            with machine_mod.machine_session('sandboxes', self.home, {}):
+            with machine_mod.machine_session('hull', self.home, {}):
                 self.assertTrue(state['running'])
             self.assertFalse(state['running'])
-            self.assertIn(['machine', 'start', 'sandboxes'], calls)
-            self.assertIn(['machine', 'stop', 'sandboxes'], calls)
+            self.assertIn(['machine', 'start', 'hull'], calls)
+            self.assertIn(['machine', 'stop', 'hull'], calls)
 
             # Two concurrent sessions: sibling live lock prevents stop until sibling dies.
             calls.clear()
-            sessions_dir = machine_mod.lock_root(self.home, 'sandboxes') / 'sessions'
+            sessions_dir = machine_mod.lock_root(self.home, 'hull') / 'sessions'
             sessions_dir.mkdir(parents=True, exist_ok=True)
             sibling_lock = sessions_dir / 'sibling.lock'
             child = self._spawn_lock_holder(sibling_lock)
-            with machine_mod.machine_session('sandboxes', self.home, {}):
+            with machine_mod.machine_session('hull', self.home, {}):
                 self.assertTrue(state['running'])
             self.assertTrue(state['running'])
-            self.assertNotIn(['machine', 'stop', 'sandboxes'], calls)
+            self.assertNotIn(['machine', 'stop', 'hull'], calls)
 
             # Abrupt SIGKILL leaves sibling.lock behind; next session cleans it and stops VM.
             child.kill()
             child.wait()
             self.assertTrue(sibling_lock.exists())
-            with machine_mod.machine_session('sandboxes', self.home, {}):
+            with machine_mod.machine_session('hull', self.home, {}):
                 self.assertTrue(state['running'])
             self.assertFalse(state['running'])
             self.assertFalse(sibling_lock.exists())
-            self.assertIn(['machine', 'stop', 'sandboxes'], calls)
+            self.assertIn(['machine', 'stop', 'hull'], calls)
 
     def test_setup_machine_sizing_ca_updates_and_confirmed_disk_recreation(self):
         known = self.home / 'known_hosts'
-        known.write_text('podman-machine-sandboxes ssh-ed25519 AAAAstale\n')
+        known.write_text('podman-machine-hull ssh-ed25519 AAAAstale\n')
         known.chmod(0o600)
         podman_calls = []
         vm = {'exists': False, 'running': False, 'cpus': 4, 'memory': 8192, 'disk': 100}
@@ -860,13 +860,13 @@ class MacOSMachineTests(unittest.TestCase):
         def fake_podman(args, env, *, timeout=120):
             podman_calls.append(args)
             if args[:3] == ['machine', 'list', '--format']:
-                items = [{'Name': 'sandboxes', 'Running': vm['running'], 'Starting': False}] if vm['exists'] else []
+                items = [{'Name': 'hull', 'Running': vm['running'], 'Starting': False}] if vm['exists'] else []
                 return subprocess.CompletedProcess(args, 0, stdout=json.dumps(items), stderr='')
-            if args == ['machine', 'inspect', 'sandboxes']:
+            if args == ['machine', 'inspect', 'hull']:
                 if not vm['exists']:
                     return subprocess.CompletedProcess(args, 125, stdout='', stderr='VM does not exist')
                 return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
-                    'Name': 'sandboxes', 'Rootful': False,
+                    'Name': 'hull', 'Rootful': False,
                     'State': 'running' if vm['running'] else 'stopped',
                     'Resources': {'CPUs': vm['cpus'], 'Memory': vm['memory'], 'DiskSize': vm['disk']},
                 }]), stderr='')
@@ -879,10 +879,10 @@ class MacOSMachineTests(unittest.TestCase):
             if args[:2] == ['machine', 'set']:
                 self.assertIn(args[2], ('--import-native-ca=true', '--import-native-ca=false'))
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
-            if args == ['machine', 'stop', 'sandboxes']:
+            if args == ['machine', 'stop', 'hull']:
                 vm['running'] = False
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
-            if args == ['machine', 'rm', '-f', 'sandboxes']:
+            if args == ['machine', 'rm', '-f', 'hull']:
                 vm['exists'] = False
                 vm['running'] = False
                 return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
@@ -893,7 +893,7 @@ class MacOSMachineTests(unittest.TestCase):
             # Basic setup offers the machine defaults and uses the selected sizing.
             choices = Mock(side_effect=['6', '10240'])
             cfg = machine_mod.prepare_machine_for_setup(
-                'sandboxes', self.home, {}, advanced=False, known_hosts_path=known,
+                'hull', self.home, {}, advanced=False, known_hosts_path=known,
                 ask_fn=choices, yes_fn=lambda *_: True, print_fn=lambda *_: None,
             )
             self.assertEqual([call.args for call in choices.call_args_list],
@@ -917,7 +917,7 @@ class MacOSMachineTests(unittest.TestCase):
                     podman_calls.clear()
                     choices = Mock(side_effect=lambda label, default: default)
                     current = machine_mod.prepare_machine_for_setup(
-                        'sandboxes', self.home, {}, advanced=advanced, known_hosts_path=known,
+                        'hull', self.home, {}, advanced=advanced, known_hosts_path=known,
                         ask_fn=choices, yes_fn=lambda label, default: default, print_fn=lambda *_: None,
                     )
                     self.assertEqual([call.args for call in choices.call_args_list[:2]],
@@ -933,14 +933,14 @@ class MacOSMachineTests(unittest.TestCase):
                     podman_calls.clear()
                     with self.assertRaises(machine_mod.SetupError) as error:
                         machine_mod.prepare_machine_for_setup(
-                            'sandboxes', self.home, {}, advanced=advanced, known_hosts_path=known,
+                            'hull', self.home, {}, advanced=advanced, known_hosts_path=known,
                             ask_fn=Mock(side_effect=answers), yes_fn=lambda *_: False, print_fn=lambda *_: None,
                         )
                     message = str(error.exception)
                     self.assertIn('8 CPUs and 12288 MiB RAM', message)
-                    self.assertIn('podman machine stop sandboxes', message)
-                    self.assertIn('podman machine rm sandboxes', message)
-                    self.assertIn('rerun --container-advanced-setup' if advanced else 'rerun --container-setup',
+                    self.assertIn('podman machine stop hull', message)
+                    self.assertIn('podman machine rm hull', message)
+                    self.assertIn('rerun --hull-advanced-setup' if advanced else 'rerun --hull-setup',
                                   message)
                     self.assertIn('deletes its guest-resident', message)
                     self.assertTrue(all(call[1] in ('list', 'inspect') for call in podman_calls))
@@ -948,11 +948,11 @@ class MacOSMachineTests(unittest.TestCase):
                     self.assertEqual(machine_mod.config_path(self.home).read_bytes(), saved)
 
             # An active sibling session still blocks the in-place CA change.
-            sessions_dir = machine_mod.lock_root(self.home, 'sandboxes') / 'sessions'
+            sessions_dir = machine_mod.lock_root(self.home, 'hull') / 'sessions'
             child = self._spawn_lock_holder(sessions_dir / 'other.lock')
             with self.assertRaisesRegex(machine_mod.SetupError, 'Another sandbox wrapper session'):
                 machine_mod.prepare_machine_for_setup(
-                    'sandboxes', self.home, {}, advanced=True, known_hosts_path=known,
+                    'hull', self.home, {}, advanced=True, known_hosts_path=known,
                     ask_fn=lambda label, default: default, yes_fn=lambda *_: False, print_fn=lambda *_: None,
                 )
             child.kill()
@@ -961,11 +961,11 @@ class MacOSMachineTests(unittest.TestCase):
             # Once idle, the independent CA change applies in place.
             podman_calls.clear()
             cfg2 = machine_mod.prepare_machine_for_setup(
-                'sandboxes', self.home, {}, advanced=True, known_hosts_path=known,
+                'hull', self.home, {}, advanced=True, known_hosts_path=known,
                 ask_fn=lambda label, default: default, yes_fn=lambda *_: False, print_fn=lambda *_: None,
             )
             self.assertFalse(cfg2['import_native_ca'])
-            self.assertIn(['machine', 'set', '--import-native-ca=false', 'sandboxes'], podman_calls)
+            self.assertIn(['machine', 'set', '--import-native-ca=false', 'hull'], podman_calls)
             self.assertFalse(any(c[:2] == ['machine', 'rm'] for c in podman_calls))
 
             # A disk-only change uses the existing confirmed recreation flow.
@@ -974,21 +974,21 @@ class MacOSMachineTests(unittest.TestCase):
             yes_answers = iter([True, False])
             with self.assertRaisesRegex(machine_mod.SetupError, 'recreation declined'):
                 machine_mod.prepare_machine_for_setup(
-                    'sandboxes', self.home, {}, advanced=True, known_hosts_path=known,
+                    'hull', self.home, {}, advanced=True, known_hosts_path=known,
                     ask_fn=lambda *_: next(answers), yes_fn=lambda *_: next(yes_answers), print_fn=lambda *_: None,
                 )
             self.assertEqual(vm['disk'], 100)
 
-            known.write_text('podman-machine-sandboxes ssh-ed25519 AAAAold\n')
+            known.write_text('podman-machine-hull ssh-ed25519 AAAAold\n')
             podman_calls.clear()
             answers = iter(['8', '12288', '150', 'none'])
             yes_answers = iter([True, True])
             cfg3 = machine_mod.prepare_machine_for_setup(
-                'sandboxes', self.home, {}, advanced=True, known_hosts_path=known,
+                'hull', self.home, {}, advanced=True, known_hosts_path=known,
                 ask_fn=lambda *_: next(answers), yes_fn=lambda *_: next(yes_answers), print_fn=lambda *_: None,
             )
             self.assertEqual(cfg3['disk_size_gib'], 150)
-            self.assertIn(['machine', 'rm', '-f', 'sandboxes'], podman_calls)
+            self.assertIn(['machine', 'rm', '-f', 'hull'], podman_calls)
             self.assertTrue(any(c[:2] == ['machine', 'init'] for c in podman_calls))
             self.assertEqual(known.read_text(), '')
 

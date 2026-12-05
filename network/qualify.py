@@ -32,7 +32,7 @@ import qualification_records as records
 try:
     PROFILE = agent_profile.load()
 except PolicyError as error:
-    print('sandbox-egress: status=qualification-required: ' + str(error), file=sys.stderr)
+    print('hull-egress: status=qualification-required: ' + str(error), file=sys.stderr)
     sys.exit(1)
 PREFIX = PROFILE.message_prefix
 module = importlib.util.spec_from_file_location('sandbox_platform', ROOT / 'network/platform_check.py')
@@ -307,7 +307,7 @@ class Gate:
         # guarded probe use it as relabeled, in every mode.
         control = ['podman', 'run', '--rm', *self.common(identity['runtime'], network),
             '--volume', f'{project}:/workspace:rw',
-            '--volume', f'{control_input}:/opt/sandbox-egress/qualification.json:ro,Z',
+            '--volume', f'{control_input}:/opt/hull-egress/qualification.json:ro,Z',
             '--volume', f'{control_script}:/probe.py:ro,Z',
             '--entrypoint', 'python3', identity['runtime'], '-I', '/probe.py', 'control']
         with self.endpoints(phase, project, identity['runtime']) as positive:
@@ -318,7 +318,7 @@ class Gate:
                 time.sleep(.05)
             if not set(UNIX_CONTROLS) <= seen:
                 raise GateError('Unix positive controls failed')
-            command = ['bash', str(ROOT / PROFILE.wrapper), '--container-qualify-probe']
+            command = ['bash', str(ROOT / PROFILE.wrapper), '--hull-qualify-probe']
             if not tls:
                 output = self.run(command, env=env, timeout=70, cwd=project)
             else:
@@ -496,7 +496,7 @@ def require_engine(argv, identity):
     """A launch that starts a container engine needs an installation with a qualified engine."""
     if '--engine' in argv and not identity['engine']:
         raise GateError('the session container engine is not qualified on this installation: prepare its image '
-                        'and seccomp profile with --container-setup, then rerun --container-qualify')
+                        'and seccomp profile with --hull-setup, then rerun --hull-qualify')
 
 
 def writable(env):
@@ -550,7 +550,7 @@ def main():
     global ACTIVE_GATE
     args = sys.argv[1:]
     if args not in (['qualify'], ['check'], ['check', '--engine'], ['bootstrap'], ['bootstrap', '--engine']):
-        raise GateError('use --container-qualify alone')
+        raise GateError('use --hull-qualify alone')
     bootstrap = args[0] == 'bootstrap'
     env = os.environ.copy()
     name = PROFILE.env
@@ -609,8 +609,8 @@ def main():
     print(PREFIX + 'status=' + report_status
           + ('; this installation is not release-measured' if report_status == 'locally-qualified' else ''), file=sys.stderr)
     if args[0] == 'qualify':
-        print('SANDBOX_QUALIFICATION_STATUS=' + report_status)
-        print('SANDBOX_QUALIFICATION_OK')
+        print('HULL_QUALIFICATION_STATUS=' + report_status)
+        print('HULL_QUALIFICATION_OK')
 
 
 def interrupted(signum, frame):
@@ -632,5 +632,5 @@ if __name__ == '__main__':
     except (GateError, PolicyError, OSError, ValueError, KeyError,
             subprocess.SubprocessError) as error:
         print(PREFIX + 'status=qualification-required: ' + str(error)
-              + '; run --container-qualify or rerun --container-setup. No unrestricted fallback.', file=sys.stderr)
+              + '; run --hull-qualify or rerun --hull-setup. No unrestricted fallback.', file=sys.stderr)
         sys.exit(1)

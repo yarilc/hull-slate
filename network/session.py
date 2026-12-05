@@ -34,9 +34,9 @@ import mirror_settings  # noqa: E402
 from proxy_hardening import PIDS_LIMIT as PROXY_PIDS_LIMIT  # noqa: E402
 from revisions import GUARD_FILTERS, MUX_PROTOCOL, TLS_ENFORCEMENT as TLS, linux_architecture  # noqa: E402
 
-GUARD = 'sandbox-egress-guard'
-EGRESS = '/opt/sandbox-egress'
-TRANSPORT = '/run/sandbox-egress'
+GUARD = 'hull-egress-guard'
+EGRESS = '/opt/hull-egress'
+TRANSPORT = '/run/hull-egress'
 RELAY = ['/usr/bin/python3', '-I', EGRESS + '/relay.py']
 PROBE = ['/usr/bin/python3', '-I', EGRESS + '/qualification_probe.py', 'probe']
 PROXY_URL = 'http://127.0.0.1:18080'
@@ -58,7 +58,7 @@ PYTHON = sys.executable or 'python3'
 try:
     PROFILE = agent_profile.load()
 except PolicyError as error:
-    print('sandbox-egress: ' + str(error), file=sys.stderr)
+    print('hull-egress: ' + str(error), file=sys.stderr)
     sys.exit(1)
 PREFIX = PROFILE.message_prefix
 

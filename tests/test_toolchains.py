@@ -277,9 +277,9 @@ class ToolchainTests(unittest.TestCase):
 
     def test_default_and_override_location(self):
         home = self.base / 'home'
-        self.assertEqual(toolchains.library_path({'HOME': str(home)}), home / '.local/share/sandbox-toolchains')
+        self.assertEqual(toolchains.library_path({'HOME': str(home)}), home / '.local/share/hull-toolchains')
         self.assertEqual(toolchains.library_path({'HOME': str(home), 'XDG_DATA_HOME': str(self.base / 'data')}),
-                         self.base / 'data/sandbox-toolchains')
+                         self.base / 'data/hull-toolchains')
         override = {'HOME': str(home), name('TOOLCHAINS_DIR'): str(self.base / 'custom')}
         self.assertEqual(toolchains.library_path(override), self.base / 'custom')
         for invalid in ('relative', str(self.base / 'a:b'), str(self.base) + '/x\ty'):
@@ -319,6 +319,9 @@ class ToolchainTests(unittest.TestCase):
             'proxy variable': ({'env': {'https_proxy': {'value': 'http://x'}}}, 'protected'),
             'xdg variable': ({'env': {'XDG_DATA_HOME': {'value': '/tmp/data'}}}, 'protected'),
             'bus variable': ({'env': {'DBUS_SESSION_BUS_ADDRESS': {'value': 'unix:path=/tmp/bus'}}}, 'protected'),
+            # The neutral prefix covers every product's settings, not only this wrapper's (rename-to-hull D3).
+            'family variable': ({'env': {'HULL_TEST_TMPDIR': {'value': '/tmp/x'}}}, 'protected'),
+            'other product setting': ({'env': {'HULL_OTHER_PRODUCT_NETWORK': {'value': 'unrestricted'}}}, 'protected'),
             'bad env form': ({'env': {'TOOL_HOME': ''}}, 'env'),
             'empty check': ({'check': []}, 'check'),
             'default not boolean': ({'default': 'yes'}, 'default'),
@@ -1190,7 +1193,7 @@ class ToolchainTests(unittest.TestCase):
         guide = (self.library / 'toolchains.md').read_text()
         self.assertIn('Mirror profiles: image-rpm', guide)
         for token in ('GOPROXY', 'GOSUMDB', 'PIP_INDEX_URL', 'npm_config_registry', 'MAVEN_ARGS',
-                      '/opt/sandbox-egress/client/cargo.toml'):
+                      '/opt/hull-egress/client/cargo.toml'):
             self.assertIn(token, guide)
         lines, _ = toolchains.launch_env(self.library, BASE)
         self.assertEqual([item for item in lines if item[0] == 'registry'], [('registry', 'rpm')])
@@ -1200,14 +1203,14 @@ class ToolchainTests(unittest.TestCase):
     def test_add_command_prints_mirror_profiles_and_notes(self):
         source = self.archive_source(tool_archive(), strip_components=1)
         recipe = self.recipe(schema=2, name='guided', sources=[source], registries=['maven-central'],
-                             notes=['Enable Maven Central with --container-mirror add <profile.json>.'])
+                             notes=['Enable Maven Central with --hull-mirror add <profile.json>.'])
         output = io.StringIO()
         with patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(output):
             toolchains.main(['add', str(recipe)])
         printed = output.getvalue()
         self.assertIn('Added toolchain guided to ', printed)
         self.assertIn('Mirror profiles: maven-central', printed)
-        self.assertIn('Note: Enable Maven Central with --container-mirror add <profile.json>.', printed)
+        self.assertIn('Note: Enable Maven Central with --hull-mirror add <profile.json>.', printed)
 
     def test_launch_env_rejects_xdg_variables_in_the_index(self):
         # A wrapper may place its state with XDG variables; Podman keeps the last
@@ -1370,11 +1373,11 @@ class ToolchainTests(unittest.TestCase):
             unlabeled = self.base / 'unlabeled lib'
             unlabeled.mkdir(mode=0o700)
             for label_case, extra_env, expected_hint in (
-                ('linux', {}, 'run --container-setup, or label it with: '),
+                ('linux', {}, 'run --hull-setup, or label it with: '),
                 ('macos', {'WRAPPER_MACOS_INSTALLATION': '/guest/install'},
-                 f'run {PROFILE.wrapper} --container-setup from its checkout on the Mac, or label it inside the machine (podman machine ssh) with: '),
+                 f'run {PROFILE.wrapper} --hull-setup from its checkout on the Mac, or label it inside the machine (podman machine ssh) with: '),
                 ('windows', {common.WINDOWS_ENTRY: '/mnt/c/win'},
-                 f'run {PROFILE.name}.ps1 --container-setup from Windows, or label it with: '),
+                 f'run {PROFILE.name}.ps1 --hull-setup from Windows, or label it with: '),
             ):
                 with self.subTest(case=label_case):
                     self.engine.calls.clear()
@@ -1458,7 +1461,7 @@ class ToolchainTests(unittest.TestCase):
     # Host-persisted toolchain recipes & restore (persist-sandbox-data-on-host)
 
     def test_host_recipe_snapshot_saved_on_add_deleted_on_remove_and_unchanged_on_failure(self):
-        host_root = self.base / 'host-sandboxes'
+        host_root = self.base / 'host-hull'
         host_root.mkdir(mode=0o700)
         env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
         recipes = host_root / 'shared' / 'toolchains'

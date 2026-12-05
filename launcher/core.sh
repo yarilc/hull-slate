@@ -62,27 +62,27 @@ usage() {
 Usage: @WRAPPER@ [container option] [arguments...]
 
 Runs @DISPLAY@ (@COMMAND@) in a read-only Podman container. The current
-directory (or its parent with --container-git-worktree) and the @DISPLAY@
+directory (or its parent with --hull-git-worktree) and the @DISPLAY@
 configuration and shared directories are mounted read/write. Sessions default
 to @DEFAULT_MODE@ mode.
 
 Container options:
-  --container-setup      prepare a user installation with a short questionnaire
-  --container-advanced-setup
+  --hull-setup      prepare a user installation with a short questionnaire
+  --hull-advanced-setup
                          configure networking, paths and other installation options
-  --container-qualify    run fixed qualification controls for diagnostics or manual preparation
-  --container-build      build or refresh the container image; without other
+  --hull-qualify    run fixed qualification controls for diagnostics or manual preparation
+  --hull-build      build or refresh the container image; without other
                          arguments it builds and exits
-  --container-shell      start a Bash shell instead of @COMMAND@ (always Bash
+  --hull-shell      start a Bash shell instead of @COMMAND@ (always Bash
                          when @COMMAND@ is the shell)
-  --container-git-worktree mount the parent of the current directory read/write
+  --hull-git-worktree mount the parent of the current directory read/write
                          for Git worktrees; the container starts in the current directory
-  --container-toolchain  manage the shared read-only toolchain library; must be first:
+  --hull-toolchain  manage the shared read-only toolchain library; must be first:
                          add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>];
                          add pulls pinned images and downloads pinned archives itself
-  --container-mirror     manage dependency mirror profiles; must be first:
+  --hull-mirror     manage dependency mirror profiles; must be first:
                          add <profile.json> | list | remove <name> | verify [<name>]
-  --container-help       show this wrapper help
+  --hull-help       show this wrapper help
 
 All other arguments are passed to @COMMAND@ (or to Bash in shell mode) unchanged.
 
@@ -108,7 +108,7 @@ Environment:
   @P@_TOOLCHAINS     0, false, or no omits the read-only /toolchains
                                    library mount (default: mounted)
   @P@_TOOLCHAINS_DIR toolchain library shared by the wrappers (default:
-                                   ${XDG_DATA_HOME:-~/.local/share}/sandbox-toolchains)
+                                   ${XDG_DATA_HOME:-~/.local/share}/hull-toolchains)
   @P@_ENV_VARS       whitespace-separated host variable names to forward by
                                    name, never by value; an invalid name stops
                                    the launch and reserved names are skipped
@@ -116,14 +116,14 @@ Environment:
                                    shared directories read-only (default: disabled)
 @PROVIDER_HELP@@AGENT_HELP@
 Restricted use needs a protected installation: new users first run
-  bash ./@WRAPPER@ --container-setup
+  bash ./@WRAPPER@ --hull-setup
 and then use the managed launch command printed by setup from a workspace. A
 restricted launch, including the default mode, from a location without a
 protected installation stops with this guidance before engine queries or state
 creation.
 Direct use from a checkout needs explicit unrestricted networking, for example:
   @P@_NETWORK=unrestricted bash ./@WRAPPER@
-  @P@_NETWORK=unrestricted @P@_MAINTENANCE=1 bash ./@WRAPPER@ --container-build
+  @P@_NETWORK=unrestricted @P@_MAINTENANCE=1 bash ./@WRAPPER@ --hull-build
 Offline sessions have no external network. Restricted failures never retry
 unrestricted.
 
@@ -143,7 +143,7 @@ failures are reported without changing the session or first signal status.
 Engine verification replies must contain one record, with no terminator or a
 single final LF; extra blank or nonblank records stop startup before builds.
 The macOS entry reads @P@_MACOS_MACHINE for the local machine name (default:
-sandboxes) and @P@_MACOS_INSTALL_DIR for the absolute guest installation directory.
+hull) and @P@_MACOS_INSTALL_DIR for the absolute guest installation directory.
 Network restriction requires a protected
 installation outside writable workspace/state trees and host Python 3. Eligible
 Linux/WSL2 x86_64 and Apple Silicon Podman Machine Linux aarch64 installations
@@ -154,7 +154,7 @@ runtime filtering and require separate maintenance authorization.
 Restricted startup requires a protected static guard and SHA-256 manifest in
 network/bin plus a current protected local qualification report. Managed launches
 qualify automatically when needed, including after a reboot. Direct use of a
-manually prepared installation requires --container-qualify. Kernel/server
+manually prepared installation requires --hull-qualify. Kernel/server
 exact pins and upper bounds do not determine support. SELinux/AppArmor remains
 active when enabled; compatibility is not guaranteed and denials stop startup.
 The guard adds
@@ -244,10 +244,10 @@ core_arguments() {
     # Setup must diagnose prerequisites before normal runtime configuration exists.
     # Help takes precedence regardless of option order and never loads setup code.
     for arg in "$@"; do
-        [[ "$arg" != --container-help ]] || { usage; exit 0; }
+        [[ "$arg" != --hull-help ]] || { usage; exit 0; }
     done
     for arg in "$@"; do
-        if [[ "$arg" == --container-setup || "$arg" == --container-advanced-setup ]]; then
+        if [[ "$arg" == --hull-setup || "$arg" == --hull-advanced-setup ]]; then
             [[ $# == 1 ]] || die "$arg must be used alone"
             [[ -t 0 && -t 1 ]] || die "$arg requires an interactive terminal"
             command -v python3 >/dev/null || die 'host Python 3 is required for interactive setup'
@@ -256,19 +256,19 @@ core_arguments() {
         fi
     done
     # Toolchain management runs on the host and never starts a session.
-    if [[ "${1:-}" == --container-toolchain ]]; then
-        [[ "${2:-}" != launch-env ]] || die 'usage: --container-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
+    if [[ "${1:-}" == --hull-toolchain ]]; then
+        [[ "${2:-}" != launch-env ]] || die 'usage: --hull-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
         command -v python3 >/dev/null || die 'host Python 3 is required for the toolchain library'
         exec python3 -I "$wrapper_dir/setup/toolchains.py" "${@:2}"
     fi
-    if [[ "${1:-}" == --container-mirror ]]; then
-        [[ "${2:-}" != snapshot ]] || die 'use --container-mirror add, list, remove, or verify'
+    if [[ "${1:-}" == --hull-mirror ]]; then
+        [[ "${2:-}" != snapshot ]] || die 'use --hull-mirror add, list, remove, or verify'
         command -v python3 >/dev/null || die 'host Python 3 is required for the mirror profile library'
         exec python3 -I "$wrapper_dir/setup/mirrors.py" "${@:2}"
     fi
     for arg in "$@"; do
-        if [[ "$arg" == --container-qualify ]]; then
-            [[ $# == 1 ]] || die '--container-qualify must be used alone'
+        if [[ "$arg" == --hull-qualify ]]; then
+            [[ $# == 1 ]] || die '--hull-qualify must be used alone'
             command -v python3 >/dev/null || die 'host Python 3 is required for qualification'
             exec python3 -I "$wrapper_dir/network/qualify.py" qualify
         fi
@@ -283,20 +283,20 @@ core_arguments() {
     args=()
     for arg in "$@"; do
         case "$arg" in
-            --container-qualify-probe)
+            --hull-qualify-probe)
                 [[ $# == 1 ]] || die 'the fixed qualification probe must be used alone'
                 qualification_probe=1 ;;
-            --container-help) usage; exit 0 ;;
-            --container-build) build_image=1 ;;
-            --container-shell) shell_mode=1 ;;
-            --container-git-worktree) git_worktree=1 ;;
-            --container-toolchain) die '--container-toolchain must be the first argument' ;;
-            --container-mirror) die '--container-mirror must be the first argument' ;;
+            --hull-help) usage; exit 0 ;;
+            --hull-build) build_image=1 ;;
+            --hull-shell) shell_mode=1 ;;
+            --hull-git-worktree) git_worktree=1 ;;
+            --hull-toolchain) die '--hull-toolchain must be the first argument' ;;
+            --hull-mirror) die '--hull-mirror must be the first argument' ;;
             *) args+=("$arg") ;;
         esac
     done
-    # --container-build without application arguments builds and exits (U3, U17);
-    # --container-git-worktree and --container-shell do not count. Setup uses it.
+    # --hull-build without application arguments builds and exits (U3, U17);
+    # --hull-git-worktree and --hull-shell do not count. Setup uses it.
     build_only=0
     ((build_image == 0 || ${#args[@]} > 0)) || build_only=1
 }
@@ -329,14 +329,14 @@ core_settings() {
     # machine.
     label_step='label it with'
     if [[ -n "${WRAPPER_WINDOWS_ENTRY:-}" ]]; then
-        setup_step="run $AGENT_NAME.ps1 --container-setup from Windows"
+        setup_step="run $AGENT_NAME.ps1 --hull-setup from Windows"
     elif [[ -n "${WRAPPER_MACOS_INSTALLATION:-}" ]]; then
-        setup_step="run $AGENT_WRAPPER --container-setup from its checkout on the Mac"
+        setup_step="run $AGENT_WRAPPER --hull-setup from its checkout on the Mac"
         label_step='label it inside the machine (podman machine ssh) with'
     else
         setup_wrapper=$WRAPPER_INVOKED
         [[ "$setup_wrapper" == /* ]] || setup_wrapper="$PWD/$setup_wrapper"
-        printf -v setup_step 'run bash %q --container-setup and use the managed launcher' "$setup_wrapper"
+        printf -v setup_step 'run bash %q --hull-setup and use the managed launcher' "$setup_wrapper"
     fi
     # A restricted session needs a protected installation with the built guard and
     # its manifest. Without one, give setup guidance before any engine or state
@@ -378,7 +378,7 @@ core_settings() {
     # Host Podman delegation was removed (session-container-engine): a leftover
     # exact opt-in stops every launch instead of silently starting without it.
     [[ "${cfg_PODMAN:-}" != 1 ]] \
-        || die "${P}_PODMAN=1: host Podman delegation was removed; add the images your tests need with --container-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), then unset ${P}_PODMAN"
+        || die "${P}_PODMAN=1: host Podman delegation was removed; add the images your tests need with --hull-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), then unset ${P}_PODMAN"
     trust_host_ca=$(boolean "${P}_TRUST_HOST_CA" "${cfg_TRUST_HOST_CA:-}")
     [[ -z "${cfg_STATE_DIR:-}" || -z "${cfg_CONFIG_DIR:-}" ]] \
         || die "${P}_STATE_DIR conflicts with $AGENT_CONFIG_DIR_ENV; unset $AGENT_CONFIG_DIR_ENV to isolate state"
@@ -938,7 +938,7 @@ core_ca_bundle() {
     fi
 }
 
-# The image (U8, U12, H6, M12): built on --container-build or when absent, only
+# The image (U8, U12, H6, M12): built on --hull-build or when absent, only
 # with maintenance, from exact bases pulled first, with --pull=never and the
 # docker format, without a timeout. Every image carries build-inputs-hash; an
 # image built from other inputs is refused until it is rebuilt. The opted-in
@@ -996,7 +996,7 @@ core_build_image() {
             single_record image_hash "invalid image label response: $image"
             # shellcheck disable=SC2154 # set by capture_response
             [[ "$image_hash" == "$build_hash" ]] \
-                || die "image $image is stale for the current build inputs (image ${image_hash:-unlabeled}, inputs $build_hash); rebuild it with exact ${P}_MAINTENANCE=1 and --container-build"
+                || die "image $image is stale for the current build inputs (image ${image_hash:-unlabeled}, inputs $build_hash); rebuild it with exact ${P}_MAINTENANCE=1 and --hull-build"
             core_require_native_image "$image"
             return
         else
@@ -1279,7 +1279,7 @@ core_mounts_image() {
         [[ "$engine_store" == "$toolchain_library/.images" ]] || die 'unexpected image store from the toolchain library'
         engine_image_name=${cfg_ENGINE_IMAGE:-$AGENT_IMAGE-engine:latest}
         engine image exists "$engine_image_name" \
-            || die "the container engine image $engine_image_name is missing; rerun --container-setup to prepare it, or set ${P}_TOOLCHAINS=0"
+            || die "the container engine image $engine_image_name is missing; rerun --hull-setup to prepare it, or set ${P}_TOOLCHAINS=0"
         core_require_native_image "$engine_image_name"
         engine_mounts=(--mount "$workspace_mount")
     fi
@@ -1713,10 +1713,10 @@ engine_reconcile() {
     local listing id owner
     # The owner comes from inspect: in `ps` templates `.Labels` is a map in
     # Podman 4.3 and a string in Podman 6.2, and no label template works on both.
-    listing=$(engine ps --filter "label=sandbox-engine.owner" --format '{{.ID}}' 2>/dev/null) || return 0
+    listing=$(engine ps --filter "label=hull-engine.owner" --format '{{.ID}}' 2>/dev/null) || return 0
     while read -r id; do
         [[ "$id" =~ ^[a-f0-9]{12,64}$ ]] || continue
-        owner=$(engine container inspect --format '{{index .Config.Labels "sandbox-engine.owner"}}' "$id" \
+        owner=$(engine container inspect --format '{{index .Config.Labels "hull-engine.owner"}}' "$id" \
             2>/dev/null) || continue
         [[ "$owner" =~ ^[0-9]+-[0-9]+$ ]] || continue
         [[ "$(launcher_identity "${owner%%-*}" || true)" != "$owner" ]] || continue
@@ -1773,7 +1773,7 @@ core_engine_start() {
     engine_name=$prefix-engine-$session_token
     python3 -I "$script_dir/setup/engine.py" options --name "$engine_name" --seccomp "$seccomp" \
         --store "$engine_store" "${engine_mounts[@]}" --label "$ownership_label=$session_token" \
-        --label "sandbox-engine.owner=$owner" >"$session_dir/engine.args" || die 'invalid container engine options'
+        --label "hull-engine.owner=$owner" >"$session_dir/engine.args" || die 'invalid container engine options'
     mapfile -d '' -t engine_args <"$session_dir/engine.args"
     ((${#engine_args[@]})) || die 'invalid container engine options'
     if ((engine_cpu < 1000000000)); then
@@ -1794,7 +1794,7 @@ core_engine_start() {
     # The engine's first process is its startup program (no --init): it sets the
     # process limit given after the port, delegates the engine's cgroup subtree
     # when eligible, and hands over to the services as the engine user.
-    engine_command=(/usr/local/bin/sandbox-engine-start 2375)
+    engine_command=(/usr/local/bin/hull-engine-start 2375)
     [[ "$process_budget" != rlimit ]] || engine_command+=("$engine_pids")
     engine_id=$(podman run --detach "${engine_args[@]}" "${network_args[@]}" "${engine_budget_args[@]}" \
         "$engine_image_name" "${engine_command[@]:1}" </dev/null) || die "cannot start the container engine $engine_name"
@@ -1814,7 +1814,7 @@ core_engine_start() {
     # The engine's cgroup delegation (support-nested-systemd-containers): a
     # delegated engine is silent, an ineligible one is announced with its reason,
     # and any other state stops the launch.
-    capture_response engine_cgroup engine exec --user podman "$engine_id" /usr/local/bin/sandbox-engine-cgroup \
+    capture_response engine_cgroup engine exec --user podman "$engine_id" /usr/local/bin/hull-engine-cgroup \
         || die "cannot read the cgroup delegation state of the container engine $engine_name; agent not started"
     single_record engine_cgroup "invalid cgroup delegation state from the container engine $engine_name; agent not started"
     # shellcheck disable=SC2154 # set by capture_response

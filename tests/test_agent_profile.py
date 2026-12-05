@@ -100,7 +100,7 @@ class ProfileSchemaTests(unittest.TestCase):
             lambda v: v['native'].update(protected_env=['A_']),
             lambda v: v['native'].update(protected_env=['PATH']),
             lambda v: v['native'].update(protected_env=['XDG_']),
-            lambda v: v['native'].update(protected_env=['SANDBOX_AGENT']),
+            lambda v: v['native'].update(protected_env=['HULL_AGENT']),
             lambda v: v['native'].update(protected_env=[1]),
             lambda v: v['native'].update(unknown=True),
         ):
@@ -161,6 +161,35 @@ class ProfileSchemaTests(unittest.TestCase):
                 with self.assertRaisesRegex(agent_profile.ProfileError, 'prompt_for_provider'):
                     agent_profile.validate(value)
 
+    def test_harness_metadata(self):
+        # rename-to-hull D4: a profile with authentication methods names the harness it runs.
+        value = copy.deepcopy(self.value)
+        self.assertTrue(value['auth'])
+        self.assertEqual(set(agent_profile.validate(copy.deepcopy(value)).harness), {'name', 'vendor'})
+        missing = copy.deepcopy(value)
+        missing.pop('harness')
+        with self.assertRaisesRegex(agent_profile.ProfileError, 'harness'):
+            agent_profile.validate(missing)
+        for invalid in ('Vendor', {'name': 'Tool'}, {'name': 'Tool', 'vendor': 'Vendor', 'url': 'x'},
+                        {'name': '', 'vendor': 'Vendor'}, {'name': 'Tool\n', 'vendor': 'Vendor'}):
+            with self.subTest(invalid=invalid):
+                bad = copy.deepcopy(value)
+                bad['harness'] = invalid
+                with self.assertRaisesRegex(agent_profile.ProfileError, 'harness'):
+                    agent_profile.validate(bad)
+        without = copy.deepcopy(value)
+        without['auth'] = {}
+        without.pop('harness')
+        without.pop('prompt_for_provider', None)
+        self.assertIsNone(agent_profile.validate(without).harness)
+
+    def test_identifiers_accept_the_underscore_form(self):
+        # The underscore form catches the product's environment prefix in the identifier scans.
+        value = copy.deepcopy(self.value)
+        underscore = value['name'].replace('-', '_')
+        value['identifiers'] = value['identifiers'] + [underscore]
+        self.assertIn(underscore, agent_profile.validate(value).identifiers)
+
     def test_default_mode_follows_the_authentication_methods(self):
         value = copy.deepcopy(self.value)
         self.assertEqual(agent_profile.validate(value).default_mode, 'provider' if value['auth'] else 'offline')
@@ -202,7 +231,7 @@ class ProfileSchemaTests(unittest.TestCase):
     def test_protected_path_and_writable_overlap(self):
         native = protected_parent()
         if native is None:
-            self.skipTest('native protected ancestors required; set SANDBOX_TEST_STATE_ROOT')
+            self.skipTest('native protected ancestors required; set HULL_TEST_STATE_ROOT')
         with tempfile.TemporaryDirectory(prefix='profile-test-', dir=native) as directory:
             root = Path(directory)
             path = root / 'profile.json'

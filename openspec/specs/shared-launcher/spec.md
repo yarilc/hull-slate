@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Defines how OpenCode's launcher is built from the shared Bash core of the `sandbox-container` reference and OpenCode's own agent part, so launcher behavior is specified, fixed and tested once for all wrappers.
+Defines how OpenCode's launcher is built from the shared Bash core of the `hull-core` reference and OpenCode's own agent part, so launcher behavior is specified, fixed and tested once for all wrappers.
 
 ## Requirements
 
 ### Requirement: Launcher runs on the shared core
-`opencode-container.sh` SHALL be the thin entry script of the reference. It SHALL be identical to the reference's `sandbox-container.sh` after the wrapper name is replaced, and SHALL only source `launcher/core.sh` with `agent/launcher.sh` and its arguments. `launcher/core.sh` SHALL be a byte-identical copy from the adopted reference tag, recorded in the reference-copy manifest. OpenCode SHALL NOT keep launcher logic outside the core and its agent part.
+`hull-slate.sh` SHALL be the thin entry script of the reference. It SHALL be identical to the reference's `hull-core.sh` after the wrapper name is replaced, and SHALL only source `launcher/core.sh` with `agent/launcher.sh` and its arguments. `launcher/core.sh` SHALL be a byte-identical copy from the adopted reference tag, recorded in the reference-copy manifest. OpenCode SHALL NOT keep launcher logic outside the core and its agent part.
 
 #### Scenario: Core edited in this wrapper
 - **WHEN** `launcher/core.sh` differs from the adopted reference tag
 - **THEN** the reference-copy test fails naming the file
 
 #### Scenario: Entry script compared with the reference
-- **WHEN** `opencode-container.sh` is compared with the reference entry script after replacing the wrapper name
+- **WHEN** `hull-slate.sh` is compared with the reference entry script after replacing the wrapper name
 - **THEN** they are identical
 
 ### Requirement: OpenCode agent launcher part
@@ -29,22 +29,22 @@ Defines how OpenCode's launcher is built from the shared Bash core of the `sandb
 - **THEN** it lists `anthropic-api=ANTHROPIC_API_KEY`, `openai-api=OPENAI_API_KEY`, `openrouter-api=OPENROUTER_API_KEY` and `opencode-zen=OPENCODE_API_KEY`
 
 #### Scenario: Help documents the agent variables
-- **WHEN** `--container-help` runs without Podman
-- **THEN** after the common variables it lists `OPENCODE_CONTAINER_YOLO`, `OPENCODE_CONTAINER_PROVIDER` with its accepted values, `OPENCODE_CONTAINER_AGENTS_DIR`, `OPENCODE_CONTAINER_SYSTEM_CONFIG` and each profile's credential with its forwarding rule
+- **WHEN** `--hull-help` runs without Podman
+- **THEN** after the common variables it lists `HULL_SLATE_YOLO`, `HULL_SLATE_PROVIDER` with its accepted values, `HULL_SLATE_AGENTS_DIR`, `HULL_SLATE_SYSTEM_CONFIG` and each profile's credential with its forwarding rule
 
 ### Requirement: OpenCode XDG bases from the agent part
-Every session SHALL receive `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` at `/opencode-home/.config`, `/opencode-home/.local/share`, `/opencode-home/.cache` and `/opencode-home/.local/state`. These names SHALL be reserved for `OPENCODE_CONTAINER_ENV_VARS`.
+Every session SHALL receive `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` at `/hull-home/.config`, `/hull-home/.local/share`, `/hull-home/.cache` and `/hull-home/.local/state`. These names SHALL be reserved for `HULL_SLATE_ENV_VARS`.
 
 #### Scenario: Fixed XDG bases
-- **WHEN** a session starts with `XDG_CONFIG_HOME=/srv/config` on the host, or with `XDG_DATA_HOME` listed in `OPENCODE_CONTAINER_ENV_VARS`
-- **THEN** the session has the four XDG bases below `/opencode-home`
+- **WHEN** a session starts with `XDG_CONFIG_HOME=/srv/config` on the host, or with `XDG_DATA_HOME` listed in `HULL_SLATE_ENV_VARS`
+- **THEN** the session has the four XDG bases below `/hull-home`
 - **AND** the forwarding list skips `XDG_DATA_HOME` with a notice
 
 ### Requirement: OpenCode restricted settings from the agent part
 Offline, mirror and provider sessions SHALL receive `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_DEFAULT_PLUGINS=1`, `OPENCODE_DISABLE_LSP_DOWNLOAD=1`, `OPENCODE_DISABLE_MODELS_FETCH=1` and `OPENCODE_DISABLE_SHARE=1` after toolchain and forwarded variables.
 
 #### Scenario: Restricted settings win
-- **WHEN** a toolchain sets `OPENCODE_DISABLE_AUTOUPDATE=0` or `OPENCODE_CONTAINER_ENV_VARS` lists `OPENCODE_DISABLE_SHARE` in an offline, mirror or provider session
+- **WHEN** a toolchain sets `OPENCODE_DISABLE_AUTOUPDATE=0` or `HULL_SLATE_ENV_VARS` lists `OPENCODE_DISABLE_SHARE` in an offline, mirror or provider session
 - **THEN** the session has `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_SHARE=1`
 - **AND** the forwarding list skips `OPENCODE_DISABLE_SHARE` with a notice
 
@@ -57,7 +57,7 @@ Every session SHALL receive, by name and only when set on the host, `OPENCODE_CO
 - **AND** in offline, mirror or provider mode `OPENCODE_DISABLE_LSP_DOWNLOAD` has the protected value `1`
 
 ### Requirement: OpenCode launcher tests cover only OpenCode's part
-OpenCode's launcher behavior (including leftover delegation refusal, session container engine wiring, dependency mirror wiring, and budgets) SHALL be tested by the shared `tests/test_launcher.py` and `tests/fake_podman.py`, copied unchanged from `sandbox-ref-37`. `tests/test_wrapper.py` SHALL test only OpenCode's hooks, agent data, credential rules per policy profile, shipped policy inventories, and OpenCode-specific option handling.
+OpenCode's launcher behavior (including leftover delegation refusal, session container engine wiring, dependency mirror wiring, and budgets) SHALL be tested by the shared `tests/test_launcher.py` and `tests/fake_podman.py`, copied unchanged from `hull-ref-37`. `tests/test_wrapper.py` SHALL test only OpenCode's hooks, agent data, credential rules per policy profile, shipped policy inventories, and OpenCode-specific option handling.
 
 #### Scenario: Wrapper runtime tests
 - **WHEN** `bash tests/run-runtime.sh --wrapper` runs

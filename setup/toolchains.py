@@ -36,10 +36,10 @@ from mirror_policy import names as mirror_profile_names  # noqa: E402
 from policy import PolicyError  # noqa: E402
 
 INSTALLATION = Path(__file__).resolve().parents[1]
-LIBRARY_NAME = 'sandbox-toolchains'
+LIBRARY_NAME = 'hull-toolchains'
 MOUNT = '/toolchains'
 RECIPE_MAX_BYTES = 131072
-USAGE = 'usage: --container-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
+USAGE = 'usage: --hull-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
 # The index schema stays 1: wrappers on older reference tags read the shared
 # library. Only the recipe format, an input, gains schema 2 (several sources).
 SCHEMA = 1
@@ -167,13 +167,13 @@ def selinux_enabled():
 def selinux_refusal(library, env):
     command = f'chcon -R -t {CONTAINER_FILE_TYPE} -l {CONTAINER_LEVEL} -- {shlex.quote(str(library))}'
     if env.get(WINDOWS_ENTRY):
-        setup_step = f'run {PROFILE.name}.ps1 --container-setup from Windows'
+        setup_step = f'run {PROFILE.name}.ps1 --hull-setup from Windows'
         label_step = 'label it with'
     elif env.get('WRAPPER_MACOS_INSTALLATION'):
-        setup_step = f'run {PROFILE.wrapper} --container-setup from its checkout on the Mac'
+        setup_step = f'run {PROFILE.wrapper} --hull-setup from its checkout on the Mac'
         label_step = 'label it inside the machine (podman machine ssh) with'
     else:
-        setup_step = 'run --container-setup'
+        setup_step = 'run --hull-setup'
         label_step = 'label it with'
     return (f'toolchain library has no container label on this SELinux host: {library}; '
             f'{setup_step}, or {label_step}: {command}')
@@ -582,7 +582,7 @@ def saved_worktree_scope():
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
-        raise SetupError('Cannot read the saved preferences in ' + str(INSTALLATION) + '; rerun --container-setup.')
+        raise SetupError('Cannot read the saved preferences in ' + str(INSTALLATION) + '; rerun --hull-setup.')
     return isinstance(value, dict) and value.get('worktree') is True
 
 
@@ -843,7 +843,7 @@ def download(url, env):
     """Open one https download; proxies come from the host environment as usual."""
     opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls_context(env)),
                                          HttpsOnlyRedirects())
-    response = opener.open(urllib.request.Request(url, headers={'User-Agent': 'sandbox-toolchains'}),
+    response = opener.open(urllib.request.Request(url, headers={'User-Agent': 'hull-toolchains'}),
                            timeout=DOWNLOAD_TIMEOUT)
     if response.status != 200:
         response.close()
@@ -888,7 +888,7 @@ def verified_copy(source, library, env):
         reason = getattr(error, 'reason', error)
         hint = ''
         if isinstance(reason, ssl.SSLCertVerificationError):
-            hint = '; on a network that re-signs TLS, enable host CA trust with --container-setup'
+            hint = '; on a network that re-signs TLS, enable host CA trust with --hull-setup'
         verb = 'download' if 'url' in source else 'read'
         raise SetupError('Cannot ' + verb + ' ' + archive_label(source) + ': ' + str(error) + hint) from None
     except BaseException:
@@ -996,7 +996,7 @@ def extract_image(source, destination):
     inspected = run(['image', 'inspect', '--format', '{{.Id}}', image])
     if inspected.returncode != 0:
         raise SetupError('Cannot inspect ' + image)
-    created = run(['create', '--network=none', '--pull=never', '--entrypoint', '/sandbox-toolchain-copy', image])
+    created = run(['create', '--network=none', '--pull=never', '--entrypoint', '/hull-toolchain-copy', image])
     container = created.stdout.strip()
     if created.returncode != 0 or not SHA256.fullmatch(container):
         raise SetupError('Cannot create a copy container for ' + image)
@@ -1026,7 +1026,7 @@ def engine_image(env):
     """The installed engine image: setup passes its ID; a checkout uses the latest tag."""
     image = env.get(PROFILE.env('ENGINE_IMAGE')) or PROFILE.image('engine', 'latest')
     if run(['image', 'exists', image]).returncode != 0:
-        raise SetupError('The container engine image ' + image + ' is missing; prepare it with --container-setup '
+        raise SetupError('The container engine image ' + image + ' is missing; prepare it with --hull-setup '
                          'first.')
     return image
 
@@ -1183,8 +1183,8 @@ def runtime_image(env):
     image = env.get(PROFILE.env('IMAGE')) or PROFILE.image('agent', 'latest')
     present = run(['image', 'exists', image])
     if present.returncode != 0:
-        raise SetupError('The runtime image ' + image + ' is missing; prepare it with --container-setup '
-                         'or --container-build first.')
+        raise SetupError('The runtime image ' + image + ' is missing; prepare it with --hull-setup '
+                         'or --hull-build first.')
     inspected = run(['image', 'inspect', '--format', '{{.Id}}', image])
     return image, inspected.stdout.strip()
 
@@ -1489,10 +1489,10 @@ An eligible default toolchain can name operator-installed dependency mirror
 profiles in its recipe. Those profiles are selected at launch when the
 operator has enabled the mirror (`mirror` or `provider` mode). Non-default
 and image-only toolchains list profile names for a workspace to request in
-`.sandbox-mirrors.json`. When matching mirror profiles are active, the launcher
+`.hull-mirrors.json`. When matching mirror profiles are active, the launcher
 configures `GOPROXY`/`GOSUMDB`, `PIP_INDEX_URL`, `npm_config_registry`,
-`MAVEN_ARGS` (`/opt/sandbox-egress/client/maven-settings.xml`), and
-`/opt/sandbox-egress/client/cargo.toml` (pass `--config` to `cargo`).
+`MAVEN_ARGS` (`/opt/hull-egress/client/maven-settings.xml`), and
+`/opt/hull-egress/client/cargo.toml` (pass `--config` to `cargo`).
 
 Toolchains may also provide container images. A session started while the
 library holds images has a private container engine: run the images with
@@ -1533,7 +1533,7 @@ def launch_env(library, base):
     """Default toolchains verified on base: PATH entries first, then variables."""
     index = json.loads((Path(library) / 'index.json').read_text())
     if index.get('schema') != SCHEMA or not isinstance(index.get('toolchains'), list):
-        raise SetupError('Invalid toolchain index; run --container-toolchain verify.')
+        raise SetupError('Invalid toolchain index; run --hull-toolchain verify.')
     by_name = {item['name']: item for item in index['toolchains']}
     selected, warnings = [], []
     for item in index['toolchains']:
@@ -1541,7 +1541,7 @@ def launch_env(library, base):
             continue
         if item['verified']['base'] != base:
             warnings.append('toolchain ' + item['name'] + ' was verified on another base image; it gets no default '
-                            'environment until --container-toolchain verify ' + item['name'] + ' succeeds')
+                            'environment until --hull-toolchain verify ' + item['name'] + ' succeeds')
             continue
         selected.append(item['name'])
     ordered = [name for name in closure(selected, by_name) if name in selected]

@@ -7,11 +7,11 @@ Let the operator supply extra file toolchains and pinned container images to age
 ## Requirements
 
 ### Requirement: Shared operator-managed library
-The toolchain library SHALL be one host directory shared by all wrappers, `${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-toolchains` unless `OPENCODE_CONTAINER_TOOLCHAINS_DIR` names another absolute path. It SHALL be caller-owned and private (`0700`), and SHALL NOT be, contain or lie inside the workspace, a state directory or the installation. Only the operator's `--container-toolchain` command SHALL change it.
+The toolchain library SHALL be one host directory shared by all wrappers, `${XDG_DATA_HOME:-$HOME/.local/share}/hull-toolchains` unless `HULL_SLATE_TOOLCHAINS_DIR` names another absolute path. It SHALL be caller-owned and private (`0700`), and SHALL NOT be, contain or lie inside the workspace, a state directory or the installation. Only the operator's `--hull-toolchain` command SHALL change it.
 
 #### Scenario: Default location
-- **WHEN** neither `XDG_DATA_HOME` nor `OPENCODE_CONTAINER_TOOLCHAINS_DIR` is set
-- **THEN** the library is `$HOME/.local/share/sandbox-toolchains` for every wrapper
+- **WHEN** neither `XDG_DATA_HOME` nor `HULL_SLATE_TOOLCHAINS_DIR` is set
+- **THEN** the library is `$HOME/.local/share/hull-toolchains` for every wrapper
 
 #### Scenario: Unsafe library rejected
 - **WHEN** the library is group- or world-accessible, owned by another user, or overlaps the workspace, a state directory or the installation
@@ -59,10 +59,10 @@ A toolchain SHALL be described by a recipe with a name, a version, file sources,
 - **THEN** `add` installs it as a toolchain without a toolchain root, `PATH` entries or environment
 
 ### Requirement: Toolchain command on the host
-`--container-toolchain` SHALL be used alone with `add <recipe.json>`, `list`, `remove <name>`, `verify [<name>]` or `restore [<name>]` on the host without starting a session. `add` SHALL treat its argument as a recipe file path, pull missing digest-pinned images, download archive URLs without maintenance consent, copy local images from the host engine, print each fetched or copied source, and never build an image. Changes SHALL be locked and atomic.
+`--hull-toolchain` SHALL be used alone with `add <recipe.json>`, `list`, `remove <name>`, `verify [<name>]` or `restore [<name>]` on the host without starting a session. `add` SHALL treat its argument as a recipe file path, pull missing digest-pinned images, download archive URLs without maintenance consent, copy local images from the host engine, print each fetched or copied source, and never build an image. Changes SHALL be locked and atomic.
 
 #### Scenario: Pull without maintenance
-- **WHEN** `add` needs to pull a digest-pinned image and `OPENCODE_CONTAINER_MAINTENANCE` is unset
+- **WHEN** `add` needs to pull a digest-pinned image and `HULL_SLATE_MAINTENANCE` is unset
 - **THEN** the command pulls the image, names it in its output, and installs the toolchain
 
 #### Scenario: Fetch failure
@@ -70,7 +70,7 @@ A toolchain SHALL be described by a recipe with a name, a version, file sources,
 - **THEN** `add` fails naming the image or URL, and the library is unchanged
 
 #### Scenario: Concurrent changes
-- **WHEN** two `--container-toolchain` commands change the library at the same time
+- **WHEN** two `--hull-toolchain` commands change the library at the same time
 - **THEN** they run one after the other and the index lists the result of both
 
 #### Scenario: Replace and remove
@@ -86,7 +86,7 @@ A toolchain SHALL be described by a recipe with a name, a version, file sources,
 - **THEN** the command pulls it into the library's image store without any maintenance setting, and names it in its output
 
 #### Scenario: List shows installed toolchains only
-- **WHEN** the operator runs `--container-toolchain list`
+- **WHEN** the operator runs `--hull-toolchain list`
 - **THEN** the output shows the library path and only installed toolchains (or states that no toolchains are installed), without querying the engine or listing bundled catalog entries
 
 ### Requirement: Verified against the runtime image
@@ -129,10 +129,10 @@ The library SHALL contain a generated `toolchains.md` and `index.json`, and each
 
 #### Scenario: Mirror client guidance reaches the agent
 - **WHEN** an agent reads `/toolchains/toolchains.md` in a mirror-enabled session
-- **THEN** the guide and installed toolchain entries identify the declared mirror profile names and client settings (such as `cargo --config /opt/sandbox-egress/client/cargo.toml` and automatic `GOPROXY`/`GOSUMDB`, `MAVEN_ARGS`, `PIP_INDEX_URL`, and `npm_config_registry`)
+- **THEN** the guide and installed toolchain entries identify the declared mirror profile names and client settings (such as `cargo --config /opt/hull-egress/client/cargo.toml` and automatic `GOPROXY`/`GOSUMDB`, `MAVEN_ARGS`, `PIP_INDEX_URL`, and `npm_config_registry`)
 
 ### Requirement: Read-only session mount with live updates
-Every session SHALL mount the library at `/toolchains` read-only with `nosuid` and `nodev`, unless `OPENCODE_CONTAINER_TOOLCHAINS=0` is set. The launcher SHALL create the library privately when it is missing. A toolchain added or removed on the host SHALL become visible to running sessions without a restart. The mount SHALL add no network, IPC or socket access.
+Every session SHALL mount the library at `/toolchains` read-only with `nosuid` and `nodev`, unless `HULL_SLATE_TOOLCHAINS=0` is set. The launcher SHALL create the library privately when it is missing. A toolchain added or removed on the host SHALL become visible to running sessions without a restart. The mount SHALL add no network, IPC or socket access.
 
 #### Scenario: Toolchain added during a session
 - **WHEN** the operator adds a toolchain while a provider-mode session is running
@@ -143,7 +143,7 @@ Every session SHALL mount the library at `/toolchains` read-only with `nosuid` a
 - **THEN** the operation fails
 
 #### Scenario: Mount disabled
-- **WHEN** `OPENCODE_CONTAINER_TOOLCHAINS=0` is set
+- **WHEN** `HULL_SLATE_TOOLCHAINS=0` is set
 - **THEN** the session has no `/toolchains` mount and no toolchain environment
 
 ### Requirement: Default toolchain environment for new sessions
@@ -179,7 +179,7 @@ Documentation SHALL state that on SELinux hosts setup gives the toolchain librar
 A toolchain SHALL NOT set a variable that the session or a wrapper owns. Profile variables are the running wrapper's prefix, configuration, approval-bypass and credential variables, and the agent variables its profile declares; every other protected variable is neutral and the same in every wrapper. `add` SHALL reject both. `launch-env` SHALL fail on a neutral variable in the index, and SHALL leave a profile variable out of the session with one warning naming the toolchain and the variable.
 
 #### Scenario: Other session variables stay protected
-- **WHEN** a recipe sets `HOME`, `PATH`, an `LD_` variable, a proxy or CA variable, the profile's configuration variable, or a variable with the wrapper's or the `SANDBOX_` prefix
+- **WHEN** a recipe sets `HOME`, `PATH`, an `LD_` variable, a proxy or CA variable, the profile's configuration variable, or a variable with the wrapper's or the `HULL_` prefix
 - **THEN** `add` fails naming the variable as protected
 
 #### Scenario: Agent variable in a recipe
@@ -222,7 +222,7 @@ The launcher SHALL leave out of every session a default toolchain variable whose
 - **THEN** the session receives `JAVA_HOME` and the toolchain's `PATH` entries
 
 #### Scenario: Forwarded value wins over a toolchain
-- **WHEN** a default toolchain sets a variable that the operator also forwards with `OPENCODE_CONTAINER_ENV_VARS`
+- **WHEN** a default toolchain sets a variable that the operator also forwards with `HULL_SLATE_ENV_VARS`
 - **THEN** the session receives the operator's value
 
 ### Requirement: Agent variables are declared in the profile
@@ -259,7 +259,7 @@ The agent profile SHALL be able to declare the variables and variable prefixes t
 `add` SHALL refuse a recipe file inside a writable mount that a session started from the current directory would have: the workspace, widened to its parent by the saved worktree scope, and the state directories. The refusal SHALL name the recipe and happen before any fetch. Catalog recipes and local archive files SHALL NOT be subject to this check, because the release protects the former and the recipe pins the latter.
 
 #### Scenario: Recipe written in the workspace
-- **WHEN** the operator runs `--container-toolchain add tools/java.json` from a project directory that contains that file
+- **WHEN** the operator runs `--hull-toolchain add tools/java.json` from a project directory that contains that file
 - **THEN** `add` fails naming the recipe as inside the workspace, fetches nothing, and the library is unchanged
 
 #### Scenario: Recipe kept by the operator
@@ -294,7 +294,7 @@ Each image a recipe lists SHALL be an OCI reference pinned by `@sha256:` digest,
 - **THEN** `add` fails naming the field
 
 ### Requirement: Read-only image store in the library
-The library SHALL keep recipe images in one image store inside it, written only by `--container-toolchain`. The command SHALL write the store through a helper container of the installed engine image, using the host's network and the host CA trust saved by setup. The store SHALL keep each image's registry digests. An image shared by several toolchains SHALL be stored once and kept until no toolchain lists it.
+The library SHALL keep recipe images in one image store inside it, written only by `--hull-toolchain`. The command SHALL write the store through a helper container of the installed engine image, using the host's network and the host CA trust saved by setup. The store SHALL keep each image's registry digests. An image shared by several toolchains SHALL be stored once and kept until no toolchain lists it.
 
 #### Scenario: Digests kept
 - **WHEN** `add` pulls an image by the digest of a multi-platform index
@@ -327,7 +327,7 @@ The library SHALL keep recipe images in one image store inside it, written only 
 When the toolchain command runs from the Windows entry, `add` SHALL translate a recipe path or a local archive path written as a Windows drive path to its drive mount in the machine distribution. It SHALL refuse UNC paths, paths inside a WSL distribution and drives the distribution does not mount, before any fetch.
 
 #### Scenario: Recipe path from PowerShell
-- **WHEN** the operator runs `opencode-container --container-toolchain add C:\Work\recipes\java.json` from PowerShell
+- **WHEN** the operator runs `hull-slate --hull-toolchain add C:\Work\recipes\java.json` from PowerShell
 - **THEN** `add` reads `/mnt/c/Work/recipes/java.json` in the machine
 
 #### Scenario: Windows archive path in a recipe
@@ -339,14 +339,14 @@ When the toolchain command runs from the Windows entry, `add` SHALL translate a 
 - **THEN** `add` fails naming network paths as unsupported, and the library is unchanged
 
 ### Requirement: Windows library location is documented
-Documentation SHALL state that on Windows and macOS extracted toolchain binaries and the toolchain OCI image store live inside the Podman machine's native Linux storage (shared by all wrappers in that machine), while validated recipe JSON snapshots persist on the host under `${HOME}/.config/sandboxes/shared/toolchains/` (`%USERPROFILE%\.config\sandboxes\shared\toolchains\` on Windows) for restoration via `--container-toolchain restore` or the post-setup prompt.
+Documentation SHALL state that on Windows and macOS extracted toolchain binaries and the toolchain OCI image store live inside the Podman machine's native Linux storage (shared by all wrappers in that machine), while validated recipe JSON snapshots persist on the host under `${HOME}/.config/hull/shared/toolchains/` (`%USERPROFILE%\.config\hull\shared\toolchains\` on Windows) for restoration via `--hull-toolchain restore` or the post-setup prompt.
 
 #### Scenario: Operator reads the Windows documentation
 - **WHEN** an operator reads `docs/windows.md` or `docs/toolchains.md` (linked from `README.md`)
-- **THEN** it states that extracted toolchains and their OCI image store live on native Linux storage inside the machine, while recipe snapshots persist under `%USERPROFILE%\.config\sandboxes\shared\toolchains\` and can be restored after machine recreation with `--container-toolchain restore` or the post-setup prompt
+- **THEN** it states that extracted toolchains and their OCI image store live on native Linux storage inside the machine, while recipe snapshots persist under `%USERPROFILE%\.config\hull\shared\toolchains\` and can be restored after machine recreation with `--hull-toolchain restore` or the post-setup prompt
 
 ### Requirement: Recipes can name dependency mirror profiles
-Schema 2 recipes SHALL accept an optional bounded `registries` array of profile names, including for image-only toolchains. The library SHALL expose the names as optional index metadata. After installation, `--container-toolchain add` SHALL print the declared mirror profile names and notes. An absent declaration SHALL be treated as empty. A recipe SHALL have no authority to define an upstream or select the network mode.
+Schema 2 recipes SHALL accept an optional bounded `registries` array of profile names, including for image-only toolchains. The library SHALL expose the names as optional index metadata. After installation, `--hull-toolchain add` SHALL print the declared mirror profile names and notes. An absent declaration SHALL be treated as empty. A recipe SHALL have no authority to define an upstream or select the network mode.
 
 #### Scenario: Valid declaration and legacy recipe
 - **WHEN** a schema 2 recipe names profiles or a recipe predates the field
@@ -367,14 +367,14 @@ Schema 2 recipes SHALL accept an optional bounded `registries` array of profile 
 - **THEN** recipes add no mirror profile or network access to that session
 
 #### Scenario: Operator sees mirror guidance on add
-- **WHEN** `--container-toolchain add` installs a recipe that declares `registries` or `notes`
+- **WHEN** `--hull-toolchain add` installs a recipe that declares `registries` or `notes`
 - **THEN** the command prints the declared mirror profile names and each note after confirming installation
 
 ### Requirement: Toolchain commands respect SELinux labels
-On engines with SELinux enabled, `--container-toolchain add` SHALL give a newly created library directory the shared container label (`container_file_t:s0`) while empty and remove it if labeling fails. When an existing library lacks a container-accessible label, `add` and `verify` SHALL stop before any fetch or container operation without relabeling it, giving setup and `chcon` guidance. `list`, `remove` and `verify` SHALL NOT create a missing library directory.
+On engines with SELinux enabled, `--hull-toolchain add` SHALL give a newly created library directory the shared container label (`container_file_t:s0`) while empty and remove it if labeling fails. When an existing library lacks a container-accessible label, `add` and `verify` SHALL stop before any fetch or container operation without relabeling it, giving setup and `chcon` guidance. `list`, `remove` and `verify` SHALL NOT create a missing library directory.
 
 #### Scenario: New library created by add on an SELinux engine
-- **WHEN** the engine reports SELinux enabled and `--container-toolchain add` targets a library directory that does not exist yet
+- **WHEN** the engine reports SELinux enabled and `--hull-toolchain add` targets a library directory that does not exist yet
 - **THEN** `add` creates the private directory, gives the empty directory the shared container label before writing or extracting files, and proceeds with installation and verification
 - **AND** if labeling fails, `add` removes the empty directory and exits non-zero with the `chcon` error before any fetch or container call
 
@@ -388,7 +388,7 @@ On engines with SELinux enabled, `--container-toolchain add` SHALL give a newly 
 - **THEN** `add` and `verify` apply no label change and proceed as normal
 
 #### Scenario: Read-only and removal commands do not create a missing library
-- **WHEN** the toolchain library directory does not exist and the operator runs `--container-toolchain list`, `remove <name>`, or `verify`
+- **WHEN** the toolchain library directory does not exist and the operator runs `--hull-toolchain list`, `remove <name>`, or `verify`
 - **THEN** none of those commands creates the directory
 - **AND** `list` reports no installed toolchains without querying the engine, `remove` fails naming the missing toolchain, and `verify` reports no installed toolchain to verify (or fails naming the missing toolchain)
 
@@ -397,27 +397,27 @@ On engines with SELinux enabled, `--container-toolchain add` SHALL give a newly 
 - **THEN** `add` and `verify` query or change no SELinux labels and behave as before
 
 ### Requirement: Host-persisted toolchain recipes and restore
-When a host sandbox data directory is active, `--container-toolchain add` SHALL atomically save a normalized schema-2 recipe JSON to `<host_root>/shared/toolchains/<name>.json` after publication, and `remove` SHALL delete it. `--container-toolchain restore [<name>]` SHALL install missing saved recipes in topological dependency order through the verified `add` pipeline without modifying already-installed toolchains.
+When a host sandbox data directory is active, `--hull-toolchain add` SHALL atomically save a normalized schema-2 recipe JSON to `<host_root>/shared/toolchains/<name>.json` after publication, and `remove` SHALL delete it. `--hull-toolchain restore [<name>]` SHALL install missing saved recipes in topological dependency order through the verified `add` pipeline without modifying already-installed toolchains.
 
 #### Scenario: Recipe snapshot saved on add and removed on remove
-- **WHEN** the operator runs `--container-toolchain add` through the macOS or Windows entry and installation succeeds
+- **WHEN** the operator runs `--hull-toolchain add` through the macOS or Windows entry and installation succeeds
 - **THEN** a normalized regular non-symlink recipe file is written atomically to `<host_root>/shared/toolchains/<name>.json`
-- **AND** a later `--container-toolchain remove <name>` deletes `<host_root>/shared/toolchains/<name>.json`
+- **AND** a later `--hull-toolchain remove <name>` deletes `<host_root>/shared/toolchains/<name>.json`
 
 #### Scenario: Failed add leaves host recipe store unchanged
-- **WHEN** `--container-toolchain add` fails validation, checksum verification, or the runtime image check
+- **WHEN** `--hull-toolchain add` fails validation, checksum verification, or the runtime image check
 - **THEN** no recipe file is written or overwritten under `<host_root>/shared/toolchains/`
 
 #### Scenario: Restore all saved recipes in dependency order
-- **WHEN** the Podman Machine is recreated so the guest library is empty, `<host_root>/shared/toolchains/` contains recipes where toolchain `b` requires `a`, and the operator runs `--container-toolchain restore`
+- **WHEN** the Podman Machine is recreated so the guest library is empty, `<host_root>/shared/toolchains/` contains recipes where toolchain `b` requires `a`, and the operator runs `--hull-toolchain restore`
 - **THEN** `restore` installs `a` before `b` through the verified `add` pipeline, reports each result, and skips any toolchain already installed in the guest library
 
 #### Scenario: Restore a single named recipe with its required dependency
-- **WHEN** the operator runs `--container-toolchain restore b` where `b` requires `a`, neither is installed, and both recipes exist in `<host_root>/shared/toolchains/`
+- **WHEN** the operator runs `--hull-toolchain restore b` where `b` requires `a`, neither is installed, and both recipes exist in `<host_root>/shared/toolchains/`
 - **THEN** `restore` installs `a` first and then `b` without installing unrelated saved recipes
 
 #### Scenario: Missing local archive during restore
-- **WHEN** a saved recipe references a local archive file that no longer exists on disk and the operator runs `--container-toolchain restore`
+- **WHEN** a saved recipe references a local archive file that no longer exists on disk and the operator runs `--hull-toolchain restore`
 - **THEN** `restore` reports the missing local archive for that toolchain, continues restoring unrelated independent saved recipes, leaves failed recipes uncorrupted, and exits non-zero
 
 #### Scenario: Untrusted or malformed saved recipe rejected

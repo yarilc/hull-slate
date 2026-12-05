@@ -42,12 +42,12 @@ FIXTURE_FILES = 'tests/fixtures/'
 SKIPPED_PARTS = ('__pycache__', 'bin')
 # Exact (path, line) exceptions. Keep empty unless a reviewed reason exists.
 ALLOWED = frozenset()
-NEUTRAL = ('/opt/sandbox-egress', '/run/sandbox-egress', 'sandbox-egress-guard')
+NEUTRAL = ('/opt/hull-egress', '/run/hull-egress', 'hull-egress-guard')
 HELPER_OPERATIONS = ('prepare', 'start', 'agent-args', 'stop')
 # In-line restricted lifecycle that belongs to network/session.py, never to a wrapper.
 INLINE_LIFECYCLE = (
     r'network/control\.py', r'network/platform_check\.py', r'proxy_hardening\.py',
-    r'sandbox-egress-guard', r'/opt/sandbox-egress', r'/run/sandbox-egress',
+    r'hull-egress-guard', r'/opt/hull-egress', r'/run/hull-egress',
     r'--pids-limit=128', r'transport/ready', r'EGRESS_PROFILE=',
 )
 
@@ -101,7 +101,7 @@ def real_profile_readers(root):
 
 
 def neutral_collisions(root, prefix):
-    """Neutral SANDBOX_ names in shared files that fall inside the wrapper's own prefix."""
+    """Neutral HULL_ names in shared files that fall inside the wrapper's own prefix."""
     names = {name for path in shared_files(root) for name in NEUTRAL_NAME.findall(path.read_text(errors='replace'))}
     return sorted(name for name in names if name.startswith(prefix + '_'))
 
@@ -330,7 +330,7 @@ class LauncherConsistency(unittest.TestCase):
             self.assertIn(f"PROFILE.env('{suffix}')", macos)
 
     def test_help_documents_every_operator_setting(self):
-        result = subprocess.run(['bash', str(ROOT / PROFILE.wrapper), '--container-help'],
+        result = subprocess.run(['bash', str(ROOT / PROFILE.wrapper), '--hull-help'],
                                 capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent'})
         self.assertEqual(result.returncode, 0, result.stderr)
         hidden = INTERNAL + (() if PROFILE.auth else PROVIDER_ONLY)
@@ -353,8 +353,8 @@ class LauncherConsistency(unittest.TestCase):
         helper = (ROOT / 'network/session.py').read_text()
         for path in NEUTRAL:
             self.assertIn(path, helper)
-        self.assertIn('/opt/sandbox-egress/', self.image)
-        legacy = re.compile(r'/(?:opt|run)/(?!sandbox-egress)[a-z0-9-]+-egress\b|\b(?!sandbox-)[a-z0-9]+-egress-guard\b')
+        self.assertIn('/opt/hull-egress/', self.image)
+        legacy = re.compile(r'/(?:opt|run)/(?!hull-egress)[a-z0-9-]+-egress\b|\b(?!sandbox-)[a-z0-9]+-egress-guard\b')
         self.assertEqual(legacy.findall(self.core), [])
         self.assertEqual(legacy.findall(self.image), [])
 

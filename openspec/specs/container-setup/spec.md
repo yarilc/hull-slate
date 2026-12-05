@@ -7,7 +7,7 @@ Provide an interactive, repeatable host-side procedure that prepares a usable Op
 ## Requirements
 
 ### Requirement: Dedicated interactive setup invocation
-`--container-setup` SHALL run basic setup and `--container-advanced-setup` SHALL run advanced setup before ordinary runtime preflight. Each command SHALL require an interactive terminal and SHALL be used alone. Setup SHALL never implicitly start an ordinary OpenCode session. Help SHALL take precedence, describe both commands and remain side effect free.
+`--hull-setup` SHALL run basic setup and `--hull-advanced-setup` SHALL run advanced setup before ordinary runtime preflight. Each command SHALL require an interactive terminal and SHALL be used alone. Setup SHALL never implicitly start an ordinary OpenCode session. Help SHALL take precedence, describe both commands and remain side effect free.
 
 #### Scenario: Setup before runtime configuration exists
 - **WHEN** a terminal user requests either setup command with no protected installation or prepared image
@@ -108,7 +108,7 @@ Setup SHALL show selected settings, paths, service changes and required image ac
 - **AND** ordinary subsequent launches still require separate authorization for missing-image builds or refreshes
 
 ### Requirement: Protected complete installation
-Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/launcher.sh`) in a native installation outside writable workspace, worktree-parent and state trees, validating ownership, ancestors and overlaps without repairing permissions or importing credentials. With `<host_root>` active, state mounts SHALL stay inside the allowed OpenCode and shared directories and away from sandbox control and sibling-wrapper paths, while workspaces stay outside `<host_root>`. Setup and smoke SHALL ignore `OPENCODE_CONTAINER_ENV_VARS` and `OPENCODE_CONTAINER_READONLY_STATE`.
+Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/launcher.sh`) in a native installation outside writable workspace, worktree-parent and state trees, validating ownership, ancestors and overlaps without repairing permissions or importing credentials. With `<host_root>` active, state mounts SHALL stay inside the allowed OpenCode and shared directories and away from sandbox control and sibling-wrapper paths, while workspaces stay outside `<host_root>`. Setup and smoke SHALL ignore `HULL_SLATE_ENV_VARS` and `HULL_SLATE_READONLY_STATE`.
 
 #### Scenario: Checkout on a Windows mount
 - **WHEN** setup runs from a checkout on a permission-emulating Windows filesystem and the user selects a valid native installation
@@ -120,7 +120,7 @@ Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/
 - **THEN** setup identifies the path and fails without modifying existing permissions or claiming completion
 
 #### Scenario: Host sandbox control and sibling paths stay isolated from state mounts
-- **WHEN** setup or a managed launch with `<host_root>` active selects a state directory that equals `<host_root>`, `<host_root>/opencode-container`, or `<host_root>/shared`, or overlaps `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's subtree
+- **WHEN** setup or a managed launch with `<host_root>` active selects a state directory that equals `<host_root>`, `<host_root>/hull-slate`, or `<host_root>/shared`, or overlaps `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's subtree
 - **THEN** validation fails before image preparation or container launch naming the conflicting path
 
 #### Scenario: Installed launcher core
@@ -128,7 +128,7 @@ Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/
 - **THEN** the release contains `launcher/core.sh` and `agent/launcher.sh` as protected files, and a managed launch refuses a release where either is writable by others
 
 ### Requirement: Mode-specific image and guard preparation
-Setup SHALL prepare the runtime image via `opencode-container.sh --container-build` (for `build-inputs-hash`) and the session engine image plus derived seccomp profile in every mode. Restricted modes SHALL receive a validated static guard and digest manifest; mirror and provider modes SHALL also receive an immutable egress/mirror proxy image, private runtime directory, protected mirror catalog and trust configuration, and provider mode its policy. Suitable artifacts are reused unless refresh is approved.
+Setup SHALL prepare the runtime image via `hull-slate.sh --hull-build` (for `build-inputs-hash`) and the session engine image plus derived seccomp profile in every mode. Restricted modes SHALL receive a validated static guard and digest manifest; mirror and provider modes SHALL also receive an immutable egress/mirror proxy image, private runtime directory, protected mirror catalog and trust configuration, and provider mode its policy. Suitable artifacts are reused unless refresh is approved.
 
 #### Scenario: Fresh provider setup
 - **WHEN** provider setup is approved with no prepared artifacts
@@ -159,7 +159,7 @@ Setup SHALL prepare the runtime image via `opencode-container.sh --container-bui
 - **AND** setup prepares the private profile library and reports authentication as not applicable
 
 ### Requirement: Persistent non-secret managed launch preferences
-Setup SHALL save versioned non-secret preferences (schema 3) and a managed launcher outside application-writable mounts, validated before use and preserving arguments, stdin, terminal and cwd. Direct invocation SHALL accept explicit modes; unset or empty effective mode selects OpenCode's provider default or setup guidance. Saved worktree scope applies only to session launches: host management commands (`--container-toolchain`, `--container-mirror`) reach the wrapper with unchanged arguments.
+Setup SHALL save versioned non-secret preferences (schema 3) and a managed launcher outside application-writable mounts, validated before use and preserving arguments, stdin, terminal and cwd. Direct invocation SHALL accept explicit modes; unset or empty effective mode selects OpenCode's provider default or setup guidance. Saved worktree scope applies only to session launches: host management commands (`--hull-toolchain`, `--hull-mirror`) reach the wrapper with unchanged arguments.
 
 #### Scenario: New terminal and workspace
 - **WHEN** the user invokes the managed launcher in a new terminal from a separate workspace
@@ -191,7 +191,7 @@ Setup SHALL save versioned non-secret preferences (schema 3) and a managed launc
 - **AND** existing mode-specific readiness and qualification checks still determine whether an application can start
 
 #### Scenario: Empty network override is not replaced
-- **WHEN** an operator explicitly sets `OPENCODE_CONTAINER_NETWORK` to an empty value for a managed launch whose saved mode is unrestricted
+- **WHEN** an operator explicitly sets `HULL_SLATE_NETWORK` to an empty value for a managed launch whose saved mode is unrestricted
 - **THEN** the empty value overrides the saved mode and the wrapper applies OpenCode's provider admission rule
 - **AND** it does not silently restore the saved unrestricted mode
 
@@ -201,12 +201,12 @@ Setup SHALL save versioned non-secret preferences (schema 3) and a managed launc
 - **AND** mode selection alone does not authorize maintenance or restricted qualification
 
 #### Scenario: Toolchain command with the saved worktree scope
-- **WHEN** setup saved the worktree scope and the operator runs the managed launcher with `--container-toolchain list`, on Linux or through the Windows entry
+- **WHEN** setup saved the worktree scope and the operator runs the managed launcher with `--hull-toolchain list`, on Linux or through the Windows entry
 - **THEN** the toolchain command lists the library and no session starts
 - **AND** a session started by the same launcher still mounts the parent of the current directory
 
 #### Scenario: Mirror command with the saved worktree scope
-- **WHEN** setup saved the worktree scope and the operator invokes `--container-mirror add` through the managed launcher
+- **WHEN** setup saved the worktree scope and the operator invokes `--hull-mirror add` through the managed launcher
 - **THEN** the management command runs on the host and validates the import against the effective widened workspace and state mounts
 
 ### Requirement: Credential-preserving authentication assistance
@@ -357,7 +357,7 @@ Both workflows SHALL validate the budget answers using the launcher's rules and 
 - **AND** basic setup offers memory `6g` and carries forward lifetime `3600` without a question
 
 ### Requirement: Saved budgets govern managed launches and verification
-The managed launcher SHALL supply saved budgets and lifetime through `OPENCODE_CONTAINER_MEMORY_LIMIT`, `OPENCODE_CONTAINER_CPU_LIMIT`, `OPENCODE_CONTAINER_PIDS_LIMIT` and `OPENCODE_CONTAINER_RUN_TIMEOUT` when absent from the launch environment, while explicit variables take precedence. Setup smoke and qualification SHALL use saved values for every enforceable budget through cgroup controllers or the process rlimit fallback.
+The managed launcher SHALL supply saved budgets and lifetime through `HULL_SLATE_MEMORY_LIMIT`, `HULL_SLATE_CPU_LIMIT`, `HULL_SLATE_PIDS_LIMIT` and `HULL_SLATE_RUN_TIMEOUT` when absent from the launch environment, while explicit variables take precedence. Setup smoke and qualification SHALL use saved values for every enforceable budget through cgroup controllers or the process rlimit fallback.
 
 #### Scenario: Managed launch uses saved budgets
 - **WHEN** the user launches through the managed command with no budget variables exported
@@ -365,7 +365,7 @@ The managed launcher SHALL supply saved budgets and lifetime through `OPENCODE_C
 - **AND** a restricted launch reuses the setup report when it matches the current identity and is reusable, or qualifies the same settings for the current host
 
 #### Scenario: Explicit override differs from qualified values
-- **WHEN** the user exports `OPENCODE_CONTAINER_MEMORY_LIMIT=16g` for a restricted managed launch qualified with `4g`
+- **WHEN** the user exports `HULL_SLATE_MEMORY_LIMIT=16g` for a restricted managed launch qualified with `4g`
 - **THEN** the managed bootstrap qualifies the effective 16g limit and starts OpenCode only after qualification succeeds
 
 #### Scenario: Smoke verifies saved values
@@ -460,7 +460,7 @@ Before copying installation inputs into a new release, setup SHALL refuse any in
 When the Windows entry starts setup, setup SHALL omit the shell `PATH` guidance and the managed-command lines for launching and reviewing setup from its plan and summary, and SHALL state that the Windows entry starts sessions. Its pending authentication steps SHALL name `<name>.ps1` and PowerShell's `$env:`, not the managed command. Setup started from a Linux shell SHALL keep that guidance.
 
 #### Scenario: Setup from the Windows entry
-- **WHEN** the user runs `<name>.ps1 --container-setup`, or `--container-install` runs setup from the installed copy
+- **WHEN** the user runs `<name>.ps1 --hull-setup`, or `--hull-install` runs setup from the installed copy
 - **THEN** the setup output contains no `export PATH=` line, no shell startup file and no distribution path of the managed command, and the entry then prints how to start sessions
 
 #### Scenario: Login postponed from the Windows entry
@@ -518,12 +518,12 @@ Every image build context shipped by a release SHALL admit through its `.contain
 #### Scenario: Proxy image build context admits all mirror modules
 - **WHEN** setup builds the egress proxy image from `network/Containerfile`
 - **THEN** `network/.containerignore` admits `Containerfile`, `.containerignore`, and every module named in `COPY` (including `mirror.py`, `mirror_policy.py`, `mirror_cache.py`, and `mirror_metadata.py`)
-- **AND** every local module imported by those proxy files is copied into `/opt/sandbox-egress/`
+- **AND** every local module imported by those proxy files is copied into `/opt/hull-egress/`
 
 #### Scenario: Runtime image includes modules imported by copied egress code
 - **WHEN** the runtime image is built from `Containerfile`
 - **THEN** `.containerignore` admits every file copied by `Containerfile`
-- **AND** `Containerfile` copies `network/revisions.py` alongside `network/relay.py` and `network/mux.py` so `/opt/sandbox-egress/mux.py` resolves its local imports inside the built image
+- **AND** `Containerfile` copies `network/revisions.py` alongside `network/relay.py` and `network/mux.py` so `/opt/hull-egress/mux.py` resolves its local imports inside the built image
 
 #### Scenario: Proxy image reuse invalidates when the build-context allowlist changes
 - **WHEN** `network/.containerignore` differs between the previous release and the candidate release during setup
@@ -563,18 +563,18 @@ When the verified engine reports SELinux enabled, guided setup SHALL list in its
 - **THEN** no operator workspace or project directory is listed or labeled
 
 ### Requirement: Portable host wrapper preferences for machine recovery
-When a host sandbox data directory is active, setup SHALL save versioned non-secret portable preferences (`schema_version: 1`: `wrapper`, `network`, `auth`, `state_mode`, `yolo`, `worktree`, budgets, `run_timeout`, `trust_ca`) atomically to `<host_root>/opencode-container/preferences.json` upon activation. On a fresh machine with no guest `setup.json`, setup SHALL validate and load `preferences.json` to seed defaults without auto-migrating guest credentials.
+When a host sandbox data directory is active, setup SHALL save versioned non-secret portable preferences (`schema_version: 1`: `wrapper`, `network`, `auth`, `state_mode`, `yolo`, `worktree`, budgets, `run_timeout`, `trust_ca`) atomically to `<host_root>/hull-slate/preferences.json` upon activation. On a fresh machine with no guest `setup.json`, setup SHALL validate and load `preferences.json` to seed defaults without auto-migrating guest credentials.
 
 #### Scenario: Portable preferences saved on activation
 - **WHEN** setup activates a release with a host sandbox data directory active
-- **THEN** setup writes `<host_root>/opencode-container/preferences.json` atomically with `schema_version: 1`, `wrapper: "opencode-container"`, and only non-secret portable settings (omitting guest-local paths, image IDs, and credentials)
+- **THEN** setup writes `<host_root>/hull-slate/preferences.json` atomically with `schema_version: 1`, `wrapper: "hull-slate"`, and only non-secret portable settings (omitting guest-local paths, image IDs, and credentials)
 
 #### Scenario: Fresh Podman Machine seeds defaults from host preferences
-- **WHEN** the Podman Machine was recreated so no guest `setup.json` exists, `<host_root>/opencode-container/preferences.json` exists, and the operator runs `--container-setup` or `--container-advanced-setup`
-- **THEN** setup validates `preferences.json`, seeds the questionnaire defaults (including `state_mode` mapping to `<host_root>/opencode-container/config` or `<host_root>/opencode-container/state`, `worktree`, `auth`, and saved budgets/lifetime in advanced setup), and neither copies nor imports guest-local credentials
+- **WHEN** the Podman Machine was recreated so no guest `setup.json` exists, `<host_root>/hull-slate/preferences.json` exists, and the operator runs `--hull-setup` or `--hull-advanced-setup`
+- **THEN** setup validates `preferences.json`, seeds the questionnaire defaults (including `state_mode` mapping to `<host_root>/hull-slate/config` or `<host_root>/hull-slate/state`, `worktree`, `auth`, and saved budgets/lifetime in advanced setup), and neither copies nor imports guest-local credentials
 
 #### Scenario: Malformed or untrusted host preferences refused
-- **WHEN** `<host_root>/opencode-container/preferences.json` is a symlink, has an unsupported schema version, contains unknown fields, mismatches `opencode-container`, or fails privacy validation
+- **WHEN** `<host_root>/hull-slate/preferences.json` is a symlink, has an unsupported schema version, contains unknown fields, mismatches `hull-slate`, or fails privacy validation
 - **THEN** setup fails naming `preferences.json` before mutating installation state or preparing images
 
 ### Requirement: Post-setup saved toolchain restore prompt
@@ -582,11 +582,11 @@ After setup activates a release and finishes re-verification while a host sandbo
 
 #### Scenario: Operator accepts post-setup toolchain restore
 - **WHEN** setup activates a release on a fresh machine while `<host_root>/shared/toolchains/` contains saved recipes absent from the guest library and the operator answers yes
-- **THEN** setup invokes `--container-toolchain restore` using the activated release so missing toolchains are installed in dependency order and verified against the new runtime image
+- **THEN** setup invokes `--hull-toolchain restore` using the activated release so missing toolchains are installed in dependency order and verified against the new runtime image
 
 #### Scenario: Operator declines post-setup toolchain restore
 - **WHEN** saved host toolchain recipes are missing from the guest library and the operator declines the post-setup restore prompt
-- **THEN** setup completes normally, keeps the activated release ready, and prints `opencode-container --container-toolchain restore` for later use
+- **THEN** setup completes normally, keeps the activated release ready, and prints `hull-slate --hull-toolchain restore` for later use
 
 #### Scenario: Restore failure does not roll back the activated sandbox
 - **WHEN** the operator accepts the post-setup restore prompt and one or more saved recipes fail to restore

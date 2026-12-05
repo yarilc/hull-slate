@@ -1,19 +1,19 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `sandbox-container` at tag `sandbox-ref-59`
+It is copied unchanged from `hull-core` at tag `hull-ref-1`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
 
 Setup is the mandatory first step for new users. Run
-`bash ./opencode-container.sh --container-setup` from a reviewed checkout,
+`bash ./hull-slate.sh --hull-setup` from a reviewed checkout,
 as the non-root Linux/WSL user who will use the sandbox. On desktop, follow
 the [macOS guide](macos.md) or the [Windows guide](windows.md). Podman and its
 rootless dependencies must already be installed. Host Python 3, Bash and GNU coreutils
 are also required. Setup needs terminal stdin/stdout; redirected answers and
 combinations with launch flags or OpenCode arguments are rejected. Help is always
-available through `--container-help` without loading preferences or using Podman.
+available through `--hull-help` without loading preferences or using Podman.
 
 ## Choices and preparation
 
@@ -35,7 +35,7 @@ ordinary OpenCode permissions, current workspace only and CA trust off.
 Accept defaults with Enter; invalid choices are requested again. Existing saved
 choices are offered for review on rerun, including a previously selected offline
 or mirror mode. The managed launcher applies the saved network choice. A direct
-invocation with `OPENCODE_CONTAINER_NETWORK` unset or empty selects `provider`;
+invocation with `HULL_SLATE_NETWORK` unset or empty selects `provider`;
 without a protected installation or the saved provider settings it stops with
 setup guidance before engine queries or state creation. Setup is never started
 automatically. An explicit empty network override on a managed invocation also
@@ -73,12 +73,12 @@ Both setup modes ask for the agent budgets. Advanced setup also asks for the ses
 disables` (default `0`). Invalid answers are explained and asked again; `0`,
 `-1`, `max` and unitless memory are rejected, so a budget cannot be disabled.
 The setup plan lists the values. They are saved in schema 3 preferences and
-supplied by the managed launcher as `OPENCODE_CONTAINER_MEMORY_LIMIT`,
-`OPENCODE_CONTAINER_CPU_LIMIT`, `OPENCODE_CONTAINER_PIDS_LIMIT` and
-`OPENCODE_CONTAINER_RUN_TIMEOUT` unless those are exported. Smoke and
+supplied by the managed launcher as `HULL_SLATE_MEMORY_LIMIT`,
+`HULL_SLATE_CPU_LIMIT`, `HULL_SLATE_PIDS_LIMIT` and
+`HULL_SLATE_RUN_TIMEOUT` unless those are exported. Smoke and
 qualification use the saved values. To change a budget, rerun setup; an
 exported different value makes restricted launches stop until
-`--container-qualify` is run with the same environment. Preferences saved by an
+`--hull-qualify` is run with the same environment. Preferences saved by an
 earlier release are upgraded: schema 1 gets the default budgets proposed, and
 schema 1 and 2 lose the removed host Podman delegation settings. Saved
 preferences that still enable delegation stop every managed launch with
@@ -89,17 +89,17 @@ Setup smoke, qualification and optional login run in a private temporary
 workspace, never in the directory from which setup was started. Ordinary
 launches refuse sensitive workspace roots such as `/`, your home, system
 directories and WSL drive roots unless exact
-`OPENCODE_CONTAINER_ALLOW_UNSAFE_WORKSPACE=1` is set.
+`HULL_SLATE_ALLOW_UNSAFE_WORKSPACE=1` is set.
 
 Operators can still invoke a manually prepared wrapper with explicit `offline`,
 `mirror`, `provider` or `unrestricted` mode. All existing prerequisites, protected paths,
 qualification and authority checks apply. Image maintenance additionally
-requires exact `OPENCODE_CONTAINER_MAINTENANCE=1`; that consent alone does not select
+requires exact `HULL_SLATE_MAINTENANCE=1`; that consent alone does not select
 a mode. Help and standalone setup/qualification retain their own dispatch checks.
-Standalone `--container-qualify` qualifies the same default mode when no mode
+Standalone `--hull-qualify` qualifies the same default mode when no mode
 is set and can run only fixed controls, never a supplied application command.
 
-An unset or empty `OPENCODE_CONTAINER_NETWORK` selects `provider`, OpenCode's
+An unset or empty `HULL_SLATE_NETWORK` selects `provider`, OpenCode's
 default. Without a protected installation or the saved provider settings, the
 launch stops with setup guidance; managed launchers supply the saved mode and
 settings. Install the updated protected wrapper through setup, or update and
@@ -185,23 +185,23 @@ its smoke agent starts. An ignored delegated limit or an incompatible image
 makes setup incomplete and preserves the previous working release. Setup never
 adds privileges, changes host security policy or removes limits to proceed.
 
-Before activation, setup runs `--container-qualify` against its protected
+Before activation, setup runs `--hull-qualify` against its protected
 candidate using fixed disposable IP/IPC/TLS controls and no real credentials.
 Only a complete passing result is published atomically under the release's
 private `qualification/` directory. A failed or interrupted candidate keeps the
 previous release selected. Authentication remains a separate status.
 
 Existing managed installations must rerun setup. Manually prepared installations
-can invoke `--container-qualify` alone with their existing explicit environment
+can invoke `--hull-qualify` alone with their existing explicit environment
 configuration; this command never starts an ordinary OpenCode session or grants
 maintenance. Help and unrestricted launches do not require a report.
 
 Operator toolchains are mounted read-only at `/toolchains`. Install one with
-`--container-toolchain add <recipe.json>` from a
+`--hull-toolchain add <recipe.json>` from a
 [standalone toolchain repository](toolchains.md#standalone-toolchain-repositories)
 or an operator-owned location. The command pulls digest-pinned images and
 downloads SHA-256-pinned HTTPS archives. Building images requires
-`OPENCODE_CONTAINER_MAINTENANCE=1`.
+`HULL_SLATE_MAINTENANCE=1`.
 After it selects a new release, setup reruns the check of each installed
 toolchain verified on another base image, with the new runtime image, and
 prints `Re-verifying toolchains checked on another base image`; a failed check
@@ -261,7 +261,7 @@ artifacts when suitable (rebuilding the proxy image whenever its recipe,
 `network/.containerignore` or copied modules change) and prepares missing ones
 from the existing recipes.
 It builds a new runtime image by running the installed release's
-`opencode-container.sh --container-build` alone with the candidate tag and the
+`hull-slate.sh --hull-build` alone with the candidate tag and the
 scoped maintenance authorization, so the image carries the `build-inputs-hash`
 label that launches check; a reused image with a stale or missing label makes
 the smoke check stop with the stale-image message, and a rerun with refresh
@@ -273,11 +273,11 @@ rerun. Unrestricted mode skips the guard/toolchain/proxy, and offline skips the
 provider proxy/authentication.
 
 Every mode also gets the session container engine image
-(`localhost/opencode-cli-engine:latest`), which sessions run when the toolchain
+(`localhost/hull-slate-engine:latest`), which sessions run when the toolchain
 library holds image toolchains. Setup builds it from
 `launcher/engine/Containerfile` on a digest-pinned `quay.io/podman/stable`
 `-immutable` tag, with no network access in the build, and tags it
-`localhost/opencode-cli-engine:setup-<release>`. It reuses the previous engine
+`localhost/hull-slate-engine:setup-<release>`. It reuses the previous engine
 image when the engine inputs (the Containerfile, its configuration and
 entrypoint) are unchanged and no refresh was requested. On every run, setup
 also derives the engine's seccomp profile from the engine host's default
@@ -291,29 +291,29 @@ gives a new profile and a new qualification identity.
 ## Dependency mirror profiles
 
 Manage read-only dependency mirror profiles on the host before starting
-`mirror` or `provider` sessions (`--container-mirror` must be the first
+`mirror` or `provider` sessions (`--hull-mirror` must be the first
 argument):
 
 ```bash
-opencode-container --container-mirror list
-opencode-container --container-mirror add ~/mirrors/company.json
-opencode-container --container-mirror verify company
-opencode-container --container-mirror remove company
+hull-slate --hull-mirror list
+hull-slate --hull-mirror add ~/mirrors/company.json
+hull-slate --hull-mirror verify company
+hull-slate --hull-mirror remove company
 ```
 
 The shared profile library is
-`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors` on native Linux and
+`${XDG_DATA_HOME:-$HOME/.local/share}/hull-mirrors` on native Linux and
 `shared/mirrors` under the verified desktop host sandbox root. Supply an
 explicit profile JSON path from a protected location. Reviewed profiles live
 in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `sandbox-ref-59` with
-`opencode-container --container-advanced-setup` on Linux, WSL or macOS, or
-`opencode-container.ps1 --container-advanced-setup` on Windows. To refresh the managed
-Windows command from a checkout, run `.\opencode-container.ps1 --container-install`.
+Refresh installations adopting `hull-ref-1` with
+`hull-slate --hull-advanced-setup` on Linux, WSL or macOS, or
+`hull-slate.ps1 --hull-advanced-setup` on Windows. To refresh the managed
+Windows command from a checkout, run `.\hull-slate.ps1 --hull-install`.
 Approve the prepared image refresh so the installed release and proxy image
 use the new mirror code and setup qualifies them together. Older releases
-such as `sandbox-ref-37` reject Go profiles with `sumdb`. Refresh the other
+such as `hull-ref-37` reject Go profiles with `sumdb`. Refresh the other
 wrappers that use this library before installing a profile with that field.
 
 An operator file uses JSON with `schema` set to `1`, a `name`, a `revision`,
@@ -334,12 +334,12 @@ routing information.
 
 In a mirror-enabled session (`mirror` or `provider` mode), installed profiles
 marked as defaults are selected in name order. A project can select other
-installed profiles in `.sandbox-mirrors.json` at its workspace root. The file
+installed profiles in `.hull-mirrors.json` at its workspace root. The file
 contains a single `profiles` array. Selections from the file follow its array
 order, with matching default toolchain declarations (`registries`) appended in
 toolchain name order. The launcher keeps the first occurrence of each name
 and reports the active revisions. An uninstalled profile requested in
-`.sandbox-mirrors.json` produces a warning. An uninstalled profile suggested
+`.hull-mirrors.json` produces a warning. An uninstalled profile suggested
 only by a toolchain is omitted silently. Edits apply to subsequent sessions.
 `offline` sessions never activate mirror profiles.
 
@@ -355,17 +355,17 @@ URL so relative RPM paths remain inside the approved local upstream route.
 
 The standalone toolchain repositories include profiles for Rocky Linux,
 Amazon Linux, Maven Central, PyPI, npm and crates.io. Install each desired
-profile by path with `--container-mirror add <profile.json>` and verify by name
-with `--container-mirror verify <name>`. Re-add a toolchain using its explicit
+profile by path with `--hull-mirror add <profile.json>` and verify by name
+with `--hull-mirror verify <name>`. Re-add a toolchain using its explicit
 recipe path to refresh its `registries` and notes. The generated
 `/toolchains/toolchains.md` includes the client guidance.
 
 The launcher generates client settings for active ecosystems.
 
-- **Maven:** sets `MAVEN_ARGS` to `--settings /opt/sandbox-egress/client/maven-settings.xml`.
+- **Maven:** sets `MAVEN_ARGS` to `--settings /opt/hull-egress/client/maven-settings.xml`.
 - **PyPI:** sets `PIP_INDEX_URL` to the local `/simple/` route while preserving hashes and compatibility metadata.
 - **npm:** sets `npm_config_registry` and suppresses automatic audit POST requests.
-- **Cargo:** generates `/opt/sandbox-egress/client/cargo.toml` (`cargo --config /opt/sandbox-egress/client/cargo.toml fetch`) replacing crates.io with the approved sparse index.
+- **Cargo:** generates `/opt/hull-egress/client/cargo.toml` (`cargo --config /opt/hull-egress/client/cargo.toml fetch`) replacing crates.io with the approved sparse index.
 - **Go:** sets `GOPROXY` to the approved mirror route and keeps
   `GOSUMDB=sum.golang.org` enabled.
 
@@ -409,21 +409,21 @@ session-writable mounts. The `go` name matches the shipped Go recipe.
 ```
 
 ```bash
-opencode-container --container-mirror add ~/mirrors/go.json
-opencode-container --container-mirror verify go
+hull-slate --hull-mirror add ~/mirrors/go.json
+hull-slate --hull-mirror verify go
 ```
 
-Select the installed profile in `.sandbox-mirrors.json` with
+Select the installed profile in `.hull-mirrors.json` with
 `{"profiles":["go"]}` or use the suggestion from an eligible default Go toolchain.
 
 ## Managed installation and launch
 
 Default paths:
 
-- Installation: `$HOME/.local/lib/opencode-container` on native Linux storage.
-- Command: `$HOME/.local/bin/opencode-container`.
-- Egress state: `$HOME/.local/state/opencode-egress`.
-- Optional fresh isolated home: `$HOME/.local/share/opencode-container/home`.
+- Installation: `$HOME/.local/lib/hull-slate` on native Linux storage.
+- Command: `$HOME/.local/bin/hull-slate`.
+- Egress state: `$HOME/.local/state/hull-slate-egress`.
+- Optional fresh isolated home: `$HOME/.local/share/hull-slate/home`.
 
 Source may be on a Windows mount; installation, private state and executable
 guard output need permission-enforcing native storage with protected ancestors.
@@ -463,9 +463,9 @@ Use the absolute completion command, or add its directory to PATH yourself:
 
 ```bash
 cd /path/to/my-project
-"$HOME/.local/bin/opencode-container"
-"$HOME/.local/bin/opencode-container" --container-shell
-"$HOME/.local/bin/opencode-container" --container-setup
+"$HOME/.local/bin/hull-slate"
+"$HOME/.local/bin/hull-slate" --hull-shell
+"$HOME/.local/bin/hull-slate" --hull-setup
 ```
 
 Setup does not edit shell startup files. If the command directory is absent from
@@ -477,7 +477,7 @@ non-secret JSON and execs the installed wrapper; preferences are never sourced
 as shell code. It preserves current directory, stdin, arguments, terminal and
 exit/signal handling. Settings provide defaults only for variables absent from
 the environment. Explicit values, including empty values, take precedence and
-must pass normal validation. A nonempty `OPENCODE_CONTAINER_CONFIG_DIR` conflicts with an
+must pass normal validation. A nonempty `HULL_SLATE_CONFIG_DIR` conflicts with an
 isolated home; unset it deliberately rather than expecting setup to discard it.
 
 The installation and command remain outside writable mounts on every managed
@@ -496,7 +496,7 @@ Existing dispatchers from before this path-check protocol are upgraded
 atomically by setup. Such a dispatcher can still request help/setup, but normal
 launch against the new helper fails closed until the upgrade. Run setup from the
 updated checkout to install both matching components; no image refresh is needed.
-Direct `opencode-container.sh` retains its existing environment-based behavior and
+Direct `hull-slate.sh` retains its existing environment-based behavior and
 does not load a global configuration. Managed help bypasses preferences and
 Python, including when preferences are corrupt. Setup rerun uses saved choices;
 to repair invalid JSON, first review/restore the affected file or use a reviewed
@@ -506,7 +506,7 @@ Rerunning from the installed command reconfigures that installed source version.
 To install updated source, run setup from the reviewed updated checkout and
 select the same installation root. Runtime images use distinct candidate tags;
 proxy references are immutable IDs. An explicitly authorized ordinary
-`--container-build` still operates on the selected named runtime image and is
+`--hull-build` still operates on the selected named runtime image and is
 separate from setup's release transaction.
 
 The previous release is retained. For rollback, stop setup updates, take the
@@ -538,27 +538,27 @@ recreate a retired command or adapt an older launch helper's interface.
 
 The [Apple Silicon guide](macos.md) and the [Windows guide](windows.md) cover
 host prerequisites and lifecycle. Both desktop entries use the dedicated
-`sandboxes` Podman Machine by default. On Windows,
-`.\opencode-container.ps1 --container-install` installs the entry on the
-user PATH and runs setup. Use `--container-advanced-setup` to choose another
+`hull` Podman Machine by default. On Windows,
+`.\hull-slate.ps1 --hull-install` installs the entry on the
+user PATH and runs setup. Use `--hull-advanced-setup` to choose another
 network mode, isolated state or other installation settings.
 
 Both setup modes ask for the machine's CPU and memory on macOS, with
 defaults of 4 CPUs and 8 GiB subject to host capacity. Choosing different
 values for an existing machine ends setup with instructions for manual
 replacement. On Windows both modes display WSL's online CPU count and
-total memory. The [WSL capacity instructions](windows.md#dedicated-podman-machine-sandboxes)
+total memory. The [WSL capacity instructions](windows.md#dedicated-podman-machine-hull)
 show how to adjust them. The agent's limits are configured separately.
 
 The active installation remains on native guest storage. The verified host
-sandbox root holds `opencode-container/config`, `opencode-container/state`,
-`opencode-container/preferences.json`, and the shared mirror profiles and
+sandbox root holds `hull-slate/config`, `hull-slate/state`,
+`hull-slate/preferences.json`, and the shared mirror profiles and
 toolchain recipe snapshots. A recreated machine can recover these defaults
 and offer to restore the missing toolchains. OpenCode credentials are
 stored with the application data or supplied by the operator at launch.
 On Windows the selected API-key methods are forwarded by name. Add native
 OpenCode variables and unrestricted provider variables to
-`OPENCODE_CONTAINER_ENV_VARS` when you need to forward them through the
+`HULL_SLATE_ENV_VARS` when you need to forward them through the
 Windows entry.
 
 Host CA import and the Linux guest trust bundle are covered in the
@@ -570,7 +570,7 @@ the digest it reads. Setup removes the staged copy when the check finishes.
 
 Setup smoke-checks the actual installed wrapper with the selected state, network
 and CA settings, without credentials in its environment or a model request. It
-checks the OpenCode executable and that `OPENCODE_CONTAINER_CONFIG_DIR` names a
+checks the OpenCode executable and that `HULL_SLATE_CONFIG_DIR` names a
 writable configuration directory in the session; restricted smoke also exercises enforced Unix
 socket denial, direct egress denial, own-loopback/pair compatibility and, for
 provider mode, the confined proxy deny path. ABI query success alone is not
@@ -596,7 +596,7 @@ and OAuth logins are unsupported: no port is published.
 
 In unrestricted mode, setup prints the shared hint that environment-key
 forwarding is the provider mechanism. For OpenCode, unrestricted launches can
-also forward provider variables with `OPENCODE_CONTAINER_PROVIDER` (see the
+also forward provider variables with `HULL_SLATE_PROVIDER` (see the
 README).
 
 The wrapper reclassifies Podman 4.3's successful `Should restart: false` message

@@ -1,25 +1,25 @@
 # OpenCode agent part for the shared launcher core (launcher/core.sh). It
 # mirrors agent/profile.json and agent/policies/default.json;
 # tests/test_alignment.py compares them. See docs/launcher-contract.md in
-# sandbox-container.
+# hull-core.
 # The core sources this file: it reads the AGENT_* data and hook outputs and
 # defines the core state the hooks read.
 # shellcheck shell=bash disable=SC2034,SC2154
-AGENT_NAME=opencode-container
+AGENT_NAME=hull-slate
 AGENT_DISPLAY_NAME=OpenCode
-AGENT_WRAPPER=opencode-container.sh
-AGENT_ENV_PREFIX=OPENCODE_CONTAINER
-AGENT_LABEL_NAMESPACE=io.opencode-container
-AGENT_IMAGE=localhost/opencode-cli
-AGENT_PROXY_IMAGE=localhost/opencode-egress
-AGENT_HOME=/opencode-home
+AGENT_WRAPPER=hull-slate.sh
+AGENT_ENV_PREFIX=HULL_SLATE
+AGENT_LABEL_NAMESPACE=io.hull-slate
+AGENT_IMAGE=localhost/hull-slate
+AGENT_PROXY_IMAGE=localhost/hull-slate-egress
+AGENT_HOME=/hull-home
 AGENT_COMMAND=opencode
 AGENT_EXEC=/usr/local/bin/opencode
-AGENT_CONFIG_DIR_ENV=OPENCODE_CONTAINER_CONFIG_DIR
+AGENT_CONFIG_DIR_ENV=HULL_SLATE_CONFIG_DIR
 AGENT_CONFIG_HOME=.config/opencode
 AGENT_SHARED_DIRS=(.local/share/opencode .cache/opencode .local/state/opencode)
 AGENT_PRIVATE_SHARED_DIRS=1
-AGENT_APPROVAL_BYPASS_ENV=OPENCODE_CONTAINER_YOLO
+AGENT_APPROVAL_BYPASS_ENV=HULL_SLATE_YOLO
 # OpenTUI extracts and loads its native renderer from /tmp (contract U7).
 AGENT_EXEC_TMP=1
 AGENT_INSTALL_FILES=()
@@ -29,8 +29,8 @@ AGENT_POLICY_HOSTS=("anthropic-api=api.anthropic.com" "openai-api=api.openai.com
     "opencode-zen=opencode.ai")
 # OpenCode state lives at fixed XDG bases below the home; host values never
 # relocate it, and the forwarding list cannot replace them.
-AGENT_SESSION_ENV=(XDG_CONFIG_HOME=/opencode-home/.config XDG_DATA_HOME=/opencode-home/.local/share
-    XDG_CACHE_HOME=/opencode-home/.cache XDG_STATE_HOME=/opencode-home/.local/state)
+AGENT_SESSION_ENV=(XDG_CONFIG_HOME=/hull-home/.config XDG_DATA_HOME=/hull-home/.local/share
+    XDG_CACHE_HOME=/hull-home/.cache XDG_STATE_HOME=/hull-home/.local/state)
 # Optional traffic stays off in offline, mirror and provider sessions. The core sets
 # these after toolchain and forwarded variables and reserves them in those modes.
 AGENT_RESTRICTED_ENV=(OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_DEFAULT_PLUGINS=1
@@ -43,7 +43,7 @@ AGENT_RESERVED_ENV=(XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME)
 opencode_agents_dir=''
 opencode_system_config=''
 
-# The variables one OPENCODE_CONTAINER_PROVIDER value forwards (the provider
+# The variables one HULL_SLATE_PROVIDER value forwards (the provider
 # metadata of the pinned OpenCode release).
 opencode_provider_names() {
     case "$1" in
@@ -70,33 +70,33 @@ opencode_opt_in() {
 
 # Runs before any engine query or state operation.
 agent_validate() {
-    local mode=$1 profile_provider='' yolo=${OPENCODE_CONTAINER_YOLO:-}
-    if [[ -n "${OPENCODE_CONTAINER_PROVIDER+x}" ]]; then
-        opencode_provider_names "$OPENCODE_CONTAINER_PROVIDER" >/dev/null || {
-            printf '%s: OPENCODE_CONTAINER_PROVIDER must be one of: anthropic, openai, google, openrouter, amazon-bedrock, azure, opencode, none\n' \
+    local mode=$1 profile_provider='' yolo=${HULL_SLATE_YOLO:-}
+    if [[ -n "${HULL_SLATE_PROVIDER+x}" ]]; then
+        opencode_provider_names "$HULL_SLATE_PROVIDER" >/dev/null || {
+            printf '%s: HULL_SLATE_PROVIDER must be one of: anthropic, openai, google, openrouter, amazon-bedrock, azure, opencode, none\n' \
                 "$AGENT_NAME" >&2
             return 1
         }
-        if [[ "$mode" == provider && "$OPENCODE_CONTAINER_PROVIDER" != none ]]; then
+        if [[ "$mode" == provider && "$HULL_SLATE_PROVIDER" != none ]]; then
             case "$network_profile" in
                 anthropic-api) profile_provider=anthropic ;;
                 openai-api) profile_provider=openai ;;
                 openrouter-api) profile_provider=openrouter ;;
                 opencode-zen) profile_provider=opencode ;;
             esac
-            [[ "$OPENCODE_CONTAINER_PROVIDER" == "$profile_provider" ]] || {
-                printf '%s: OPENCODE_CONTAINER_PROVIDER=%s does not match OPENCODE_CONTAINER_NETWORK_PROFILE=%s; unset it or select the matching provider\n' \
-                    "$AGENT_NAME" "$OPENCODE_CONTAINER_PROVIDER" "$network_profile" >&2
+            [[ "$HULL_SLATE_PROVIDER" == "$profile_provider" ]] || {
+                printf '%s: HULL_SLATE_PROVIDER=%s does not match HULL_SLATE_NETWORK_PROFILE=%s; unset it or select the matching provider\n' \
+                    "$AGENT_NAME" "$HULL_SLATE_PROVIDER" "$network_profile" >&2
                 return 1
             }
         fi
     fi
-    opencode_agents_dir=$(opencode_opt_in OPENCODE_CONTAINER_AGENTS_DIR "${HOME:-}/.agents") || return 1
-    opencode_system_config=$(opencode_opt_in OPENCODE_CONTAINER_SYSTEM_CONFIG /etc/opencode) || return 1
+    opencode_agents_dir=$(opencode_opt_in HULL_SLATE_AGENTS_DIR "${HOME:-}/.agents") || return 1
+    opencode_system_config=$(opencode_opt_in HULL_SLATE_SYSTEM_CONFIG /etc/opencode) || return 1
     case "${yolo,,}" in
         1|true|yes)
             if ((! shell_mode)) && [[ -n "${OPENCODE_PERMISSION:-}" ]]; then
-                printf '%s: OPENCODE_CONTAINER_YOLO cannot be combined with OPENCODE_PERMISSION; unset one of them\n' \
+                printf '%s: HULL_SLATE_YOLO cannot be combined with OPENCODE_PERMISSION; unset one of them\n' \
                     "$AGENT_NAME" >&2
                 return 1
             fi
@@ -121,25 +121,25 @@ agent_environment() {
     [[ "$mode" == unrestricted ]] || return 0
     agent_env+=(OPENCODE_DISABLE_AUTOUPDATE OPENCODE_DISABLE_DEFAULT_PLUGINS OPENCODE_DISABLE_LSP_DOWNLOAD
         OPENCODE_DISABLE_MODELS_FETCH)
-    if [[ -n "${OPENCODE_CONTAINER_PROVIDER:-}" ]]; then
+    if [[ -n "${HULL_SLATE_PROVIDER:-}" ]]; then
         while IFS= read -r name; do
             agent_env+=("$name")
-        done < <(opencode_provider_names "$OPENCODE_CONTAINER_PROVIDER")
+        done < <(opencode_provider_names "$HULL_SLATE_PROVIDER")
     fi
 }
 
-# OPENCODE_CONTAINER_YOLO: allow every OpenCode permission request; the core
+# HULL_SLATE_YOLO: allow every OpenCode permission request; the core
 # skips it in shell mode and the qualification probe.
 agent_approval_bypass() {
     agent_bypass_env=('OPENCODE_PERMISSION={"*":"allow"}')
 }
 
 agent_help() {
-    printf '  OPENCODE_CONTAINER_YOLO auto-approve every OpenCode permission request,\n'
+    printf '  HULL_SLATE_YOLO auto-approve every OpenCode permission request,\n'
     printf '                          including configured ask/deny rules: 1, true or yes\n'
     printf '                          (case-insensitive; default: disabled; never applied in\n'
     printf '                          shell mode; refused with a host OPENCODE_PERMISSION)\n'
-    printf '  OPENCODE_CONTAINER_PROVIDER forward one provider'"'"'s variables by name in\n'
+    printf '  HULL_SLATE_PROVIDER forward one provider'"'"'s variables by name in\n'
     printf '                          unrestricted sessions: anthropic (ANTHROPIC_API_KEY),\n'
     printf '                          openai (OPENAI_API_KEY, OPENAI_BASE_URL), google\n'
     printf '                          (GOOGLE_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY,\n'
@@ -149,9 +149,9 @@ agent_help() {
     printf '                          azure (AZURE_RESOURCE_NAME, AZURE_API_KEY), opencode\n'
     printf '                          (OPENCODE_API_KEY) or none (default); in provider mode\n'
     printf '                          unset, none or the network profile'"'"'s provider\n'
-    printf '  OPENCODE_CONTAINER_AGENTS_DIR exactly 1 mounts ~/.agents read-only\n'
+    printf '  HULL_SLATE_AGENTS_DIR exactly 1 mounts ~/.agents read-only\n'
     printf '                          (default: not mounted)\n'
-    printf '  OPENCODE_CONTAINER_SYSTEM_CONFIG exactly 1 mounts /etc/opencode read-only\n'
+    printf '  HULL_SLATE_SYSTEM_CONFIG exactly 1 mounts /etc/opencode read-only\n'
     printf '                          (default: not mounted)\n'
     printf '  ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, OPENCODE_API_KEY\n'
     printf '                          forwarded by name only to provider sessions using\n'

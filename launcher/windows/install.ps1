@@ -1,5 +1,5 @@
 # Shared Windows installer, run by the shim (launcher/windows/core.ps1) for
-# --container-install and --container-uninstall. It copies the payload into
+# --hull-install and --hull-uninstall. It copies the payload into
 # the per-user folder and adds that folder to the user's PATH, or removes
 # both. The shim runs the WSL checks and computes the payload list and the
 # folder. See docs/launcher-contract.md (Windows installer).
@@ -201,7 +201,7 @@ function Assert-ValidName([string]$Relative) {
 
 function Invoke-InstallPreCheck {
     if (Test-Inside $Source $Target) {
-        Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --container-install from a ' +
+        Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --hull-install from a ' +
             'checkout or a downloaded copy')
     }
     $parent = [IO.Path]::GetDirectoryName($Target)
@@ -229,7 +229,7 @@ function Invoke-InstallPreCheck {
 
 function Invoke-Install([string[]]$List) {
     if (Test-Inside $Source $Target) {
-        Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --container-install from a ' +
+        Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --hull-install from a ' +
             'checkout or a downloaded copy')
     }
     if (Test-ReparsePoint $Target) {
@@ -372,7 +372,7 @@ function Invoke-Uninstall([string]$Note) {
         if ($problems.Count -eq 0 -and $foreign.Count -gt 0) {
             foreach ($entry in $foreign) { [Console]::Error.WriteLine($prefix + 'not removed: ' + $entry) }
             Exit-Install ($Target + ' still holds files that the installer did not create; move them away, then run ' +
-                '--container-uninstall again from a checkout')
+                '--hull-uninstall again from a checkout')
         }
         if ($problems.Count -eq 0) {
             try {

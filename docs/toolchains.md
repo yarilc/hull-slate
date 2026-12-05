@@ -1,29 +1,29 @@
-<!-- Generated from sandbox-container docs/templates/toolchains.md.tmpl. Put wrapper-specific notes in agent/readme-notes.md. -->
+<!-- Generated from hull-core docs/templates/toolchains.md.tmpl. Put wrapper-specific notes in agent/readme-notes.md. -->
 # Toolchains & Container Tests
 
-`opencode-container` mounts a host-managed toolchain library read-only (`nosuid,nodev`) at `/toolchains` in every session, shared across all wrappers. Toolchains add compilers, runtimes, or container images without rebuilding the runtime image, opening the network, or granting host Podman access.
+`hull-slate` mounts a host-managed toolchain library read-only (`nosuid,nodev`) at `/toolchains` in every session, shared across all wrappers. Toolchains add compilers, runtimes, or container images without rebuilding the runtime image, opening the network, or granting host Podman access.
 
-- **Location:** `${XDG_DATA_HOME:-~/.local/share}/sandbox-toolchains` (override with `OPENCODE_CONTAINER_TOOLCHAINS_DIR`). Must stay outside workspaces, state directories, and installations. On macOS and Windows Podman Machine hosts, extracted binaries and the `.images/` OCI store stay on this fast native Linux storage inside the machine, while normalized recipe JSON snapshots are automatically persisted on the host under `${HOME}/.config/sandboxes/shared/toolchains/` (`~/.config/sandboxes/shared/toolchains/` on macOS, `%USERPROFILE%\.config\sandboxes\shared\toolchains\` on Windows) so toolchains can be restored after machine recreation.
-- **Disable for one launch:** `OPENCODE_CONTAINER_TOOLCHAINS=0`.
+- **Location:** `${XDG_DATA_HOME:-~/.local/share}/hull-toolchains` (override with `HULL_SLATE_TOOLCHAINS_DIR`). Must stay outside workspaces, state directories, and installations. On macOS and Windows Podman Machine hosts, extracted binaries and the `.images/` OCI store stay on this fast native Linux storage inside the machine, while normalized recipe JSON snapshots are automatically persisted on the host under `${HOME}/.config/hull/shared/toolchains/` (`~/.config/hull/shared/toolchains/` on macOS, `%USERPROFILE%\.config\hull\shared\toolchains\` on Windows) so toolchains can be restored after machine recreation.
+- **Disable for one launch:** `HULL_SLATE_TOOLCHAINS=0`.
 - **Live updates:** toolchains added or removed on the host appear in running sessions without restarting (the first image toolchain requires a new session so a session container engine starts).
 
 ## Managing the Library
 
-Run host commands with `--container-toolchain` as the first argument:
+Run host commands with `--hull-toolchain` as the first argument:
 
 ```bash
-opencode-container --container-toolchain add ~/recipes/x.json   # install or replace a recipe
-opencode-container --container-toolchain list                   # show installed toolchains
-opencode-container --container-toolchain remove java21          # remove a toolchain
-opencode-container --container-toolchain verify [java21]        # re-check against current runtime image
-opencode-container --container-toolchain restore [java21]       # rebuild missing toolchains from host-saved recipes
+hull-slate --hull-toolchain add ~/recipes/x.json   # install or replace a recipe
+hull-slate --hull-toolchain list                   # show installed toolchains
+hull-slate --hull-toolchain remove java21          # remove a toolchain
+hull-slate --hull-toolchain verify [java21]        # re-check against current runtime image
+hull-slate --hull-toolchain restore [java21]       # rebuild missing toolchains from host-saved recipes
 ```
 
-- **Host recipe snapshots & restore:** when running through the macOS or Windows Podman Machine entry, successful `add` saves a normalized schema-2 recipe to `${HOME}/.config/sandboxes/shared/toolchains/<name>.json` and `remove` deletes it. After recreating the machine, `--container-setup` offers interactively to restore missing saved toolchains, or you can run `--container-toolchain restore [<name>]` anytime (dependencies in `requires` are installed in topological order; recipes pointing at deleted local archives are reported individually without blocking unrelated recipes).
+- **Host recipe snapshots & restore:** when running through the macOS or Windows Podman Machine entry, successful `add` saves a normalized schema-2 recipe to `${HOME}/.config/hull/shared/toolchains/<name>.json` and `remove` deletes it. After recreating the machine, `--hull-setup` offers interactively to restore missing saved toolchains, or you can run `--hull-toolchain restore [<name>]` anytime (dependencies in `requires` are installed in topological order; recipes pointing at deleted local archives are reported individually without blocking unrelated recipes).
 
 - **Outside-workspace rule:** keep recipe JSON files outside project directories (for example in `~/recipes` or a standalone toolchain repository). `add` refuses any recipe inside the current directory (its parent when worktree scope is saved) or state directories before fetching anything. Local archives pinned by SHA-256 inside a recipe are not subject to this restriction.
-- **Fetching & verification:** `add` prints each digest-pinned image or HTTPS archive URL before fetching and requires no `OPENCODE_CONTAINER_MAINTENANCE=1` (because every source is pinned by digest or SHA-256 and `add` never builds images). Archive downloads allow HTTPS only (including redirects), honor host CA trust when enabled, verify SHA-256 before extraction, reject path traversal / absolute paths / device nodes / escaping links, clear setuid/setgid bits, and reject overlapping files across sources.
-- **Offline check & atomic updates:** changes take a library lock, run the recipe's `check` command offline inside the runtime image with session hardening, record the verified base image digest, and publish atomically. After `--container-setup` updates the runtime image, setup re-verifies toolchains whose verified base changed; failed checks stay visible under `/toolchains` but lose default `PATH` entries until `verify` passes.
+- **Fetching & verification:** `add` prints each digest-pinned image or HTTPS archive URL before fetching and requires no `HULL_SLATE_MAINTENANCE=1` (because every source is pinned by digest or SHA-256 and `add` never builds images). Archive downloads allow HTTPS only (including redirects), honor host CA trust when enabled, verify SHA-256 before extraction, reject path traversal / absolute paths / device nodes / escaping links, clear setuid/setgid bits, and reject overlapping files across sources.
+- **Offline check & atomic updates:** changes take a library lock, run the recipe's `check` command offline inside the runtime image with session hardening, record the verified base image digest, and publish atomically. After `--hull-setup` updates the runtime image, setup re-verifies toolchains whose verified base changed; failed checks stay visible under `/toolchains` but lose default `PATH` entries until `verify` passes.
 
 ## Standalone Toolchain Repositories
 
@@ -77,7 +77,7 @@ Supported `sources` forms:
 | HTTPS archive | `{"url": "https://...", "sha256": "<hex>", "path": "member/dir", "target": "rel/dir"}` |
 | Local archive | `{"archive": "/abs/file.tar.xz", "sha256": "<hex>", "path": "member/dir", "target": "rel/dir"}` |
 
-Archives also support `strip_components` in place of `path`. Schema 1 single-`source` recipes remain accepted. Recipes cannot set protected session variables (`PATH`, `HOME`, `LD_*`, `XDG_*`, `SANDBOX_*`, proxy/CA vars, `DBUS_SESSION_BUS_ADDRESS`, or wrapper-protected variables). Point tool caches at `/tmp` with literal values (`/opencode-home` is ephemeral or read-only in shared mode, and `/tmp` is `noexec` unless `exec_tmp` is enabled). For dependency downloads in restricted sessions, see [docs/mirrors.md](mirrors.md).
+Archives also support `strip_components` in place of `path`. Schema 1 single-`source` recipes remain accepted. Recipes cannot set protected session variables (`PATH`, `HOME`, `LD_*`, `XDG_*`, `HULL_*`, proxy/CA vars, `DBUS_SESSION_BUS_ADDRESS`, or wrapper-protected variables). Point tool caches at `/tmp` with literal values (`/hull-home` is ephemeral or read-only in shared mode, and `/tmp` is `noexec` unless `exec_tmp` is enabled). For dependency downloads in restricted sessions, see [docs/mirrors.md](mirrors.md).
 
 ### Image recipes
 
@@ -96,15 +96,15 @@ Each entry in `images` is either a digest-pinned registry reference (`"<ref>@sha
 
 - Image-only recipes omit `sources`, `path`, and `env` and set `"default": false`.
 - Images live in `.images` inside the library (shared across toolchains without duplication, keeping index and platform digests) and are checked offline against a temporary session engine.
-- Removing an image toolchain (or replacing one that drops an image) requires no session engine to be running; use `--container-toolchain remove` so subordinate-ID layers are cleaned up properly (manual removal requires `podman unshare rm -rf`).
+- Removing an image toolchain (or replacing one that drops an image) requires no session engine to be running; use `--hull-toolchain remove` so subordinate-ID layers are cleaned up properly (manual removal requires `podman unshare rm -rf`).
 
 ## Container Tests & Session Container Engine
 
-Sessions never receive the host Podman socket (`OPENCODE_CONTAINER_PODMAN=1` is refused). Instead, whenever the toolchain library holds at least one image, every session receives a **private, rootless Podman engine** reachable at `CONTAINER_HOST=tcp://127.0.0.1:2375` (also exported as `DOCKER_HOST` for tools such as Testcontainers). Without library images (or with `OPENCODE_CONTAINER_TOOLCHAINS=0`), no engine starts and both variables stay unset.
+Sessions never receive the host Podman socket (`HULL_SLATE_PODMAN=1` is refused). Instead, whenever the toolchain library holds at least one image, every session receives a **private, rootless Podman engine** reachable at `CONTAINER_HOST=tcp://127.0.0.1:2375` (also exported as `DOCKER_HOST` for tools such as Testcontainers). Without library images (or with `HULL_SLATE_TOOLCHAINS=0`), no engine starts and both variables stay unset.
 
 ```bash
-opencode-container --container-toolchain add ~/recipes/postgres16.json
-opencode-container --container-shell -c 'podman run --rm --network=none docker.io/library/postgres@sha256:<digest> postgres --version'
+hull-slate --hull-toolchain add ~/recipes/postgres16.json
+hull-slate --hull-shell -c 'podman run --rm --network=none docker.io/library/postgres@sha256:<digest> postgres --version'
 ```
 
 - **Network & isolation:** the engine owns the session's network namespace (`--network=none` in `offline`, confined mirror/proxy in `mirror`/`provider`, normal network in `unrestricted`). In restricted modes the engine pulls nothing. Nested containers see only bind mounts inside the workspace (files created by nested root belong to your host user), the library's read-only image store, and private process/hostname views. Two sessions never share an engine.
@@ -138,4 +138,4 @@ Use the polling loop rather than `systemctl is-system-running --wait` when the i
 
 ## SELinux & AppArmor
 
-On SELinux hosts, `--container-setup` labels the toolchain library with `container_file_t:s0`, and `--container-toolchain add` or a launch that creates a new library labels it while empty. `add`, `verify`, and session launches refuse an existing unlabeled library with setup and `chcon` guidance rather than relabeling it; `list`, `remove`, and `verify` never create a missing library. **SELinux and AppArmor enforcement remain untested** for binaries stored in the toolchain library and for nested `systemd` containers — profile any added tools yourself on enforcing hosts (see [docs/security.md](security.md#selinux--apparmor)).
+On SELinux hosts, `--hull-setup` labels the toolchain library with `container_file_t:s0`, and `--hull-toolchain add` or a launch that creates a new library labels it while empty. `add`, `verify`, and session launches refuse an existing unlabeled library with setup and `chcon` guidance rather than relabeling it; `list`, `remove`, and `verify` never create a missing library. **SELinux and AppArmor enforcement remain untested** for binaries stored in the toolchain library and for nested `systemd` containers — profile any added tools yourself on enforcing hosts (see [docs/security.md](security.md#selinux--apparmor)).

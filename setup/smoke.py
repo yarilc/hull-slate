@@ -121,7 +121,7 @@ def main(mode, trust_ca, home, config_env, command, memory, nano_cpus, pids, enf
             mirror.settimeout(5)
             mirror.sendall(b'POST /mirror/setup-denied/upstream/unused HTTP/1.1\r\nHost: 127.0.0.1:18081\r\n\r\n')
             assert mirror.recv(1024).startswith(b'HTTP/1.1 403'), 'mirror deny-path check failed'
-    print('SANDBOX_SETUP_SMOKE_OK')
+    print('HULL_SETUP_SMOKE_OK')
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
 
 The helper runs as a separate process, exactly as wrappers call it. Engine,
 control and guard are synthetic fixtures; real enforcement acceptance lives in
-the runtime suites. Needs executable temporary storage (SANDBOX_TEST_TMPDIR).
+the runtime suites. Needs executable temporary storage (HULL_TEST_TMPDIR).
 """
 import hashlib
 import json
@@ -55,7 +55,7 @@ if command == 'create':
         image += 2
     options = args[:image]
     entry = [options[options.index('--entrypoint') + 1]] if '--entrypoint' in options else \
-        ['python3', '/opt/sandbox-egress/proxy.py']
+        ['python3', '/opt/hull-egress/proxy.py']
     created = entry + args[image + 1:]
     pathlib.Path(os.environ['FAKE_LOG'] + '.command').write_text(json.dumps([created[0], created[1:]]))
     print(os.environ.get('FAKE_CREATED', os.environ['FAKE_PROXY']))
@@ -63,7 +63,7 @@ elif args[:2] == ['image', 'inspect']:
     if '{{.Os}} {{.Architecture}}' in args:
         print(os.environ.get('FAKE_IMAGE_PLATFORM', 'linux ' + os.uname().machine))
     else:
-        print(os.environ.get('FAKE_IMAGE_PROGRAM', '[["python3","/opt/sandbox-egress/proxy.py"],null]'))
+        print(os.environ.get('FAKE_IMAGE_PROGRAM', '[["python3","/opt/hull-egress/proxy.py"],null]'))
 elif command == 'inspect':
     if args[-2] == '{{.State.Status}} {{.State.ExitCode}}':
         print(os.environ.get('FAKE_STATE', 'running 0'))
@@ -136,10 +136,10 @@ class SessionHelper(unittest.TestCase):
             shutil.copyfile(NETWORK / name, self.install / 'network' / name)
         shutil.copyfile(ROOT / 'agent/profile.json', self.install / 'agent/profile.json')
         (self.install / 'network/control.py').write_text(FAKE_CONTROL)
-        guard = self.install / 'network/bin/sandbox-egress-guard'
+        guard = self.install / 'network/bin/hull-egress-guard'
         guard.write_text('#!/bin/sh\necho "Landlock ABI 3; required >= 3; query-only, enforcement unverified"\n')
         guard.chmod(0o700)
-        (guard.parent / 'sandbox-egress-guard.sha256').write_text(DIGEST + '  sandbox-egress-guard\n')
+        (guard.parent / 'hull-egress-guard.sha256').write_text(DIGEST + '  hull-egress-guard\n')
         self.bin = self.base / 'bin'
         self.bin.mkdir()
         (self.bin / 'podman').write_text(FAKE_ENGINE)
@@ -204,7 +204,7 @@ class SessionHelper(unittest.TestCase):
                            '--container', 'a' * 64, env=env, text=True)
 
     def guard_digest(self):
-        return hashlib.sha256((self.install / 'network/bin/sandbox-egress-guard').read_bytes()).hexdigest()
+        return hashlib.sha256((self.install / 'network/bin/hull-egress-guard').read_bytes()).hexdigest()
 
     def stage(self):
         """The launcher's release stage: a fresh private directory beside the installation."""
@@ -275,7 +275,7 @@ class SessionHelper(unittest.TestCase):
             self.assertIn(b'invalid fixed qualification input', result.stderr)
 
     def test_prepare_probe_uses_pipes_and_reports_failures(self):
-        guard = self.install / 'network/bin/sandbox-egress-guard'
+        guard = self.install / 'network/bin/hull-egress-guard'
         # Like the real guard: exit 78 silently unless stdout/stderr are ordinary descriptors.
         guard.write_text('#!/bin/sh\n[ -S /dev/stdout ] || [ -S /dev/stderr ] && exit 78\n'
                          'echo "Landlock ABI 3; required >= 3; query-only, enforcement unverified"\n')
@@ -360,7 +360,7 @@ class SessionHelper(unittest.TestCase):
                      '"nproc":{}}}')
         default, fallback = '[63948,63948]', '[128,128]'
         script = '{ ulimit -u 128 2>/dev/null || ulimit -p 128; } && exec "$0" "$@"'
-        step = ['-c', script, 'python3', '/opt/sandbox-egress/proxy.py']
+        step = ['-c', script, 'python3', '/opt/hull-egress/proxy.py']
         old = '5.10.0-28-amd64'
         cases = (('[cpu memory]', None, config['memory-default'], effective.format('null', 268435456, fallback),
                   ['memory'], 'rlimit'),
@@ -483,7 +483,7 @@ class SessionHelper(unittest.TestCase):
                 ('[cpu memory]', '{"PidsLimit":0,"Memory":268435456' + below,
                  effective.format('null', 268435456, fallback), {}),
                 ('[cpu memory]', config['memory'], effective.format('null', 268435456, fallback),
-                 {'FAKE_COMMAND': json.dumps(['python3', ['/opt/sandbox-egress/proxy.py']])}),
+                 {'FAKE_COMMAND': json.dumps(['python3', ['/opt/hull-egress/proxy.py']])}),
                 ('[cpu memory]', config['memory'], effective.format('null', 268435456, fallback),
                  {'FAKE_COMMAND': command('-c', script.replace('128', '512'), 'python3')}),
                 ('[cpu memory]', config['memory'], effective.format('null', 268435456, fallback),
@@ -515,7 +515,7 @@ class SessionHelper(unittest.TestCase):
         import agent_budgets
         self.assertEqual(hardening.STEP, ['/bin/sh', *agent_budgets.process_step(128)])
         script = '{ ulimit -u 128 2>/dev/null || ulimit -p 128; } && exec "$0" "$@"'
-        step = ['/bin/sh', ['-c', script, 'python3', '/opt/sandbox-egress/proxy.py']]
+        step = ['/bin/sh', ['-c', script, 'python3', '/opt/hull-egress/proxy.py']]
         default = {'Name': 'RLIMIT_NPROC', 'Soft': 63948, 'Hard': 63948}
         nproc = {'Name': 'RLIMIT_NPROC', 'Soft': 128, 'Hard': 128}
         fallback = full | dict(pids=None, memory=None, nproc=[128, 128])
@@ -526,7 +526,7 @@ class SessionHelper(unittest.TestCase):
         hardening.verify({'PidsLimit': -1, 'Memory': 0}, fallback, (), 'rlimit', [step[0], [*step[1][:2], '/bin/sh']])
         for config, effective, process, command in (
                 ({'PidsLimit': -1, 'Memory': 0}, fallback, 'rlimit', None),
-                ({'PidsLimit': -1, 'Memory': 0}, fallback, 'rlimit', ['python3', ['/opt/sandbox-egress/proxy.py']]),
+                ({'PidsLimit': -1, 'Memory': 0}, fallback, 'rlimit', ['python3', ['/opt/hull-egress/proxy.py']]),
                 ({'PidsLimit': -1, 'Memory': 0}, fallback, 'rlimit', [step[0], [step[1][0], script.replace('128', '64'),
                                                                                *step[1][2:]]]),
                 ({'PidsLimit': -1, 'Memory': 0}, fallback, 'rlimit', [step[0], step[1][:2]]),
@@ -744,16 +744,16 @@ class SessionHelper(unittest.TestCase):
         for option in ('--network=none', '--pid=private', '--ipc=private', '--cap-drop=all',
                        '--security-opt=no-new-privileges'):
             self.assertIn(option, options)
-        self.assertEqual(set(self.staged(options)), {'/opt/sandbox-egress/guard', '/etc/resolv.conf'})
-        self.assertEqual(options[-2:], ['--entrypoint', '/opt/sandbox-egress/guard'])
+        self.assertEqual(set(self.staged(options)), {'/opt/hull-egress/guard', '/etc/resolv.conf'})
+        self.assertEqual(options[-2:], ['--entrypoint', '/opt/hull-egress/guard'])
         self.assertEqual([options[i + 1] for i, value in enumerate(options) if value == '--unsetenv'],
                          ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
                           'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'])
-        self.assertNotIn(f'{self.session}/transport:/run/sandbox-egress:ro', options)
+        self.assertNotIn(f'{self.session}/transport:/run/hull-egress:ro', options)
         options, args, _ = self.agent_args('provider', command=('/bin/bash',))
-        self.assertEqual(args, ['--provider', '--', '/usr/bin/python3', '-I', '/opt/sandbox-egress/relay.py',
+        self.assertEqual(args, ['--provider', '--', '/usr/bin/python3', '-I', '/opt/hull-egress/relay.py',
                                 '/bin/bash'])
-        for option in (f'{self.session}/transport:/run/sandbox-egress:ro',
+        for option in (f'{self.session}/transport:/run/hull-egress:ro',
                        'HTTP_PROXY=http://127.0.0.1:18080', 'https_proxy=http://127.0.0.1:18080',
                        'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1'):
             self.assertIn(option, options)
@@ -765,29 +765,29 @@ class SessionHelper(unittest.TestCase):
         probe = ['--probe', '--token', TOKEN, '--workspace', str(self.base / 'workspace'),
                  '--qualification-input', str(self.base / 'input/input.json'), '--tls']
         options, args, _ = self.agent_args('provider', *probe, command=('touch', 'agent-started'))
-        self.assertEqual(args, ['--provider', '--', '/usr/bin/python3', '-I', '/opt/sandbox-egress/relay.py',
-                                '/usr/bin/python3', '-I', '/opt/sandbox-egress/qualification_probe.py', 'probe'])
+        self.assertEqual(args, ['--provider', '--', '/usr/bin/python3', '-I', '/opt/hull-egress/relay.py',
+                                '/usr/bin/python3', '-I', '/opt/hull-egress/qualification_probe.py', 'probe'])
         self.assertIn(PROFILE.label('qualification') + '=' + TOKEN, options)
-        self.assertIn(f'{self.base}/input/cert.pem:/opt/sandbox-egress/qualification-cert.pem:ro', options)
+        self.assertIn(f'{self.base}/input/cert.pem:/opt/hull-egress/qualification-cert.pem:ro', options)
         for target in ('/workspace', '/shared-state', '/isolated-home', '/worktree-parent'):
             self.assertIn(f'{self.base}/workspace:{target}:rw', options)
         probe, _ = self.offline_fixture('shared')
-        guard = self.install / 'network/bin/sandbox-egress-guard'
+        guard = self.install / 'network/bin/hull-egress-guard'
         digest = hashlib.sha256(guard.read_bytes()).hexdigest()
         options, args, _ = self.agent_args('offline', *probe, '--token', TOKEN, command=(), digest=digest)
         self.assertEqual(args, ['--offline', '--', '/usr/bin/python3', '-I',
-                                '/opt/sandbox-egress/qualification_probe.py', 'probe'])
+                                '/opt/hull-egress/qualification_probe.py', 'probe'])
         self.assertNotIn('--tls', options)
         private_mounts = [value.rsplit(':', 2) for value in options if value.endswith(':ro,Z')]
         phase = Path(probe[2]).parent
         self.assertEqual({target for _, target, _ in private_mounts}, {
-            '/opt/sandbox-egress/qualification.json', '/opt/sandbox-egress/qualification_probe.py',
-            '/opt/sandbox-egress/qualification_runtime.py', '/opt/sandbox-egress/guard', '/etc/resolv.conf',
+            '/opt/hull-egress/qualification.json', '/opt/hull-egress/qualification_probe.py',
+            '/opt/hull-egress/qualification_runtime.py', '/opt/hull-egress/guard', '/etc/resolv.conf',
         })
         for source, target, _ in private_mounts:
             source = Path(source)
             self.assertEqual(source.parent.parent, phase)
-            if target == '/opt/sandbox-egress/guard':
+            if target == '/opt/hull-egress/guard':
                 self.assertEqual(source.read_bytes(), guard.read_bytes())
                 self.assertEqual(source.stat().st_mode & 0o777, 0o500)
         # The offline probe keeps its own staging inside the fixture.
@@ -825,10 +825,10 @@ class SessionHelper(unittest.TestCase):
         # support-enforcing-selinux-sessions, design D1: no release file is mounted
         # from the installation, whose labels confined containers may not map or read.
         (self.session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
-        common = {'/opt/sandbox-egress/guard': ('bin/sandbox-egress-guard', 0o500),
+        common = {'/opt/hull-egress/guard': ('bin/hull-egress-guard', 0o500),
                   '/etc/resolv.conf': ('resolv.conf', 0o400)}
-        relay = {f'/opt/sandbox-egress/{name}': (name, 0o400) for name in ('relay.py', 'mux.py', 'revisions.py')}
-        probe = {f'/opt/sandbox-egress/{name}': (name, 0o400)
+        relay = {f'/opt/hull-egress/{name}': (name, 0o400) for name in ('relay.py', 'mux.py', 'revisions.py')}
+        probe = {f'/opt/hull-egress/{name}': (name, 0o400)
                  for name in ('qualification_probe.py', 'qualification_runtime.py')}
         qualification = ['--probe', '--token', TOKEN, '--workspace', str(self.base / 'workspace'),
                          '--qualification-input', str(self.base / 'input/input.json')]

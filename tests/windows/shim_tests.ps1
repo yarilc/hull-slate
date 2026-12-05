@@ -9,8 +9,8 @@ Set-StrictMode -Version 3
 $ErrorActionPreference = 'Stop'
 
 $source = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-# SANDBOX_TEST_TMPDIR, as in the other shared tests: the fake wsl.exe must be executable.
-$tempRoot = if ($env:SANDBOX_TEST_TMPDIR) { $env:SANDBOX_TEST_TMPDIR } else { [IO.Path]::GetTempPath() }
+# HULL_TEST_TMPDIR, as in the other shared tests: the fake wsl.exe must be executable.
+$tempRoot = if ($env:HULL_TEST_TMPDIR) { $env:HULL_TEST_TMPDIR } else { [IO.Path]::GetTempPath() }
 $work = Join-Path $tempRoot ('shim-tests-' + [guid]::NewGuid().ToString('N'))
 $bin = Join-Path $work 'bin'
 $binNoPodman = Join-Path $work 'bin-no-podman'
@@ -24,7 +24,7 @@ $agentProfile = [IO.File]::ReadAllText((Join-Path $source 'tests/fixtures/agent/
 $shellProfile = [IO.File]::ReadAllText((Join-Path $source 'tests/fixtures/shell-agent/profile.json')) | ConvertFrom-Json
 $Name = $agentProfile.name
 $Bootstrap = '.local/lib/' + $Name + '/current/launcher/windows/bootstrap.sh'
-$Launch = @('-d', 'podman-sandboxes', '-u', 'user', '--exec', '/bin/sh', '-c', ('cd && exec /bin/bash ' + $Bootstrap))
+$Launch = @('-d', 'podman-hull', '-u', 'user', '--exec', '/bin/sh', '-c', ('cd && exec /bin/bash ' + $Bootstrap))
 
 $fakeWsl = @'
 #!/bin/sh
@@ -55,7 +55,7 @@ distros=${FAKE_WSL_DISTROS-}
 if [ -z "$distros" ] && [ -f "${FAKE_PODMAN_STATE:-}/wsl-distros" ]; then
     distros=$(cat "$FAKE_PODMAN_STATE/wsl-distros")
 fi
-[ -n "$distros" ] || distros=podman-sandboxes
+[ -n "$distros" ] || distros=podman-hull
 if [ "$1" = -l ]; then
     list=$distros
     if [ "$2" = --running ]; then
@@ -402,7 +402,7 @@ function Initialize-Case {
     $env:FAKE_WSL_RECORD = $script:Record
     $env:FAKE_PODMAN_RECORD = $script:PodmanRecord
     $env:FAKE_PODMAN_STATE = $script:PodmanState
-    Set-FakeMachineState 'sandboxes' 'sandboxes' 'podman-sandboxes' 'podman-sandboxes'
+    Set-FakeMachineState 'hull' 'hull' 'podman-hull' 'podman-hull'
     [IO.File]::WriteAllText((Join-Path $script:Checkout 'launcher/core.sh'), "#!/usr/bin/env bash`n:`n")
     # A fresh per-user folder, profile folder and user PATH for every case.
     $local = Join-Path $work 'local'
@@ -424,7 +424,7 @@ $Payload = @($agentProfile.wrapper, 'launcher/core.sh', 'agent/launcher.sh', 'la
 function Get-Target { return (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $Name) }
 function Invoke-Install([string]$InputText = "`n") {
     $env:FAKE_WSL_MANIFEST = $Payload -join ' '
-    return (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-install') } $InputText)
+    return (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-install') } $InputText)
 }
 function Get-InstallState { return ([IO.File]::ReadAllText((Join-Path (Get-Target) 'install.json')) | ConvertFrom-Json) }
 # The stored value, followed by '|' and its kind once the installer wrote it.
@@ -490,7 +490,7 @@ try {
         Assert-True ($r.PodmanCalls.Count -ge 2) 'podman list/inspect/stop ran'
         Assert-Equal 'unset' $r.PodmanCalls[0].ContainerHost 'CONTAINER_HOST stripped from podman probe'
         Assert-Equal 'unset' $r.PodmanCalls[0].DockerHost 'DOCKER_HOST stripped from podman probe'
-        Assert-Equal @('machine', 'stop', 'sandboxes') $r.PodmanCalls[$r.PodmanCalls.Count - 1].Arguments.ToArray() 'last session stops machine'
+        Assert-Equal @('machine', 'stop', 'hull') $r.PodmanCalls[$r.PodmanCalls.Count - 1].Arguments.ToArray() 'last session stops machine'
     }
     Test-Case 'Machine distribution and user selection / Default machine (older WSL writes UTF-16)' {
         $env:FAKE_WSL_UTF16 = '1'
@@ -514,21 +514,21 @@ try {
         Clear-Setting 'FIXTURE_AGENT_WINDOWS_MACHINE'
         $env:FIXTURE_AGENT_WSL_DISTRO = 'bad name'
         Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_DISTRO must contain only letters'
-        $env:FIXTURE_AGENT_WSL_DISTRO = 'podman-sandboxes'
+        $env:FIXTURE_AGENT_WSL_DISTRO = 'podman-hull'
         $env:FIXTURE_AGENT_WSL_USER = 'us"er'
         Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_USER must contain only letters'
     }
     Test-Case 'Machine distribution and user selection / Missing distribution' {
         Set-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
         $r = Invoke-Entry { & $Entry -c true }
-        Assert-Refused $r 'Podman machine ''sandboxes'' does not exist' 0
-        Assert-Text '--container-setup' $r.Err 'setup guidance'
+        Assert-Refused $r 'Podman machine ''hull'' does not exist' 0
+        Assert-Text '--hull-setup' $r.Err 'setup guidance'
         Assert-True (-not (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -ceq 'init' }).Count -gt 0)) 'ordinary launch never runs init'
     }
     Test-Case 'Machine distribution and user selection / Missing podman executable' {
         $env:PATH = $script:NoPodmanPath
         Assert-Refused (Invoke-Entry { & $Entry -c true }) 'podman.exe was not found on PATH' 0
-        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }) 'podman.exe was not found on PATH' 0
+        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }) 'podman.exe was not found on PATH' 0
         $r = Invoke-Install
         Assert-Refused $r 'podman.exe was not found on PATH' 0
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'nothing copied without podman.exe'
@@ -536,8 +536,8 @@ try {
     Test-Case 'Machine distribution and user selection / Missing user' {
         $env:FIXTURE_AGENT_WSL_USER = 'nobody'
         $r = Invoke-Entry { & $Entry -c true }
-        Assert-Refused $r 'the user ''nobody'' does not exist in the WSL distribution ''podman-sandboxes''' 4
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'nobody', '--exec', '/bin/true') $r.Calls[3].Arguments.ToArray() 'user probe'
+        Assert-Refused $r 'the user ''nobody'' does not exist in the WSL distribution ''podman-hull''' 4
+        Assert-Equal @('-d', 'podman-hull', '-u', 'nobody', '--exec', '/bin/true') $r.Calls[3].Arguments.ToArray() 'user probe'
     }
     Test-Case 'Exit status, terminal and interruption / Exit status (255 from the session)' {
         $env:FAKE_WSL_EXIT = '255'
@@ -556,8 +556,8 @@ try {
         $env:FAKE_WSL_EXIT = '127'
         $env:FAKE_WSL_INSTALLED = '1'
         $r = Invoke-Entry { & $Entry }
-        Assert-Refused $r ('run .\' + $Name + '.ps1 --container-setup') 4
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'user', '--exec', '/bin/sh', '-c', ('cd && test -f ' + $Bootstrap)) $r.Calls[3].Arguments.ToArray() 'installation probe'
+        Assert-Refused $r ('run .\' + $Name + '.ps1 --hull-setup') 4
+        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--exec', '/bin/sh', '-c', ('cd && test -f ' + $Bootstrap)) $r.Calls[3].Arguments.ToArray() 'installation probe'
         $env:FAKE_WSL_INSTALLED = '0'
         Assert-Equal 127 (Invoke-Entry { & $Entry }).Code '127 from the session'
     }
@@ -590,7 +590,7 @@ try {
         $env:FIXTURE_AGENT_YOLO = '1'
         $env:FIXTURE_CONFIG_DIR = '/home/user/.fixture'
         $env:FIXTURE_AGENT_WSL_USER = 'user'
-        $env:FIXTURE_AGENT_WINDOWS_MACHINE = 'sandboxes'
+        $env:FIXTURE_AGENT_WINDOWS_MACHINE = 'hull'
         $env:FIXTURE_AGENT_ENV_VARS = 'GH_TOKEN PATH  LD_PRELOAD PATH bad-name'
         $env:GH_TOKEN = 'secret'
         $env:USERPROFILE = 'C:\Users\me'
@@ -639,7 +639,7 @@ try {
         $call = Get-LaunchCall (Invoke-Entry { & $ShellEntry -c true })
         Assert-True (-not $call.WslEnv.Contains('FIXTURE_API_KEY')) 'a profile without methods forwards no key'
         $shellCore = Join-Path $shellCheckout 'launcher/windows/core.ps1'
-        $r = Invoke-Entry { & $shellCore -EntryDirectory $WinEntry -Arguments @('--container-help') }
+        $r = Invoke-Entry { & $shellCore -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code ('help status: ' + $r.Err)
         Assert-Text 'Windows entry (fixture-shell.ps1' $r.Out 'shell Windows part'
         Assert-True (-not $r.Out.Contains('Authentication keys')) 'no key line in the help of a profile without methods'
@@ -686,13 +686,13 @@ try {
         }
     }
     Test-Case 'Network modes from setup, without delegation / Qualification' {
-        Assert-Equal @('--container-qualify') (Get-Argument (Invoke-Entry { & $Entry --container-qualify })) 'arguments'
+        Assert-Equal @('--hull-qualify') (Get-Argument (Invoke-Entry { & $Entry --hull-qualify })) 'arguments'
     }
     Test-Case 'Network modes from setup, without delegation / Delegation requested' {
         $env:FIXTURE_AGENT_PODMAN = '1'
-        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_PODMAN=1: host Podman delegation was removed; add the images your tests need with --container-toolchain add'
+        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_PODMAN=1: host Podman delegation was removed; add the images your tests need with --hull-toolchain add'
         $env:FIXTURE_AGENT_NETWORK = 'offline'
-        Assert-Refused (Invoke-Entry { & $Entry --container-qualify }) 'FIXTURE_AGENT_PODMAN=1: host Podman delegation was removed'
+        Assert-Refused (Invoke-Entry { & $Entry --hull-qualify }) 'FIXTURE_AGENT_PODMAN=1: host Podman delegation was removed'
     }
     Test-Case 'Network modes from setup, without delegation / Mode from setup; explicit unrestricted' {
         $env:FIXTURE_AGENT_PODMAN = '0'
@@ -725,49 +725,49 @@ try {
     }
     Test-Case 'Windows entry help / Help with a machine (precedence over every other argument)' {
         $env:FIXTURE_AGENT_NETWORK = 'offline'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('x', @('a', 'b'), '--container-help') -PipelineInput }
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('x', @('a', 'b'), '--hull-help') -PipelineInput }
         Assert-Equal 0 $r.Code 'status'
         foreach ($text in @('FIXTURE_AGENT_WINDOWS_MACHINE', 'FIXTURE_AGENT_WSL_DISTRO', 'FIXTURE_AGENT_WSL_USER',
                 'FIXTURE_AGENT_WSL_INSTALLATION',
                 'FIXTURE_AGENT_NETWORK           unrestricted, offline, mirror or provider (default: the mode setup saved)',
-                'Host Podman delegation was removed: FIXTURE_AGENT_PODMAN=1 is refused.', 'pipeline input', '--container-install', '--container-uninstall',
+                'Host Podman delegation was removed: FIXTURE_AGENT_PODMAN=1 is refused.', 'pipeline input', '--hull-install', '--hull-uninstall',
                 'Authentication keys forwarded when set: FIXTURE_API_KEY.')) {
             Assert-Text $text $r.Out 'Windows part'
         }
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'user', '--cd', $WinEntry, '--exec', '/bin/bash', $agentProfile.wrapper, '--container-help') $r.Calls[2].Arguments.ToArray() 'wrapper help call'
+        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--cd', $WinEntry, '--exec', '/bin/bash', $agentProfile.wrapper, '--hull-help') $r.Calls[2].Arguments.ToArray() 'wrapper help call'
         Assert-Equal '' $r.Calls[2].WslEnv 'no forwarded variables'
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
     }
     Test-Case 'Windows entry help / Help without a machine' {
         Set-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-help') }
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code 'status'
         Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
-        Assert-Text '--container-setup' $r.Out 'machine guidance'
+        Assert-Text '--hull-setup' $r.Out 'machine guidance'
         Assert-Equal 2 $r.Calls.Count 'only the two list calls'
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
     }
     Test-Case 'Machine started by Podman / Stopped machine auto-starts and stops on exit' {
-        Set-FakeMachineState 'sandboxes' '' 'podman-sandboxes' ''
+        Set-FakeMachineState 'hull' '' 'podman-hull' ''
         $r = Invoke-Entry { & $Entry -c true }
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start sandboxes' })).Count -eq 1) 'started stopped machine'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop sandboxes' })).Count -eq 1) 'stopped machine on exit'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start hull' })).Count -eq 1) 'started stopped machine'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop hull' })).Count -eq 1) 'stopped machine on exit'
     }
     Test-Case 'Shared Windows machine start and stop / Terminal launch with a different default Podman connection' {
         $env:FAKE_PODMAN_DEFAULT_CONNECTION = 'podman-machine-default'
-        foreach ($option in @('', '--container-setup', '--container-advanced-setup', '--container-install')) {
-            Set-FakeMachineState 'podman-machine-default sandboxes' '' 'podman-machine-default podman-sandboxes' ''
+        foreach ($option in @('', '--hull-setup', '--hull-advanced-setup', '--hull-install')) {
+            Set-FakeMachineState 'podman-machine-default hull' '' 'podman-machine-default podman-hull' ''
             if ($option -eq '') {
                 $r = Invoke-Entry { & $Entry -c true }
                 $null = Get-LaunchCall $r
-            } elseif ($option -eq '--container-install') {
+            } elseif ($option -eq '--hull-install') {
                 $r = Invoke-Install "yes`n"
             } else {
                 $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @($option) } "yes`n"
             }
             Assert-Equal 0 $r.Code ('status for ' + $option + ': ' + $r.Err)
-            $starts = @($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start sandboxes' })
+            $starts = @($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start hull' })
             Assert-Equal 1 $starts.Count ('dedicated machine starts for ' + $option)
             if ($option) {
                 Assert-Equal '1' $r.Calls[-1].Env['WRAPPER_HOST_CA_TRUST'] ('host questionnaire input for ' + $option)
@@ -779,7 +779,7 @@ try {
         $r = Invoke-Entry { & $Entry -c true }
         Assert-Refused $r 'another Podman machine (''podman-machine-default'') is currently running' 0
         Assert-Text 'podman machine stop podman-machine-default' $r.Err 'stop guidance'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }
         Assert-Refused $r 'another Podman machine (''podman-machine-default'') is currently running' 0
         $r = Invoke-Install
         Assert-Refused $r 'another Podman machine (''podman-machine-default'') is currently running' 0
@@ -787,7 +787,7 @@ try {
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -ceq 'stop' })).Count 'conflicting machine not stopped'
     }
     Test-Case 'Shared Windows machine start and stop across sessions / Concurrent sessions and stale lock cleanup' {
-        $sessionsDir = Join-Path (Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'sandboxes') 'machines') 'sandboxes') 'sessions'
+        $sessionsDir = Join-Path (Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'hull') 'machines') 'hull') 'sessions'
         [void][IO.Directory]::CreateDirectory($sessionsDir)
         $otherLock = Join-Path $sessionsDir 'other-session.lock'
         $held = New-Object IO.FileStream($otherLock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
@@ -803,11 +803,11 @@ try {
         $r = Invoke-Entry { & $Entry -c true }
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
         Assert-True (-not [IO.File]::Exists($otherLock)) 'stale lock file cleaned up'
-        Assert-Equal 1 (@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop sandboxes' })).Count 'last exiting session stops machine'
+        Assert-Equal 1 (@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop hull' })).Count 'last exiting session stops machine'
     }
     Test-Case 'Entry directory stays outside writable mounts / Writable mount reaches shared machine configuration' {
-        $cfgDir = Join-Path (Join-Path $env:USERPROFILE '.config') 'sandboxes'
-        $stateDir = Join-Path $env:LOCALAPPDATA 'sandboxes'
+        $cfgDir = Join-Path (Join-Path $env:USERPROFILE '.config') 'hull'
+        $stateDir = Join-Path $env:LOCALAPPDATA 'hull'
         [void][IO.Directory]::CreateDirectory($cfgDir)
         [void][IO.Directory]::CreateDirectory($stateDir)
         Set-Location -LiteralPath $cfgDir
@@ -817,89 +817,89 @@ try {
         $sibling = Join-Path (Join-Path $env:USERPROFILE '.config') 'other-app'
         [void][IO.Directory]::CreateDirectory($sibling)
         Set-Location -LiteralPath $sibling
-        Assert-Refused (Invoke-Entry { & $Entry --container-git-worktree -c true }) 'overlaps protected sandbox machine state' 0
+        Assert-Refused (Invoke-Entry { & $Entry --hull-git-worktree -c true }) 'overlaps protected sandbox machine state' 0
     }
     Test-Case 'Machine started by Podman / Distribution started by WSL alone (setup)' {
         $env:FAKE_WSL_RUNTIME = '1'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }
-        Assert-Refused $r 'the WSL distribution ''podman-sandboxes'' runs without the Podman machine' 3
-        Assert-Text 'Run wsl --terminate podman-sandboxes' $r.Err 'restart guidance'
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'user', '--exec', '/bin/sh', '-c', 'test -d /run/user/$(id -u) -a -w /run/user/$(id -u)') $r.Calls[2].Arguments.ToArray() 'runtime probe'
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }
+        Assert-Refused $r 'the WSL distribution ''podman-hull'' runs without the Podman machine' 3
+        Assert-Text 'Run wsl --terminate podman-hull' $r.Err 'restart guidance'
+        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--exec', '/bin/sh', '-c', 'test -d /run/user/$(id -u) -a -w /run/user/$(id -u)') $r.Calls[2].Arguments.ToArray() 'runtime probe'
         $env:FIXTURE_AGENT_WSL_USER = 'nobody'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }
         Assert-Refused $r 'the user ''nobody'' does not exist' 4
     }
     Test-Case 'Machine started by Podman / Help with a stopped machine' {
-        Set-FakeMachineState 'sandboxes' '' 'podman-sandboxes' ''
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-help') }
+        Set-FakeMachineState 'hull' '' 'podman-hull' ''
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code 'status'
         Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
-        Assert-Text 'The Podman machine ''sandboxes'' is stopped' $r.Out 'machine guidance'
-        Assert-Text '--container-advanced-setup' $r.Out 'advanced setup help without a running machine'
+        Assert-Text 'The Podman machine ''hull'' is stopped' $r.Out 'machine guidance'
+        Assert-Text '--hull-advanced-setup' $r.Out 'advanced setup help without a running machine'
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help leaves machine stopped'
     }
     Test-Case 'Setup from the Windows checkout / First setup initializes dedicated machine with CA opt-in' {
         Set-FakeMachineState '' '' '' ''
         $env:WSLENV = 'USERPROFILE/p'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') } "yes`n"
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') } "yes`n"
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
         Assert-Equal 4 $r.Calls.Count 'distro list, running list, runtime probe, setup'
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'user', '--cd', $WinEntry, '--exec', '/bin/bash', 'launcher/windows/enter.sh', $Name, '/bin/bash', $agentProfile.wrapper, '--container-setup') $r.Calls[3].Arguments.ToArray() 'setup call through the namespace helper'
+        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--cd', $WinEntry, '--exec', '/bin/bash', 'launcher/windows/enter.sh', $Name, '/bin/bash', $agentProfile.wrapper, '--hull-setup') $r.Calls[3].Arguments.ToArray() 'setup call through the namespace helper'
         Assert-Equal 'WRAPPER_WINDOWS_SETUP/u:WRAPPER_HOST_CA_TRUST/u' $r.Calls[3].WslEnv 'Windows setup and CA handoff markers'
         Assert-Equal '1' $r.Calls[3].Env['WRAPPER_WINDOWS_SETUP'] 'marker value'
         Assert-Equal '1' $r.Calls[3].Env['WRAPPER_HOST_CA_TRUST'] 'host CA handoff enabled'
         Assert-True (-not (Test-Path -LiteralPath 'Env:WRAPPER_WINDOWS_SETUP')) 'marker removed from the session'
         Assert-Text ('start sessions with .\' + $Name + '.ps1 from a project directory') $r.Out 'next step'
         Assert-Equal 'USERPROFILE/p' $env:WSLENV 'WSLENV restored'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine init --import-native-ca sandboxes' })).Count -eq 1) 'initialized with --import-native-ca and no WSL resource flags'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop sandboxes' })).Count -eq 1) 'stopped machine after setup'
-        $cfgFile = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'sandboxes') 'machine.json'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine init --import-native-ca hull' })).Count -eq 1) 'initialized with --import-native-ca and no WSL resource flags'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop hull' })).Count -eq 1) 'stopped machine after setup'
+        $cfgFile = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'hull') 'machine.json'
         Assert-True ([IO.File]::Exists($cfgFile)) 'machine.json saved'
         $cfg = [IO.File]::ReadAllText($cfgFile) | ConvertFrom-Json
         Assert-Equal 1 ([int]$cfg.schema_version) 'schema_version'
-        Assert-Equal 'sandboxes' $cfg.machine 'saved machine name'
+        Assert-Equal 'hull' $cfg.machine 'saved machine name'
         Assert-Equal $true ([bool]$cfg.import_native_ca) 'saved import_native_ca'
     }
     Test-Case 'Setup from the Windows checkout / Advanced setup updates CA import, busy guard, and custom guest path' {
         $env:FIXTURE_AGENT_WSL_INSTALLATION = '/home/user/custom'
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup') } "no`n"
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup') } "no`n"
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
         Assert-Equal 4 $r.Calls.Count 'distro list, running list, runtime probe, setup'
-        Assert-Equal '--container-advanced-setup' $r.Calls[3].Arguments[-1] 'setup workflow in the distribution'
+        Assert-Equal '--hull-advanced-setup' $r.Calls[3].Arguments[-1] 'setup workflow in the distribution'
         Assert-Equal '/home/user/custom' $r.Calls[3].Env['WRAPPER_WINDOWS_INSTALLATION'] 'custom guest path'
         Assert-Equal '0' $r.Calls[3].Env['WRAPPER_HOST_CA_TRUST'] 'host CA handoff disabled'
 
         # Active sibling lock blocks toggling CA import on the shared machine.
-        $sessionsDir = Join-Path (Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'sandboxes') 'machines') 'sandboxes') 'sessions'
+        $sessionsDir = Join-Path (Join-Path (Join-Path (Join-Path $env:LOCALAPPDATA 'hull') 'machines') 'hull') 'sessions'
         [void][IO.Directory]::CreateDirectory($sessionsDir)
         $held = New-Object IO.FileStream((Join-Path $sessionsDir 'active.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
         try {
-            $busy = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup') } "yes`n"
+            $busy = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup') } "yes`n"
             Assert-Refused $busy 'another sandbox wrapper session is currently using Podman machine' 0
         } finally {
             $held.Dispose()
         }
         # Once idle, toggling CA import runs podman machine set --import-native-ca=true.
-        $updated = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup') } "yes`n"
+        $updated = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup') } "yes`n"
         Assert-Equal 0 $updated.Code ('status: ' + $updated.Err)
-        Assert-True ((@($updated.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine set --import-native-ca=true sandboxes' })).Count -eq 1) 'updated --import-native-ca'
+        Assert-True ((@($updated.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine set --import-native-ca=true hull' })).Count -eq 1) 'updated --import-native-ca'
 
         # Podman < 6.0 lacking --import-native-ca gives upgrade guidance.
         $env:FAKE_PODMAN_NO_IMPORT_CA = '1'
-        $oldPodman = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup') } "no`n"
+        $oldPodman = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup') } "no`n"
         Assert-Refused $oldPodman 'upgrade Podman to 6.0+' 0
     }
     Test-Case 'Setup from the Windows checkout / Setup with other arguments' {
-        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup', '--container-setup') }) '--container-setup must be used alone'
-        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-advanced-setup', '--container-shell') }) '--container-advanced-setup must be used alone'
-        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup', '--container-shell') }) '--container-setup must be used alone'
-        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory '\\server\share\checkout' -Arguments @('--container-setup') }) 'is not a folder on a Windows drive'
+        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup', '--hull-setup') }) '--hull-setup must be used alone'
+        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-advanced-setup', '--hull-shell') }) '--hull-advanced-setup must be used alone'
+        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup', '--hull-shell') }) '--hull-setup must be used alone'
+        Assert-Refused (Invoke-Entry { & $Core -EntryDirectory '\\server\share\checkout' -Arguments @('--hull-setup') }) 'is not a folder on a Windows drive'
     }
     Test-Case 'Sessions and setup in the machine''s systemd namespaces / Checkout without the namespace helper' {
         $helper = Join-Path $script:Checkout 'launcher/windows/enter.sh'
         [IO.File]::Delete($helper)
         try {
-            $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }
+            $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }
             Assert-Refused $r 'the checkout is incomplete: launcher/windows/enter.sh cannot be read'
         } finally {
             [IO.File]::WriteAllText($helper, "#!/usr/bin/env bash`n:`n")
@@ -907,7 +907,7 @@ try {
     }
     Test-Case 'Checkout line endings checked before setup / Checkout converted to CRLF' {
         [IO.File]::WriteAllText((Join-Path $script:Checkout 'launcher/core.sh'), "#!/usr/bin/env bash`r`n:`r`n")
-        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') }
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') }
         Assert-Refused $r 'the checkout has CRLF line endings: launcher/core.sh'
         Assert-Text 'git rm -r -q --cached . and then git reset --hard' $r.Err 'renormalization step'
     }
@@ -963,7 +963,7 @@ try {
         Assert-Text ('adding ' + $target + ' to your user PATH') $r.Out 'announcement'
         Assert-Text ('installed in ' + $target) $r.Out 'next step'
         $setup = $r.Calls[$r.Calls.Count - 1]
-        Assert-Equal @('-d', 'podman-sandboxes', '-u', 'user', '--cd', $target, '--exec', '/bin/bash', 'launcher/windows/enter.sh', $Name, '/bin/bash', $agentProfile.wrapper, '--container-setup') $setup.Arguments.ToArray() 'setup from the installed copy'
+        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--cd', $target, '--exec', '/bin/bash', 'launcher/windows/enter.sh', $Name, '/bin/bash', $agentProfile.wrapper, '--hull-setup') $setup.Arguments.ToArray() 'setup from the installed copy'
         Assert-Equal '1' $setup.Env['WRAPPER_WINDOWS_SETUP'] 'Windows setup marker'
         Assert-Equal '0' $setup.Env['WRAPPER_HOST_CA_TRUST'] 'host CA handoff marker'
         Assert-True (-not [IO.File]::Exists($target + '.lock')) 'lock released'
@@ -978,9 +978,9 @@ try {
             $r = Invoke-Entry { & (Join-Path $target ($Name + '.ps1')) -c true }
             Assert-Equal 0 $r.Code ('launch from the installed copy: ' + $r.Err)
             Assert-Equal $target (Get-LaunchCall $r).Env['WRAPPER_WINDOWS_ENTRY'] 'entry directory'
-            $r = Invoke-Entry { & (Join-Path $target 'launcher/windows/core.ps1') -EntryDirectory 'C:\Users\me\AppData\Local\Programs\fixture' -Arguments @('--container-advanced-setup') }
+            $r = Invoke-Entry { & (Join-Path $target 'launcher/windows/core.ps1') -EntryDirectory 'C:\Users\me\AppData\Local\Programs\fixture' -Arguments @('--hull-advanced-setup') }
             Assert-Equal 0 $r.Code ('setup from the installed copy: ' + $r.Err)
-            Assert-Equal '--container-advanced-setup' $r.Calls[-1].Arguments[-1] 'installed workflow'
+            Assert-Equal '--hull-advanced-setup' $r.Calls[-1].Arguments[-1] 'installed workflow'
             Assert-Text ('start sessions with ' + $Name + ' from a project directory') $r.Out 'next step without .\'
         } finally {
             [IO.Directory]::Move($away, $script:Checkout)
@@ -1017,7 +1017,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $extra 'old.txt'), "old`n")
         try {
             $env:FAKE_WSL_MANIFEST = ($Payload + 'extra/old.txt') -join ' '
-            Assert-Equal 0 (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-install') }).Code 'first install'
+            Assert-Equal 0 (Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-install') }).Code 'first install'
             Assert-True ([IO.File]::Exists((Join-Path (Get-Target) 'extra/old.txt'))) 'extra file installed'
             [IO.File]::WriteAllText((Join-Path $script:Checkout 'agent/launcher.sh'), "#!/usr/bin/env bash`n: newer`n")
             $r = Invoke-Install
@@ -1032,7 +1032,7 @@ try {
     }
     Test-Case 'Update from a newer source / Install from the installed copy' {
         Assert-Equal 0 (Invoke-Install).Code 'install'
-        $r = Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) --container-install }
+        $r = Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) --hull-install }
         Assert-Refused $r 'this is the installed copy'
     }
     Test-Case 'Interrupted or concurrent install / Copy interrupted' {
@@ -1044,7 +1044,7 @@ try {
         Assert-Equal 1 $r.Code 'interrupted install'
         Assert-Text 'cannot write agent/launcher.sh' $r.Err 'message'
         Assert-Equal 'incomplete' (Get-InstallState).state 'marker'
-        Assert-Refused (Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) -c true }) 'is incomplete; run --container-install again'
+        Assert-Refused (Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) -c true }) 'is incomplete; run --hull-install again'
         [IO.Directory]::Delete($blocked)
         Assert-Equal 0 (Invoke-Install).Code 'repairing install'
         Assert-Equal 'complete' (Get-InstallState).state 'marker after repair'
@@ -1067,7 +1067,7 @@ try {
         [IO.File]::WriteAllText($data, "a`r`nb`r`n")
         try {
             $env:FAKE_WSL_MANIFEST = ($Payload + 'agent/data.txt') -join ' '
-            $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-install') }
+            $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-install') }
         } finally {
             [IO.File]::Delete($data)
         }
@@ -1094,9 +1094,9 @@ try {
         Set-FakeMachineState '' '' '' ''
         $r = Invoke-Install "no`n"
         Assert-Equal 0 $r.Code ('install initializes and starts machine: ' + $r.Err)
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine init sandboxes' })).Count -eq 1) 'initialized dedicated machine'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start sandboxes' })).Count -eq 1) 'started dedicated machine'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop sandboxes' })).Count -eq 1) 'stopped machine after install'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine init hull' })).Count -eq 1) 'initialized dedicated machine'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start hull' })).Count -eq 1) 'started dedicated machine'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop hull' })).Count -eq 1) 'stopped machine after install'
         Assert-Equal 'complete' (Get-InstallState).state 'install completed'
     }
     Test-Case 'Checkout line endings checked before setup / Install from a CRLF checkout; Checks before an install (distribution started by WSL alone)' {
@@ -1109,23 +1109,23 @@ try {
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'nothing copied'
     }
     Test-Case 'Install and uninstall options used alone / Install with other arguments' {
-        Assert-Refused (Invoke-Entry { & $Entry --container-install -c true }) '--container-install must be used alone'
-        Assert-Refused (Invoke-Entry { & $Entry --container-uninstall x }) '--container-uninstall must be used alone'
+        Assert-Refused (Invoke-Entry { & $Entry --hull-install -c true }) '--hull-install must be used alone'
+        Assert-Refused (Invoke-Entry { & $Entry --hull-uninstall x }) '--hull-uninstall must be used alone'
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'nothing copied'
     }
     Test-Case 'Setup runs from the installed copy / Setup declined after the copy' {
         $env:FAKE_WSL_EXIT = '1'
         $r = Invoke-Install
         Assert-Equal 1 $r.Code 'status'
-        Assert-Text ('run ' + $Name + ' --container-setup to finish') $r.Err 'message'
+        Assert-Text ('run ' + $Name + ' --hull-setup to finish') $r.Err 'message'
         Assert-Equal 'complete' (Get-InstallState).state 'copy stays'
         Assert-Equal ((Get-Target) + '|ExpandString') (Get-UserPathFile) 'PATH entry stays'
-        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop sandboxes' })).Count -eq 1) 'machine stopped on failed setup exit'
+        Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine stop hull' })).Count -eq 1) 'machine stopped on failed setup exit'
     }
     Test-Case 'Uninstall / Uninstall leaves dedicated machine and machine.json untouched' {
         [IO.File]::WriteAllText($env:FIXTURE_USER_PATH_FILE, 'C:\keep')
         Assert-Equal 0 (Invoke-Install).Code 'install'
-        $cfgFile = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'sandboxes') 'machine.json'
+        $cfgFile = Join-Path (Join-Path (Join-Path $env:USERPROFILE '.config') 'hull') 'machine.json'
         Assert-True ([IO.File]::Exists($cfgFile)) 'machine.json present before uninstall'
         # Setup runs Python from the installed copy, which caches bytecode there.
         $cache = Join-Path (Get-Target) 'agent/__pycache__'
@@ -1133,21 +1133,21 @@ try {
         [IO.File]::WriteAllText((Join-Path $cache 'module.cpython-314.pyc'), 'bytecode')
         [IO.File]::WriteAllText((Join-Path $cache 'other.cpython-314.pyc.140245'), 'partial bytecode')
         $env:FIXTURE_AGENT_WSL_DISTRO = 'bad name'
-        $r = Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) --container-uninstall }
+        $r = Invoke-Entry { & (Join-Path (Get-Target) ($Name + '.ps1')) --hull-uninstall }
         Assert-Equal 0 $r.Code ('uninstall: ' + $r.Err)
         Assert-Equal 'C:\keep|ExpandString' (Get-UserPathFile) 'PATH entry removed, others kept'
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'folder removed'
-        Assert-Text 'the shared dedicated Podman machine ''sandboxes'' and the installation inside it stay' $r.Out 'machine note'
+        Assert-Text 'the shared dedicated Podman machine ''hull'' and the installation inside it stay' $r.Out 'machine note'
         Assert-Equal 0 $r.Calls.Count 'no wsl.exe call'
         Assert-Equal 0 $r.PodmanCalls.Count 'no podman.exe call'
         Assert-True ([IO.File]::Exists($cfgFile)) 'machine.json untouched by uninstall'
     }
     Test-Case 'Install and uninstall options used alone / Uninstall from a checkout; missing installation' {
         Assert-Equal 0 (Invoke-Install).Code 'install'
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 0 $r.Code ('uninstall: ' + $r.Err)
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'folder removed'
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 0 $r.Code 'nothing installed'
         Assert-Text 'nothing is installed in' $r.Out 'message'
     }
@@ -1155,14 +1155,14 @@ try {
         Assert-Equal 0 (Invoke-Install).Code 'install'
         $own = Join-Path (Get-Target) 'agent/notes.txt'
         [IO.File]::WriteAllText($own, 'kept')
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 1 $r.Code 'status'
         Assert-Text 'still holds files that the installer did not create' $r.Err 'message'
         Assert-Text ('not removed: ' + (Join-Path (Get-Target) 'agent')) $r.Err 'folder with the foreign file named'
         Assert-True ([IO.File]::Exists($own)) 'the foreign file is kept'
         Assert-True ([IO.File]::Exists((Join-Path (Get-Target) 'install.json'))) 'install.json kept for the next uninstall'
         [IO.File]::Delete($own)
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 0 $r.Code ('second uninstall: ' + $r.Err)
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'folder removed'
     }
@@ -1174,14 +1174,14 @@ try {
         $state = Get-InstallState
         $state.files = @($state.files) + @('../outside.txt', 'install.json')
         [IO.File]::WriteAllText($marker, ($state | ConvertTo-Json -Depth 3))
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 0 $r.Code ('uninstall: ' + $r.Err)
         Assert-True ([IO.File]::Exists($outside)) 'the file outside the folder is kept'
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'folder removed'
     }
     Test-Case 'Uninstall / Empty folder left by an interrupted uninstall' {
         [void][IO.Directory]::CreateDirectory((Get-Target))
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 0 $r.Code ('uninstall: ' + $r.Err)
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'empty folder removed'
     }
@@ -1190,7 +1190,7 @@ try {
         $blocked = Join-Path (Get-Target) 'agent/launcher.sh'
         [IO.File]::Delete($blocked)
         [void](New-Item -ItemType Directory -Path $blocked)
-        $r = Invoke-Entry { & $Entry --container-uninstall }
+        $r = Invoke-Entry { & $Entry --hull-uninstall }
         Assert-Equal 1 $r.Code 'status'
         Assert-Text 'wsl --shutdown' $r.Err 'release hint'
         Assert-Text ('not removed: ' + $blocked) $r.Err 'remaining item'
@@ -1236,7 +1236,7 @@ try {
         $env:WRAPPER_HOST_SANDBOX_DRVFS = '1'
         $env:WRAPPER_WINDOWS_SANDBOX_TRUSTED = '1'
         try {
-            $s = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--container-setup') } "no`n"
+            $s = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') } "no`n"
             Assert-Equal 0 $s.Code ('setup status: ' + $s.Err)
             $setupCall = @($s.Calls | Where-Object { $_.WslEnv -match 'WRAPPER_WINDOWS_SETUP/u' })[-1]
             if ($env:USERPROFILE -cmatch '^[A-Za-z]:\\') {

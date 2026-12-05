@@ -154,12 +154,12 @@ def synthetic_install(base, root, wrapper_name):
     wrapper = install / wrapper_name
     shutil.copyfile(root / wrapper_name, wrapper)
     wrapper.chmod(0o700)
-    guard = install / 'network/bin/sandbox-egress-guard'
+    guard = install / 'network/bin/hull-egress-guard'
     guard.write_text('#!/bin/sh\nexit 0\n')
     guard.chmod(0o700)
     # Sessions mount a staged copy only when it matches the preflight digest.
     digest = hashlib.sha256(guard.read_bytes()).hexdigest()
-    (guard.parent / 'sandbox-egress-guard.sha256').write_text(digest + '  sandbox-egress-guard\n')
+    (guard.parent / 'hull-egress-guard.sha256').write_text(digest + '  hull-egress-guard\n')
     shutil.copyfile(root / 'network/proxy_hardening.py', install / 'network/proxy_hardening.py')
     shutil.copyfile(root / 'network/platform_check.py', install / 'network/platform_check.py')
     for name in ('network/session.py', 'network/agent_profile.py', 'network/agent_budgets.py', 'network/policy.py',
@@ -198,7 +198,7 @@ class LauncherCase(unittest.TestCase):
     """setUp and helpers of the launcher phase classes; it holds no test."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='sandbox-wrapper-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
+        self.tmp = tempfile.TemporaryDirectory(prefix='hull-wrapper-', dir=os.environ.get('HULL_TEST_TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.bin = self.base / 'bin'
@@ -218,7 +218,7 @@ class LauncherCase(unittest.TestCase):
         self.env.update(PATH=str(self.bin) + ':' + self.env['PATH'],
                         FAKE_LOG=str(self.log),
                         FIXTURE_SHELL_STATE_DIR=str(self.state))
-        self.library = self.base / 'host-home/.local/share/sandbox-toolchains'
+        self.library = self.base / 'host-home/.local/share/hull-toolchains'
 
     def run_wrapper(self, *args, cwd=None, caller_umask=-1, **env):
         return subprocess.run([str(getattr(self, 'wrapper', WRAPPER)), *args], cwd=cwd or self.project,
@@ -428,7 +428,7 @@ class LauncherArgumentTests(LauncherCase):
         help_bin.mkdir()
         (help_bin / 'cat').symlink_to('/bin/cat')
         result = subprocess.run(
-            ['/bin/bash', str(WRAPPER), '--container-help'],
+            ['/bin/bash', str(WRAPPER), '--hull-help'],
             env=self.env | {'PATH': str(help_bin)},
             text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
@@ -449,7 +449,7 @@ class LauncherArgumentTests(LauncherCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('setup required: offline sessions need a protected installation; run bash ',
                               result.stderr)
-                self.assertIn('--container-setup', result.stderr)
+                self.assertIn('--hull-setup', result.stderr)
                 self.assertIn('FIXTURE_SHELL_NETWORK=unrestricted', result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assertFalse(self.calls())
@@ -461,7 +461,7 @@ class LauncherArgumentTests(LauncherCase):
         result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', WRAPPER_WINDOWS_ENTRY='/mnt/c/Work')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('setup required: offline sessions need a protected installation; '
-                      'run fixture-shell.ps1 --container-setup from Windows, '
+                      'run fixture-shell.ps1 --hull-setup from Windows, '
                       'or set FIXTURE_SHELL_NETWORK=unrestricted for a direct session', result.stderr)
         self.assertNotIn('bash ', result.stderr)
         self.assertNotIn(str(WRAPPER), result.stderr)
@@ -469,7 +469,7 @@ class LauncherArgumentTests(LauncherCase):
         self.assertFalse(self.calls())
         result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', WRAPPER_WINDOWS_ENTRY='')
         self.assertIn('; run bash ', result.stderr)
-        self.assertIn('--container-setup and use the managed launcher', result.stderr)
+        self.assertIn('--hull-setup and use the managed launcher', result.stderr)
 
     def test_setup_guidance_from_the_macos_entry_names_the_mac_step(self):
         # fix-macos-setup-guidance: the macOS entry runs the release in the guest,
@@ -478,7 +478,7 @@ class LauncherArgumentTests(LauncherCase):
         result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', **mac)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('setup required: offline sessions need a protected installation; '
-                      'run fixture-shell.sh --container-setup from its checkout on the Mac, '
+                      'run fixture-shell.sh --hull-setup from its checkout on the Mac, '
                       'or set FIXTURE_SHELL_NETWORK=unrestricted for a direct session', result.stderr)
         self.assertNotIn('bash ', result.stderr)
         self.assertNotIn(str(WRAPPER), result.stderr)
@@ -491,7 +491,7 @@ class LauncherArgumentTests(LauncherCase):
         result = self.run_wrapper('-c', 'true', **selinux, **mac)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn(f'state directory has no container label on this SELinux host: {state}; '
-                      'run fixture-shell.sh --container-setup from its checkout on the Mac, or label it inside the '
+                      'run fixture-shell.sh --hull-setup from its checkout on the Mac, or label it inside the '
                       f'machine (podman machine ssh) with: chcon -R -t container_file_t -l s0 -- {state}', result.stderr)
         self.assertNotIn(str(WRAPPER), result.stderr)
         self.assertNotIn('managed launcher', result.stderr)
@@ -499,7 +499,7 @@ class LauncherArgumentTests(LauncherCase):
         # An empty variable keeps the Linux step and label hint.
         result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', WRAPPER_MACOS_INSTALLATION='')
         self.assertIn('; run bash ', result.stderr)
-        self.assertIn('--container-setup and use the managed launcher', result.stderr)
+        self.assertIn('--hull-setup and use the managed launcher', result.stderr)
         result = self.run_wrapper('-c', 'true', **selinux, WRAPPER_MACOS_INSTALLATION='')
         self.assertIn(f'and use the managed launcher, or label it with: chcon -R -t container_file_t -l s0 -- {state}',
                       result.stderr)
@@ -508,7 +508,7 @@ class LauncherArgumentTests(LauncherCase):
         (self.project / 'setup.json').write_text('{"network":"unrestricted"}')
         (self.project / 'qualification').mkdir()
         (self.project / 'qualification/report.json').write_text('{"checks":"passed"}')
-        options = ('--container-shell', '--container-build', '--container-git-worktree')
+        options = ('--hull-shell', '--hull-build', '--hull-git-worktree')
         for enabled in itertools.product((False, True), repeat=3):
             for missing_tools in (False, True):
                 for mode in (None, ''):
@@ -566,7 +566,7 @@ class LauncherArgumentTests(LauncherCase):
 
     def test_shell_option_is_equivalent(self):
         creates = []
-        for flags in ((), ('--container-shell',)):
+        for flags in ((), ('--hull-shell',)):
             self.log.unlink(missing_ok=True)
             result = self.run_wrapper(*flags, '-c', 'echo "$0"', '')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -695,13 +695,13 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertNotIn('--privileged', create)
                 self.assertFalse(any('label=disable' in a for a in create))
                 self.assertIn('CONTAINER_HOST', [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv'])
-        for options in ((), ('-c', 'true'), ('--container-shell',), ('--container-build',)):
+        for options in ((), ('-c', 'true'), ('--hull-shell',), ('--hull-build',)):
             with self.subTest(options=options):
                 self.log.unlink(missing_ok=True)
                 result = self.run_wrapper(*options, FIXTURE_SHELL_PODMAN='1')
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('FIXTURE_SHELL_PODMAN=1: host Podman delegation was removed', result.stderr)
-                self.assertIn('--container-toolchain add', result.stderr)
+                self.assertIn('--hull-toolchain add', result.stderr)
                 self.assertEqual(self.calls(), [])
 
     def test_workspace_worktree_and_symlink(self):
@@ -711,7 +711,7 @@ class LauncherHostStateTests(LauncherCase):
         self.assertIn(f'{self.project}:{self.project}:rw', self.create())
         self.assertIn(str(self.project), self.create())
         self.log.unlink()
-        self.assertEqual(self.run_wrapper('--container-git-worktree', cwd=alias).returncode, 0)
+        self.assertEqual(self.run_wrapper('--hull-git-worktree', cwd=alias).returncode, 0)
         self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', self.create())
         self.assertIn(str(self.project), self.create())
         self.assertNotIn(f'{self.project}:{self.project}:rw', self.create())
@@ -797,7 +797,7 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(f'{kind} has no container label on this SELinux host: {os.path.realpath(refused)}',
                               result.stderr)
-                self.assertIn('--container-setup', result.stderr)
+                self.assertIn('--hull-setup', result.stderr)
                 self.assertIn(f'chcon -R -t container_file_t -l s0 -- {os.path.realpath(refused)}', result.stderr)
                 if case == 'library':
                     self.assertIn('or set FIXTURE_SHELL_TOOLCHAINS=0', result.stderr)
@@ -823,7 +823,7 @@ class LauncherHostStateTests(LauncherCase):
         input_file = phase / 'input.json'
         input_file.write_text('{}')
         input_file.chmod(0o600)
-        result = self.run_wrapper('--container-qualify-probe', cwd=project, **restricted, **selinux,
+        result = self.run_wrapper('--hull-qualify-probe', cwd=project, **restricted, **selinux,
                                   HOME=str(home), FIXTURE_SHELL_STATE_DIR=str(phase / 'state'),
                                   FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1009,7 +1009,7 @@ class LauncherHostStateTests(LauncherCase):
         (home / 'project').mkdir()
         etc_link = self.base / 'etc-link'
         etc_link.symlink_to('/etc', target_is_directory=True)
-        refused = [(home, ()), (home / 'project', ('--container-git-worktree',)), (etc_link, ()),
+        refused = [(home, ()), (home / 'project', ('--hull-git-worktree',)), (etc_link, ()),
                    (Path('/'), ()), (Path('/tmp'), ())]
         if Path('/mnt').is_dir():
             refused.append((Path('/mnt'), ()))
@@ -1058,7 +1058,7 @@ class LauncherHostStateTests(LauncherCase):
                    '/mnt/c/Users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup']
         cases = [(path, ()) for path in refused] + [(path.upper().replace('/MNT/', '/mnt/'), ()) for path in refused]
         cases += [('/mnt/c/users/YARI', ()), ('/mnt/C/PROGRAM FILES', ()),
-                  ('/mnt/c/Users/me/app', ('--container-git-worktree',))]
+                  ('/mnt/c/Users/me/app', ('--hull-git-worktree',))]
         for cwd, flags in cases:
             with self.subTest(cwd=cwd, flags=flags):
                 self.log.unlink(missing_ok=True)
@@ -1127,7 +1127,7 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertIn('GNU timeout is required', result.stderr)
                 self.assertFalse(self.calls())
                 self.assertFalse(self.state.exists())
-                help_result = self.run_wrapper('--container-help', PATH=str(restricted))
+                help_result = self.run_wrapper('--hull-help', PATH=str(restricted))
                 self.assertEqual(help_result.returncode, 0, help_result.stderr)
 
     def test_engine_records_reject_carriage_returns_and_extra_records(self):
@@ -1198,9 +1198,9 @@ class LauncherHostStateTests(LauncherCase):
                 for bad in (False, True):
                     with self.subTest(isolated=isolated, shell=shell, bad=bad):
                         self.log.unlink(missing_ok=True)
-                        options = ['--container-build', '--container-git-worktree']
+                        options = ['--hull-build', '--hull-git-worktree']
                         if shell:
-                            options.append('--container-shell')
+                            options.append('--hull-shell')
                         raw = 'true linux false\n' + ('\n' if bad else '')
                         result = self.run_wrapper(*options, FIXTURE_SHELL_STATE_DIR=isolated, FAKE_INFO_RAW=raw)
                         self.assertEqual(result.returncode == 0, not bad, result.stderr)
@@ -1211,13 +1211,13 @@ class LauncherHostStateTests(LauncherCase):
         for endpoint in ('unix://', 'unix:///', 'unix://////', 'unix://relative/socket'):
             with self.subTest(endpoint=endpoint):
                 self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('--container-build', CONTAINER_HOST=endpoint)
+                result = self.run_wrapper('--hull-build', CONTAINER_HOST=endpoint)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('absolute Unix socket path', result.stderr)
                 self.assertEqual(self.calls(), [])
 
     def test_help_with_pathless_launch_endpoint(self):
-        result = self.run_wrapper('--container-help', CONTAINER_HOST='unix:///')
+        result = self.run_wrapper('--hull-help', CONTAINER_HOST='unix:///')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('absolute socket pathname', result.stdout)
         self.assertEqual(self.calls(), [])
@@ -1236,7 +1236,7 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertNotIn(f'{self.state}:/fixture-shell-home:rw', self.create())
                 self.assertFalse((home / '.cache').exists())
                 # Only the toolchain library is created below ~/.local/share.
-                self.assertEqual([p.name for p in (home / '.local/share').iterdir()], ['sandbox-toolchains'])
+                self.assertEqual([p.name for p in (home / '.local/share').iterdir()], ['hull-toolchains'])
 
     def test_state_conflict_fails_without_engine(self):
         result = self.run_wrapper(FIXTURE_SHELL_CONFIG_DIR=str(self.base / 'custom'))
@@ -1247,7 +1247,7 @@ class LauncherHostStateTests(LauncherCase):
     def test_state_overlapping_the_workspace_fails_without_engine(self):
         alias = self.base / 'alias'
         alias.symlink_to(self.project)
-        for case, state in (('workspace', self.project), ('inside', self.project / '.sandbox-state'),
+        for case, state in (('workspace', self.project), ('inside', self.project / '.hull-state'),
                             ('containing', self.project.parent), ('symlink', alias / 'state')):
             with self.subTest(case=case):
                 self.log.unlink(missing_ok=True)
@@ -1255,8 +1255,8 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('FIXTURE_SHELL_STATE_DIR must not overlap the workspace: ' + str(state), result.stderr)
                 self.assertFalse(self.calls())
-                self.assertFalse((self.project / '.sandbox-state').exists())
-        result = self.run_wrapper('--container-git-worktree', FIXTURE_SHELL_STATE_DIR=str(self.project.parent / 'state'))
+                self.assertFalse((self.project / '.hull-state').exists())
+        result = self.run_wrapper('--hull-git-worktree', FIXTURE_SHELL_STATE_DIR=str(self.project.parent / 'state'))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('must not overlap the workspace', result.stderr)
         self.assertFalse(self.calls())
@@ -1268,7 +1268,7 @@ class LauncherHostStateTests(LauncherCase):
                     home = self.base / f'home-{mask}-{isolated}'
                     state = self.base / f'state-{mask}-{isolated}'
                     umask_log = self.base / f'umask-{mask}-{isolated}.jsonl'
-                    result = self.run_wrapper('--container-build', '-c', 'true', caller_umask=mask,
+                    result = self.run_wrapper('--hull-build', '-c', 'true', caller_umask=mask,
                                               HOME=str(home), FAKE_UMASK_LOG=str(umask_log),
                                               FIXTURE_SHELL_STATE_DIR=str(state) if isolated else '')
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -1383,9 +1383,9 @@ class LauncherHostStateTests(LauncherCase):
         for isolated, shell in (('', False), (str(self.state), True)):
             with self.subTest(isolated=isolated, shell=shell):
                 self.log.unlink(missing_ok=True)
-                options = ['--container-build', '--container-git-worktree', '-c', 'true']
+                options = ['--hull-build', '--hull-git-worktree', '-c', 'true']
                 if shell:
-                    options.append('--container-shell')
+                    options.append('--hull-shell')
                 result = self.run_wrapper(*options, FIXTURE_SHELL_STATE_DIR=isolated)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 create = self.create()
@@ -1409,14 +1409,14 @@ class LauncherHostStateTests(LauncherCase):
         probe = self.bin / 'podman'
         probe.write_text(FAKE.replace("args = sys.argv[1:]",
                          "assert os.environ['CONTAINER_HOST'] == 'unix:///launch/socket'\nargs = sys.argv[1:]"))
-        result = self.run_wrapper('--container-build', '-c', 'true', CONTAINER_HOST='unix:///launch/socket')
+        result = self.run_wrapper('--hull-build', '-c', 'true', CONTAINER_HOST='unix:///launch/socket')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--unsetenv', self.create())
 
     def test_symlink_invocation_and_native_permissions(self):
         alias = self.base / 'agent-alias'
         alias.symlink_to(WRAPPER)
-        result = subprocess.run([str(alias), '--container-build', '--dangerously-skip-permissions'],
+        result = subprocess.run([str(alias), '--hull-build', '--dangerously-skip-permissions'],
                                 cwd=self.project, env=self.env, input='', text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         build = next(c for c in self.calls() if c[0] == 'build')
@@ -1424,10 +1424,10 @@ class LauncherHostStateTests(LauncherCase):
         self.assertEqual(self.create()[-1], '--dangerously-skip-permissions')
 
     def test_host_sandbox_dir_default_shared_and_readonly_mounts(self):
-        host_root = self.base / 'host-sandboxes'
+        host_root = self.base / 'host-hull'
         host_root.mkdir(mode=0o700)
         result = self.run_wrapper(
-            '--container-build', '-c', 'true',
+            '--hull-build', '-c', 'true',
             FIXTURE_SHELL_STATE_DIR='',
             WRAPPER_HOST_SANDBOX_DIR=str(host_root),
         )
@@ -1442,7 +1442,7 @@ class LauncherHostStateTests(LauncherCase):
         # Read-only mode uses the same host-backed directories read-only without creating missing dirs.
         self.log.unlink(missing_ok=True)
         ro = self.run_wrapper(
-            '--container-build', '-c', 'true',
+            '--hull-build', '-c', 'true',
             FIXTURE_SHELL_STATE_DIR='',
             FIXTURE_SHELL_READONLY_STATE='1',
             WRAPPER_HOST_SANDBOX_DIR=str(host_root),
@@ -1453,7 +1453,7 @@ class LauncherHostStateTests(LauncherCase):
         self.assertIn(f'{expected_shared}:/fixture-shell-home/.config/openspec:ro', ro_create)
         shutil.rmtree(expected_shared)
         missing_ro = self.run_wrapper(
-            '--container-build', '-c', 'true',
+            '--hull-build', '-c', 'true',
             FIXTURE_SHELL_STATE_DIR='',
             FIXTURE_SHELL_READONLY_STATE='1',
             WRAPPER_HOST_SANDBOX_DIR=str(host_root),
@@ -1489,7 +1489,7 @@ class LauncherHostStateTests(LauncherCase):
         for fstype in ('drvfs', '9p'):
             self.log.unlink(missing_ok=True)
             ok = self.run_wrapper(
-                '--container-build', '-c', 'true',
+                '--hull-build', '-c', 'true',
                 FIXTURE_SHELL_STATE_DIR='',
                 WRAPPER_HOST_SANDBOX_DIR=str(host_root),
                 WRAPPER_HOST_SANDBOX_DRVFS='1',
@@ -1499,7 +1499,7 @@ class LauncherHostStateTests(LauncherCase):
         # Refused when fstype is ext4 or virtiofs, even with WRAPPER_HOST_SANDBOX_DRVFS=1.
         for fstype in ('ext4', 'virtiofs'):
             bad = self.run_wrapper(
-                '--container-build', '-c', 'true',
+                '--hull-build', '-c', 'true',
                 FIXTURE_SHELL_STATE_DIR='',
                 WRAPPER_HOST_SANDBOX_DIR=str(host_root),
                 WRAPPER_HOST_SANDBOX_DRVFS='1',
@@ -1509,7 +1509,7 @@ class LauncherHostStateTests(LauncherCase):
             self.assertIn('state directory must be private', bad.stderr)
         # Refused when WRAPPER_HOST_SANDBOX_DRVFS is unset.
         unverified = self.run_wrapper(
-            '--container-build', '-c', 'true',
+            '--hull-build', '-c', 'true',
             FIXTURE_SHELL_STATE_DIR='',
             WRAPPER_HOST_SANDBOX_DIR=str(host_root),
             FAKE_FSTYPE='drvfs',
@@ -1519,7 +1519,7 @@ class LauncherHostStateTests(LauncherCase):
         # Refused when state directory is outside WRAPPER_HOST_SANDBOX_DIR or is a symlink under it.
         for bad_cfg in (outside, link):
             bad = self.run_wrapper(
-                '--container-build', '-c', 'true',
+                '--hull-build', '-c', 'true',
                 FIXTURE_SHELL_STATE_DIR='',
                 FIXTURE_SHELL_CONFIG_DIR=str(bad_cfg),
                 WRAPPER_HOST_SANDBOX_DIR=str(host_root),
@@ -1540,7 +1540,7 @@ class LauncherMountImageTests(LauncherCase):
             {'FIXTURE_SHELL_NETWORK': 'offline', 'FIXTURE_SHELL_PODMAN': '1'},
             {'FIXTURE_SHELL_NETWORK': 'provider', 'FIXTURE_SHELL_PODMAN': '1'},
         ):
-            for flags in ((), ('--container-shell', '--container-build', '--container-git-worktree')):
+            for flags in ((), ('--hull-shell', '--hull-build', '--hull-git-worktree')):
                 with self.subTest(values=values, flags=flags):
                     self.log.unlink(missing_ok=True)
                     result = self.run_wrapper(*flags, **values)
@@ -1558,7 +1558,7 @@ class LauncherMountImageTests(LauncherCase):
         for maintenance in ('', '0', 'true', 'yes', '01'):
             for explicit in (False, True):
                 self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*(['--container-build'] if explicit else []),
+                result = self.run_wrapper(*(['--hull-build'] if explicit else []),
                     FIXTURE_SHELL_MAINTENANCE=maintenance, FAKE_IMAGE_STATUS='1')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('MAINTENANCE=1', result.stderr)
@@ -1576,23 +1576,23 @@ class LauncherMountImageTests(LauncherCase):
 
     def test_toolchain_command_dispatch(self):
         env = {k: v for k, v in self.env.items() if k != 'FIXTURE_SHELL_NETWORK'}
-        result = subprocess.run([str(WRAPPER), '--container-toolchain', 'list'], cwd=self.project, env=env,
+        result = subprocess.run([str(WRAPPER), '--hull-toolchain', 'list'], cwd=self.project, env=env,
                                 text=True, capture_output=True, timeout=25)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Toolchain library: ' + str(self.library), result.stdout)
         self.assertIn('No toolchains are installed.', result.stdout)
         self.assertEqual(self.calls(), [])
-        usage = 'usage: --container-toolchain add <recipe.json> | list | remove <name> | verify [<name>]'
-        for args, message in ((('--version', '--container-toolchain', 'list'), 'must be the first argument'),
-                              (('--container-toolchain', 'launch-env'), usage),
-                              (('--container-toolchain',), usage)):
+        usage = 'usage: --hull-toolchain add <recipe.json> | list | remove <name> | verify [<name>]'
+        for args, message in ((('--version', '--hull-toolchain', 'list'), 'must be the first argument'),
+                              (('--hull-toolchain', 'launch-env'), usage),
+                              (('--hull-toolchain',), usage)):
             with self.subTest(args=args):
                 result = self.run_wrapper(*args)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse(any(c[0] in ('create', 'build') for c in self.calls()))
         # Help describes recipe file arguments and says that add fetches without maintenance consent.
-        result = self.run_wrapper('--container-help')
+        result = self.run_wrapper('--hull-help')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('add <recipe.json> | list | remove <name> | verify [<name>]', result.stdout)
         self.assertIn('add pulls pinned images and downloads pinned archives itself', result.stdout)
@@ -1601,13 +1601,13 @@ class LauncherMountImageTests(LauncherCase):
 
     def test_mirror_command_dispatch(self):
         self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
-        result = self.run_wrapper('--container-mirror', 'list')
+        result = self.run_wrapper('--hull-mirror', 'list')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Mirror library:', result.stdout)
         self.assertIn('No mirror profiles are installed.', result.stdout)
-        result = self.run_wrapper('--container-shell', '--container-mirror', 'list')
+        result = self.run_wrapper('--hull-shell', '--hull-mirror', 'list')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--container-mirror must be the first argument', result.stderr)
+        self.assertIn('--hull-mirror must be the first argument', result.stderr)
         self.assertEqual(self.calls(), [])
 
     def test_unsafe_toolchain_library_stops_before_engine_operations(self):
@@ -1715,7 +1715,7 @@ class LauncherMountImageTests(LauncherCase):
 
     def test_offline_default_ignores_mirror_selection(self):
         values = self.restricted_fixture() | {'FIXTURE_SHELL_NETWORK': ''}
-        (self.project / '.sandbox-mirrors.json').write_text('invalid JSON')
+        (self.project / '.hull-mirrors.json').write_text('invalid JSON')
         result = self.run_wrapper('-c', 'true', **values)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('network mode=offline', result.stderr)
@@ -1762,10 +1762,10 @@ save(root / 'setup.json', value)
             (managed, ['-c', 'true'], {'WRAPPER_WINDOWS_ENTRY': str(self.bin)}, 19, "bootstrap stdin: ''"),
             (managed, ['-c', 'true'], {'ALLOW_TEST_BOOTSTRAP': '1'}, 0, "bootstrap stdin: ''"),
             (managed, ['-c', 'true'], {'FIXTURE_SHELL_NETWORK': 'unrestricted'}, 0, None),
-            (managed, ['--container-help'], {}, 0, None),
-            (managed, ['--container-setup'], {}, 1, None),
-            (managed, ['--container-mirror', 'unknown'], {}, 1, None),
-            (managed, ['--container-qualify'], {}, 0, "qualify stdin: 'application input'"),
+            (managed, ['--hull-help'], {}, 0, None),
+            (managed, ['--hull-setup'], {}, 1, None),
+            (managed, ['--hull-mirror', 'unknown'], {}, 1, None),
+            (managed, ['--hull-qualify'], {}, 0, "qualify stdin: 'application input'"),
         )
         for invocation, args, extra, status, expected in cases:
             with self.subTest(args=args, extra=extra, expected=expected):
@@ -1818,7 +1818,7 @@ save(root / 'setup.json', value)
         # Each mode, state and flag once: the shell flag and the state mode do not
         # change the created options (test_shell_option_is_equivalent, the composition
         # test), while the network mode adds the proxy.
-        cases = [('offline', str(self.state), ('--container-shell',), {}), ('unrestricted', '', (), {})]
+        cases = [('offline', str(self.state), ('--hull-shell',), {}), ('unrestricted', '', (), {})]
         for mode, state, flags, extra in cases:
             with self.subTest(mode=mode, state=state, flags=flags, extra=extra):
                 self.log.unlink(missing_ok=True)
@@ -1841,7 +1841,7 @@ save(root / 'setup.json', value)
                 agent_inspect = [c for c in self.calls() if c[0] == 'inspect' and '{{.HostConfig.Memory}}' in c[-2]]
                 self.assertEqual(len(agent_inspect), 1)
                 self.assertEqual(agent_inspect[0][-1], OWNED_ID)
-                if '--container-shell' not in flags:
+                if '--hull-shell' not in flags:
                     self.assertNotIn('lifetime limit', result.stderr)
 
     def test_restricted_launches_stage_release_files_beside_the_release(self):
@@ -1862,7 +1862,7 @@ save(root / 'setup.json', value)
                 if mode == 'unrestricted':
                     self.assertEqual(staged, {})
                 else:
-                    self.assertEqual(set(staged), {'/opt/sandbox-egress/guard', '/etc/resolv.conf'})
+                    self.assertEqual(set(staged), {'/opt/hull-egress/guard', '/etc/resolv.conf'})
                     parents = {source.parent for source in staged.values()}
                     self.assertEqual(len(parents), 1)
                     stage = parents.pop()
@@ -1920,8 +1920,8 @@ save(root / 'setup.json', value)
         # Build-only and on-demand builds stage a 0400 copy in a labeled temp dir
         # and remove it afterwards (including when the build fails).
         for flags, extra, expected_status in (
-            (('--container-build',), {}, 0),
-            (('--container-build',), {'FAKE_BUILD_STATUS': '17'}, 17),
+            (('--hull-build',), {}, 0),
+            (('--hull-build',), {'FAKE_BUILD_STATUS': '17'}, 17),
             ((), {'FAKE_IMAGE_STATUS': '1'}, 0),
         ):
             with self.subTest(flags=flags, expected_status=expected_status):
@@ -1948,7 +1948,7 @@ save(root / 'setup.json', value)
         # Failing chcon on the build CA stage stops before podman build and cleans up.
         self.log.unlink(missing_ok=True)
         ca_log.unlink(missing_ok=True)
-        result = self.run_wrapper('--container-build', **(ca_env | {'FAKE_CHCON_STATUS': '1'}))
+        result = self.run_wrapper('--hull-build', **(ca_env | {'FAKE_CHCON_STATUS': '1'}))
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('cannot give the new directory the container label on this SELinux host: '
                       + str(self.session_tmp), result.stderr)
@@ -1957,7 +1957,7 @@ save(root / 'setup.json', value)
 
     def test_engine_default_secrets_are_masked_in_every_mode(self):
         mask = 'type=tmpfs,destination=/run/secrets,ro=true'
-        for args, env in (((), {}), (('--container-shell',), {}), (('--container-git-worktree',), {})):
+        for args, env in (((), {}), (('--hull-shell',), {}), (('--hull-git-worktree',), {})):
             with self.subTest(args=args, env=env):
                 self.log.unlink(missing_ok=True)
                 result = self.run_wrapper(*args, **env)
@@ -1969,7 +1969,7 @@ save(root / 'setup.json', value)
                 self.assertFalse(any(':/run/secrets' in arg for arg in create))
 
     def test_build_location_refresh_and_missing_image(self):
-        self.assertEqual(self.run_wrapper('--container-build').returncode, 0)
+        self.assertEqual(self.run_wrapper('--hull-build').returncode, 0)
         build = next(c for c in self.calls() if c[0] == 'build')
         self.assertEqual(build[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
         self.log.unlink()
@@ -1981,7 +1981,7 @@ save(root / 'setup.json', value)
         ca.write_text('synthetic certificate bundle')
         ca_log = Path(str(self.log) + '.ca')
         for trust in ('0', '1'):
-            for build in (('--container-build',), ()):
+            for build in (('--hull-build',), ()):
                 with self.subTest(trust=trust, build=build):
                     self.log.unlink(missing_ok=True)
                     ca_log.unlink(missing_ok=True)
@@ -2006,12 +2006,12 @@ save(root / 'setup.json', value)
                     self.assertEqual(args[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
 
     def test_build_and_image_inspection_errors(self):
-        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
+        self.assertEqual(self.run_wrapper('--hull-build', FAKE_BUILD_STATUS='17').returncode, 17)
         self.assertNotEqual(self.run_wrapper(FAKE_IMAGE_STATUS='125').returncode, 0)
         self.assertFalse(any(c[0] == 'create' for c in self.calls()))
 
     def test_build_rejects_non_native_base_before_starting(self):
-        result = self.run_wrapper('--container-build', FAKE_IMAGE_PLATFORM='linux s390x')
+        result = self.run_wrapper('--hull-build', FAKE_IMAGE_PLATFORM='linux s390x')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('requires a native linux', result.stderr)
         self.assertFalse(any(call[0] in ('build', 'create') for call in self.calls()))
@@ -2019,8 +2019,8 @@ save(root / 'setup.json', value)
     def test_build_only_operation_builds_and_exits(self):
         # U3, U16, U17: no application argument means build and exit, also from a
         # managed worktree launcher; settings are still validated before the build.
-        for options in (('--container-build',), ('--container-build', '--container-git-worktree'),
-                        ('--container-build', '--container-shell')):
+        for options in (('--hull-build',), ('--hull-build', '--hull-git-worktree'),
+                        ('--hull-build', '--hull-shell')):
             with self.subTest(options=options):
                 self.log.unlink(missing_ok=True)
                 result = self.run_wrapper(*options)
@@ -2030,13 +2030,13 @@ save(root / 'setup.json', value)
                 self.assertFalse({'create', 'start', 'ps'} & set(commands), commands)
                 self.assertFalse(self.state.exists())
         self.log.unlink(missing_ok=True)
-        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
+        self.assertEqual(self.run_wrapper('--hull-build', FAKE_BUILD_STATUS='17').returncode, 17)
         self.assertNotIn('create', [c[0] for c in self.calls()])
         self.log.unlink(missing_ok=True)
-        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MEMORY_LIMIT='lots')
+        result = self.run_wrapper('--hull-build', FIXTURE_SHELL_MEMORY_LIMIT='lots')
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.calls(), [])
-        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MAINTENANCE='')
+        result = self.run_wrapper('--hull-build', FIXTURE_SHELL_MAINTENANCE='')
         self.assertIn('MAINTENANCE=1', result.stderr)
         self.assertNotIn('build', [c[0] for c in self.calls()])
 
@@ -2045,7 +2045,7 @@ save(root / 'setup.json', value)
                        'true linux maybe', 'true linux false extra', 'true linux false\nextra'):
             with self.subTest(result=result):
                 self.log.unlink(missing_ok=True)
-                run = self.run_wrapper('--container-build', FAKE_INFO=result)
+                run = self.run_wrapper('--hull-build', FAKE_INFO=result)
                 self.assertNotEqual(run.returncode, 0)
                 self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
         self.assertNotEqual(self.run_wrapper(FAKE_INFO_STATUS='125').returncode, 0)
@@ -2118,12 +2118,12 @@ class LauncherEngineTests(LauncherCase):
                 self.assertEqual(run[-2:], ['localhost/fixture-shell-engine:latest', '2375'])
                 volumes = [run[i + 1] for i, arg in enumerate(run) if arg == '--volume']
                 workspace = str(self.project.resolve())
-                self.assertEqual(volumes, ['/var/lib/sandbox-engine',
+                self.assertEqual(volumes, ['/var/lib/hull-engine',
                                            str(self.library / '.images/storage') + ':/var/lib/shared:ro',
                                            workspace + ':' + workspace + ':rw'])
                 labels = [run[i + 1] for i, arg in enumerate(run) if arg == '--label']
-                self.assertTrue(any(re.fullmatch(r'sandbox-engine\.owner=[0-9]+-[0-9]+', label) for label in labels))
-                self.assertIn('sandbox-engine.store=' + str(self.library / '.images'), labels)
+                self.assertTrue(any(re.fullmatch(r'hull-engine\.owner=[0-9]+-[0-9]+', label) for label in labels))
+                self.assertIn('hull-engine.store=' + str(self.library / '.images'), labels)
                 self.assertEqual('--network=none' in run, mode == 'offline')
                 self.assertFalse([arg for arg in create if arg.startswith('--network=')])
                 self.assertEqual(create[create.index('--network') + 1], 'container:' + self.ENGINE)
@@ -2283,14 +2283,14 @@ class LauncherEngineTests(LauncherCase):
                 ({'FAKE_ENGINE_LIMIT': '1024 1024'}, 'does not run with the process rlimit fallback'),
                 ({'FAKE_ENGINE_LIMIT': '256 256'}, 'does not run with the process rlimit fallback'),
                 ({'FAKE_ENGINE_LIMIT': 'missing'}, 'cannot read the process rlimit of the container engine'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375'])},
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/hull-engine-start', '2375'])},
                  'container engine resource budgets were not applied'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375', '256'])},
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/hull-engine-start', '2375', '256'])},
                  'container engine resource budgets were not applied'),
                 # An engine still started under --init, or by its services directly.
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/run/podman-init', '--', '/usr/local/bin/sandbox-engine-start',
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/run/podman-init', '--', '/usr/local/bin/hull-engine-start',
                                                       '2375', '921'])}, 'container engine resource budgets were not applied'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine', '2375', '921'])},
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/hull-engine', '2375', '921'])},
                  'container engine resource budgets were not applied'),
                 ({'FAKE_ENGINE_BUDGETS': '0 0 -1 [RLIMIT_NPROC=921:921,]'},
                  'container engine resource budgets were not applied')):
@@ -2323,7 +2323,7 @@ class LauncherEngineTests(LauncherCase):
                                           **({} if state is None else {'FAKE_ENGINE_CGROUP': state}))
                 self.assertEqual(result.returncode, status, result.stderr)
                 calls = self.calls()
-                self.assertIn(['exec', '--user', 'podman', self.ENGINE, '/usr/local/bin/sandbox-engine-cgroup'], calls)
+                self.assertIn(['exec', '--user', 'podman', self.ENGINE, '/usr/local/bin/hull-engine-cgroup'], calls)
                 if status == 0:
                     self.assertTrue(any(call[0] == 'create' for call in calls))
                     if message:
@@ -2365,7 +2365,7 @@ class LauncherCreationTests(LauncherCase):
                     ' and use the managed launcher', 1)[0]
                 # Execute the suggested command with help taking precedence over
                 # setup: this verifies shell quoting without starting a setup.
-                help_result = subprocess.run(['/bin/bash', '-c', command + ' --container-help'],
+                help_result = subprocess.run(['/bin/bash', '-c', command + ' --hull-help'],
                                              cwd=self.project, env=env, capture_output=True,
                                              text=True, timeout=5)
                 self.assertEqual(help_result.returncode, 0, help_result.stderr)
@@ -2390,6 +2390,13 @@ class LauncherCreationTests(LauncherCase):
         self.assertIn('stdin:input payload', result.stdout)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
 
+    def test_old_option_prefix_has_no_special_meaning(self):
+        # rename-to-hull: an option with the pre-rename prefix is an ordinary session argument.
+        OLD_OPTION = '--container-setup'
+        result = self.run_wrapper(OLD_OPTION)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.create()[-2:], ['localhost/fixture-shell:latest', OLD_OPTION])
+
     def test_toolchain_library_created_private_and_mounted_read_only(self):
         self.assertFalse(self.library.exists())
         result = self.run_wrapper()
@@ -2403,7 +2410,7 @@ class LauncherCreationTests(LauncherCase):
         # set-process-limits-inside-containers, design D1 and D2: on the fallback the
         # session's first process sets the limit, then executes the entry program.
         restricted = self.restricted_fixture()
-        guard = '/opt/sandbox-egress/guard'
+        guard = '/opt/hull-egress/guard'
         rlimit, cgroup, none = {'FAKE_CONTROLLERS': '[cpu memory]'}, {}, {'FAKE_CONTROLLERS': '[cpu memory]',
                                                                             'FAKE_KERNEL': '5.10.0'}
         for mode, values, init, entry in (('unrestricted', {}, True, '/bin/bash'), ('offline', restricted, False, guard)):
@@ -2435,7 +2442,7 @@ class LauncherCreationTests(LauncherCase):
                         self.assertEqual(len(inspected), 1)
         # The qualification probe goes through the same launch and gets the same step.
         installation = self.wrapper.parent
-        guard_file = installation / 'network/bin/sandbox-egress-guard'
+        guard_file = installation / 'network/bin/hull-egress-guard'
         manifest = guard_file.with_name(guard_file.name + '.sha256')
         manifest.write_text(hashlib.sha256(guard_file.read_bytes()).hexdigest() + '  ' + guard_file.name + '\n')
         for name in ('qualification_probe.py', 'qualification_runtime.py', 'resolv.conf'):
@@ -2454,14 +2461,14 @@ class LauncherCreationTests(LauncherCase):
                 input_file.write_text('{}')
                 input_file.chmod(0o600)
                 self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('--container-qualify-probe', cwd=project, **restricted, **rlimit,
+                result = self.run_wrapper('--hull-qualify-probe', cwd=project, **restricted, **rlimit,
                                           HOME=str(home), FIXTURE_SHELL_STATE_DIR=state,
                                           FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 create = self.create()
                 self.assertEqual(self.created_command(create),
                                  [*self.step(), guard, '--offline', '--', '/usr/bin/python3', '-I',
-                                  '/opt/sandbox-egress/qualification_probe.py', 'probe'])
+                                  '/opt/hull-egress/qualification_probe.py', 'probe'])
                 self.assertIn(f'{project}:{project}:rw', create)
                 private_writes = [value.rsplit(':', 2)[0] for value in create if value.endswith(':rw,Z')]
                 self.assertTrue(private_writes)
@@ -2476,8 +2483,8 @@ class LauncherCreationTests(LauncherCase):
     def test_agent_dev_layout_attaches_terminals_in_every_mode(self):
         values = self.restricted_fixture()
         # Each flag once, both modes (each value of each option at least once).
-        cases = [('offline', (), {}), ('unrestricted', ('--container-shell',), {}),
-                 ('offline', ('--container-git-worktree',), {})]
+        cases = [('offline', (), {}), ('unrestricted', ('--hull-shell',), {}),
+                 ('offline', ('--hull-git-worktree',), {})]
         for mode, flags, extra in cases:
             with self.subTest(mode=mode, flags=flags, extra=extra):
                 self.log.unlink(missing_ok=True)
@@ -2524,7 +2531,7 @@ class LauncherCreationTests(LauncherCase):
             with self.subTest(fallback=reported, command=command):
                 self.log.unlink(missing_ok=True)
                 env = {} if command is None else {'FAKE_AGENT_COMMAND': json.dumps(command)}
-                result = self.run_wrapper('--container-shell', FAKE_CONTROLLERS='[cpu memory]',
+                result = self.run_wrapper('--hull-shell', FAKE_CONTROLLERS='[cpu memory]',
                                           FAKE_AGENT_BUDGETS=reported, **env)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('agent resource budgets were not applied', result.stderr)
@@ -2646,7 +2653,7 @@ class LauncherCreationTests(LauncherCase):
                                   (valid + '\nextra\n', False)):
                 with self.subTest(query=query, raw=repr(raw)):
                     self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper('--container-build', '-c', 'true',
+                    result = self.run_wrapper('--hull-build', '-c', 'true',
                                               **{f'FAKE_{query}_RAW': raw})
                     self.assertEqual(result.returncode == 0, accepted, result.stderr)
                     operations = [c for c in self.calls() if c[0] in ('image', 'build', 'create')]
@@ -2654,7 +2661,7 @@ class LauncherCreationTests(LauncherCase):
             for raw in (valid, valid + '\n', valid + '\n\n'):
                 with self.subTest(query=query, failed_after_output=repr(raw)):
                     self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper('--container-build', '-c', 'true',
+                    result = self.run_wrapper('--hull-build', '-c', 'true',
                                               **{f'FAKE_{query}_RAW': raw, f'FAKE_{query}_STATUS': '19'})
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('cannot query Podman', result.stderr)
@@ -2701,7 +2708,7 @@ class LauncherShutdownTests(LauncherCase):
     """Phase 7: signals, shutdown and recovery."""
 
     def test_restricted_unprotected_installation_fails_before_image_operations(self):
-        result = self.run_wrapper('--container-shell', '--container-build',
+        result = self.run_wrapper('--hull-shell', '--hull-build',
                                   FIXTURE_SHELL_NETWORK='offline',
                                   CONTAINER_HOST='unix:///run/service.sock',
                                   FAKE_INFO='true linux true')
@@ -2910,7 +2917,7 @@ class LauncherShutdownTests(LauncherCase):
         # than the 20 s shutdown budget is not cut short.
         self.use_timeout_shim()
         started = time.monotonic()
-        result = subprocess.run([str(WRAPPER), '--container-build', '-c', 'true'], cwd=self.project,
+        result = subprocess.run([str(WRAPPER), '--hull-build', '-c', 'true'], cwd=self.project,
                                 env=self.env | {'FAKE_START_DELAY': '21'},
                                 input='healthy input', text=True, capture_output=True, timeout=55)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2986,7 +2993,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
     """Phases 1-2 with the fixture agent part (docs/launcher-contract.md)."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='sandbox-agent-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
+        self.tmp = tempfile.TemporaryDirectory(prefix='hull-agent-', dir=os.environ.get('HULL_TEST_TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.bin = self.base / 'bin'
@@ -3018,7 +3025,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
                 result = self.run_agent(**env)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('setup required: provider sessions', result.stderr)
-                self.assertIn('--container-setup', result.stderr)
+                self.assertIn('--hull-setup', result.stderr)
                 self.assertEqual(self.engine_calls(), [])
 
     def test_provider_setup_guidance_from_the_windows_entry(self):
@@ -3028,7 +3035,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
         shutil.copytree(AGENT_ROOT, install)
         (install / 'network/bin').mkdir(exist_ok=True)
         (install / 'network/bin/guard.sha256').write_text('0' * 64 + '  guard\n')
-        step = 'run ' + AGENT_PROFILE.name + '.ps1 --container-setup from Windows'
+        step = 'run ' + AGENT_PROFILE.name + '.ps1 --hull-setup from Windows'
         cases = (
             (AGENT_WRAPPER, 'provider sessions need a protected installation; ' + step +
                 ', or set ' + AGENT_PROFILE.env_prefix + '_NETWORK=unrestricted'),
@@ -3043,7 +3050,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
                 self.assertNotIn(str(wrapper), result.stderr)
                 self.assertNotIn('managed launcher', result.stderr)
                 result = self.run_agent(wrapper=wrapper)
-                self.assertIn('--container-setup and use the managed launcher', result.stderr)
+                self.assertIn('--hull-setup and use the managed launcher', result.stderr)
                 self.assertNotIn('.ps1', result.stderr)
         self.assertEqual(self.engine_calls(), [])
 
@@ -3076,7 +3083,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
     def test_help_composes_profile_provider_and_agent_parts(self):
         # Only bash itself: help needs no other host tool.
         (self.bin / 'bash').symlink_to(shutil.which('bash'))
-        result = self.run_agent('--container-help', PATH=str(self.bin))
+        result = self.run_agent('--hull-help', PATH=str(self.bin))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Usage: ' + AGENT_PROFILE.wrapper, result.stdout)
         self.assertIn('provider (default when unset or empty)', result.stdout)
@@ -3085,7 +3092,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.assertIn('Offline mode starts without external access', result.stdout)
         self.assertIn('FIXTURE_AGENT_EXTRA', result.stdout)
         self.assertLess(result.stdout.index('FIXTURE_AGENT_READONLY_STATE'), result.stdout.index('FIXTURE_AGENT_EXTRA'))
-        shell = self.run_agent('--container-help', wrapper=WRAPPER, PATH=str(self.bin))
+        shell = self.run_agent('--hull-help', wrapper=WRAPPER, PATH=str(self.bin))
         self.assertIn('provider is unavailable', shell.stdout)
         self.assertNotIn('Allowed hosts', shell.stdout)
         self.assertEqual(self.engine_calls(), [])
@@ -3188,7 +3195,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.assertEqual(create[-4:], ['--fixture-mode', 'unrestricted', '--fixture-bypass', '--first'])
 
     def test_shell_mode_skips_the_agent_arguments_and_bypass(self):
-        create = self.session_create(self.run_agent('--container-shell', '-c', 'true',
+        create = self.session_create(self.run_agent('--hull-shell', '-c', 'true',
                                                     FIXTURE_AGENT_NETWORK='unrestricted', FIXTURE_AGENT_YOLO='1'))
         self.assertEqual(create[create.index('--entrypoint') + 1], '/bin/bash')
         self.assertEqual(create[-2:], ['-c', 'true'])
@@ -3231,9 +3238,9 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.assertEqual(proxy[proxy.index('--entrypoint') + 1], '/bin/sh')
         self.assertEqual(proxy[proxy.index('sha256:' + 'e' * 64) + 1:],
                          ['-c', '{ ulimit -u 128 2>/dev/null || ulimit -p 128; } && exec "$0" "$@"', 'python3',
-                          '/opt/sandbox-egress/proxy.py'])
+                          '/opt/hull-egress/proxy.py'])
         image = next(i for i, a in enumerate(agent) if a.startswith('CONTAINER_NAME=')) + 1
-        self.assertEqual(agent[image + 1:image + 5], [*step, '/opt/sandbox-egress/guard', '--provider'])
+        self.assertEqual(agent[image + 1:image + 5], [*step, '/opt/hull-egress/guard', '--provider'])
 
     def test_agent_environment_cannot_set_core_names(self):
         for entries in ('HOME=/elsewhere', 'CONTAINER_NAME=x', 'bad-name=1'):
@@ -3269,10 +3276,10 @@ class AgentProfileSettingsTests(unittest.TestCase):
         result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', FAKE_LABEL_HASH='0' * 64)
         self.assertEqual(result.returncode, 1)
         self.assertIn('is stale for the current build inputs', result.stderr)
-        self.assertIn('--container-build', result.stderr)
+        self.assertIn('--hull-build', result.stderr)
         self.assertNotIn('create', [json.loads(line)[0] for line in self.engine_calls()])
         self.log.unlink(missing_ok=True)
-        result = self.run_agent('--container-build', FIXTURE_AGENT_NETWORK='unrestricted',
+        result = self.run_agent('--hull-build', FIXTURE_AGENT_NETWORK='unrestricted',
                                 FIXTURE_AGENT_MAINTENANCE='1', FAKE_IMAGE_STATUS='1')
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.engine_calls()]
@@ -3287,14 +3294,14 @@ class AgentProfileSettingsTests(unittest.TestCase):
 
     def test_agent_build_inputs_join_the_hash(self):
         self.log.unlink(missing_ok=True)
-        result = self.run_agent('--container-build', FIXTURE_AGENT_NETWORK='unrestricted',
+        result = self.run_agent('--hull-build', FIXTURE_AGENT_NETWORK='unrestricted',
                                 FIXTURE_AGENT_MAINTENANCE='1', FIXTURE_HOOK_BUILD_INPUTS='agent/profile.json')
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = build_inputs_hash(AGENT_ROOT, ('agent/profile.json',))
         self.assertIn('build-inputs-hash=' + expected, self.build_call())
         for value in ('../outside', '/etc/passwd', 'missing-file'):
             with self.subTest(value=value):
-                result = self.run_agent('--container-build', FIXTURE_AGENT_NETWORK='unrestricted',
+                result = self.run_agent('--hull-build', FIXTURE_AGENT_NETWORK='unrestricted',
                                         FIXTURE_AGENT_MAINTENANCE='1', FIXTURE_HOOK_BUILD_INPUTS=value)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('build input is not a file inside the installation', result.stderr)
@@ -3308,13 +3315,13 @@ class AgentProfileSettingsTests(unittest.TestCase):
         shutil.copyfile(AGENT_ROOT / 'agent/policies/default.json', policy)
         runtime = self.base / 'runtime'
         runtime.mkdir(mode=0o700)
-        library = self.base / 'home/.local/share/sandbox-mirrors'
+        library = self.base / 'home/.local/share/hull-mirrors'
         library.mkdir(mode=0o700, parents=True)
         (library / 'local.json').write_text(json.dumps({
             'schema': 1, 'name': 'local', 'revision': '1', 'default': False,
             'upstreams': [{'id': 'rpm', 'ecosystem': 'rpm', 'base_url': 'https://packages.test/rpm/'}],
         }))
-        toolchains = library.with_name('sandbox-toolchains')
+        toolchains = library.with_name('hull-toolchains')
         toolchains.mkdir(mode=0o700)
         base = next(line.split()[1] for line in (wrapper.parent / 'Containerfile').read_text().splitlines()
                     if line.startswith('FROM '))
@@ -3347,7 +3354,7 @@ class FakeEngineTests(unittest.TestCase):
     """The shared fake engine's own checks: its records, its responses and its startup cost."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix='fake-engine-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
+        tmp = tempfile.TemporaryDirectory(prefix='fake-engine-', dir=os.environ.get('HULL_TEST_TMPDIR'))
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         self.log = self.base / 'calls.jsonl'

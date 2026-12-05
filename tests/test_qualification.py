@@ -281,7 +281,7 @@ class QualificationContracts(unittest.TestCase):
                 return next(ready)
             if args[:1] == ('exec',) and 'run' in args:
                 return nested if '--cgroupns=host' in args else probe
-            if args[:1] == ('exec',) and args[-1] == '/usr/local/bin/sandbox-engine-cgroup':
+            if args[:1] == ('exec',) and args[-1] == '/usr/local/bin/hull-engine-cgroup':
                 return cgroup
             if args[:1] == ('exec',) and 'capsh' in args:
                 return written
@@ -308,7 +308,7 @@ class QualificationContracts(unittest.TestCase):
         self.assertIn(PROFILE.label('qualification') + '=' + gate.token, run)
         nested = next(call for call in calls if call[:1] == ('exec',) and 'run' in call)
         self.assertIn('--network=host', nested)
-        self.assertIn('/opt/sandbox-engine/probe-rootfs:O', nested)
+        self.assertIn('/opt/hull-engine/probe-rootfs:O', nested)
         # The limit files: from the engine user without capabilities, and from a nested root.
         self.assertIn(('exec', '--user', 'podman', run[run.index('--name') + 1],
                        'capsh', '--caps==', '--', '-c', qualify.LIMIT_PROBE), calls)
@@ -477,7 +477,7 @@ class QualificationContracts(unittest.TestCase):
             phase = work / 'shared'
             command = run.call_args.args[0]
             self.assertIn(f'{phase}/control.py:/probe.py:ro,Z', command)
-            self.assertIn(f'{phase}/control-input.json:/opt/sandbox-egress/qualification.json:ro,Z', command)
+            self.assertIn(f'{phase}/control-input.json:/opt/hull-egress/qualification.json:ro,Z', command)
             self.assertEqual((phase / 'control.py').read_bytes(), (ROOT / 'network/qualification_probe.py').read_bytes())
             self.assertEqual((phase / 'control-input.json').read_bytes(), (phase / 'input.json').read_bytes())
 
@@ -1140,7 +1140,7 @@ class QualificationContracts(unittest.TestCase):
             root = Path(temporary)
             (root / 'qualification').mkdir(mode=0o700)
             with patch.object(records, 'trusted_path', side_effect=lambda path, writable, directory=False: Path(path)), \
-                    self.assertRaisesRegex(ValueError, 'agent budgets/lifetime; rerun --container-qualify'):
+                    self.assertRaisesRegex(ValueError, 'agent budgets/lifetime; rerun --hull-qualify'):
                 records.read(root, self.identity(), [])
 
     def test_managed_bootstrap_qualifies_new_boot_mode_and_budgets(self):
@@ -1307,7 +1307,7 @@ time.sleep(60)
     def test_code_identity_binds_wrapper_profile_and_policy(self):
         files = records.code_files(PROFILE)
         for path in (PROFILE.wrapper, agent_profile.PROFILE, agent_profile.POLICY, 'launcher/core.sh',
-                     'agent/launcher.sh', 'network/agent_profile.py', 'network/bin/sandbox-egress-guard'):
+                     'agent/launcher.sh', 'network/agent_profile.py', 'network/bin/hull-egress-guard'):
             self.assertIn(path, files)
         identity = self.identity()
         report = dict(schema=1, identity=identity, fingerprint=records.digest(records.canonical(identity)),
@@ -1441,10 +1441,10 @@ class QualificationRuntime(unittest.TestCase):
 
     def test_installed_mirror_qualification_requires_its_own_report(self):
         self.env.update({real_env('NETWORK'): 'mirror', real_env('EGRESS_IMAGE'): self.proxy_image})
-        result = self.command('--container-shell', input='touch agent-started\n')
+        result = self.command('--hull-shell', input='touch agent-started\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.project / 'agent-started').exists())
-        result = self.command('--container-qualify')
+        result = self.command('--hull-qualify')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         reports = list((self.install / 'qualification').glob('*.json'))
         self.assertEqual(len(reports), 1)
@@ -1453,43 +1453,43 @@ class QualificationRuntime(unittest.TestCase):
         self.assertTrue(all(report['checks'].get(name) == 'passed' for name in records.MIRROR_CHECKS))
 
     def test_installed_offline_qualification_missing_stale_and_unsafe_reports(self):
-        result=self.command('--container-shell', input='touch agent-started\n')
+        result=self.command('--hull-shell', input='touch agent-started\n')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('qualification',result.stderr)
         self.assertFalse((self.project/'agent-started').exists())
-        result=self.command('--container-qualify')
+        result=self.command('--hull-qualify')
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('SANDBOX_QUALIFICATION_OK',result.stdout)
+        self.assertIn('HULL_QUALIFICATION_OK',result.stdout)
         paths=list((self.install/'qualification').glob('*.json'))
         self.assertEqual(len(paths),1)
         report=json.loads(paths[0].read_text())
         self.assertEqual(report['identity']['hardening']['memory'],268435456)
         self.assertEqual(report['identity']['hardening']['agent']['pids'],1024)
-        result=self.command('--container-shell',input='printf qualified-startup-ok\n')
+        result=self.command('--hull-shell',input='printf qualified-startup-ok\n')
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('qualified-startup-ok',result.stdout)
         # An exported budget that differs from the qualified one needs requalification.
         self.env[real_env('PIDS_LIMIT')]='2048'
-        result=self.command('--container-shell',input='touch agent-started\n')
+        result=self.command('--hull-shell',input='touch agent-started\n')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('agent budgets/lifetime',result.stderr)
         self.assertFalse((self.project/'agent-started').exists())
         self.env[real_env('PIDS_LIMIT')]='1024'
-        result=self.command('--container-shell',input='printf explicit-default-ok\n')
+        result=self.command('--hull-shell',input='printf explicit-default-ok\n')
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         del self.env[real_env('PIDS_LIMIT')]
         helper=self.install/'network/platform_check.py'
         helper.chmod(0o666)
-        result=self.command('--container-shell',input='touch agent-started\n')
+        result=self.command('--hull-shell',input='touch agent-started\n')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('network policy preflight failed',result.stderr)
         helper.chmod(0o644)
         paths[0].chmod(0o644)
-        self.assertNotEqual(self.command('--container-shell',input='touch agent-started\n').returncode,0)
+        self.assertNotEqual(self.command('--hull-shell',input='touch agent-started\n').returncode,0)
         paths[0].chmod(0o600)
         code=self.install/'network/qualification_probe.py'
         code.write_text(code.read_text()+'\n# changed enforcement fixture\n')
-        self.assertNotEqual(self.command('--container-shell',input='touch agent-started\n').returncode,0)
+        self.assertNotEqual(self.command('--hull-shell',input='touch agent-started\n').returncode,0)
         self.assertFalse((self.project/'agent-started').exists())
 
     def test_installed_provider_qualification_and_fixed_probe_cannot_run_application(self):
@@ -1499,7 +1499,7 @@ class QualificationRuntime(unittest.TestCase):
             method=max(REAL_PROFILE.auth, key=lambda m: (len(REAL_PROFILE.auth[m]['hosts']), m))
             self.env.update({real_env('NETWORK'):'provider',real_env('NETWORK_PROFILE'):REAL_PROFILE.policy_profile(method),
                 real_env('NETWORK_POLICY'):str(policy),real_env('EGRESS_IMAGE'):image})
-            result=self.command('--container-qualify')
+            result=self.command('--hull-qualify')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             report=json.loads(next((self.install/'qualification').glob('*.json')).read_text())
             self.assertEqual(report['checks']['tls-mismatch-zero-bytes'],'passed')
@@ -1507,21 +1507,21 @@ class QualificationRuntime(unittest.TestCase):
         else:
             # NO_METHODS: provider qualification is unavailable; the fixed probe
             # must still refuse every application command in offline mode.
-            result=self.command('--container-qualify')
+            result=self.command('--hull-qualify')
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        for args in (('--container-qualify','--container-shell'), ('--container-qualify-probe','touch','agent-started')):
+        for args in (('--hull-qualify','--hull-shell'), ('--hull-qualify-probe','touch','agent-started')):
             self.assertNotEqual(self.command(*args).returncode,0)
-        result=self.command('--container-qualify-probe')
+        result=self.command('--hull-qualify-probe')
         self.assertNotEqual(result.returncode,0)
         self.assertFalse((self.project/'agent-started').exists())
         data=dict(schema=1,token='a'*32,workspace=str(self.project),addresses=['127.0.0.1','::1'],ipv6=True,provider=bool(REAL_PROFILE.auth),tls=False)
         path=self.install/'bad-input.json'
         path.write_text(json.dumps(data | {'command':'touch agent-started'}))
         self.env[real_env('QUALIFICATION_INPUT')]=str(path)
-        self.assertNotEqual(self.command('--container-qualify-probe').returncode,0)
+        self.assertNotEqual(self.command('--hull-qualify-probe').returncode,0)
         path=self.project/'writable-input.json'; path.write_text(json.dumps(data))
         self.env[real_env('QUALIFICATION_INPUT')]=str(path)
-        self.assertNotEqual(self.command('--container-qualify-probe').returncode,0)
+        self.assertNotEqual(self.command('--hull-qualify-probe').returncode,0)
         self.assertFalse((self.project/'agent-started').exists())
 
     def test_ordinary_report_check_interruption_preserves_shutdown_budget(self):
@@ -1544,7 +1544,7 @@ os.execv(os.environ['QUALIFY_ENGINE'],[os.environ['QUALIFY_ENGINE'],*args])
         script.chmod(0o700)
         env=self.env | dict(PATH=str(directory)+':'+self.env['PATH'], QUALIFY_ENGINE=engine,
                            QUALIFY_MARKER=str(marker),QUALIFY_COUNTER=str(counter))
-        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--container-shell'],
+        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--hull-shell'],
             env=env,cwd=self.project,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             deadline=time.monotonic()+20
@@ -1564,7 +1564,7 @@ os.execv(os.environ['QUALIFY_ENGINE'],[os.environ['QUALIFY_ENGINE'],*args])
                 process.kill(); process.communicate()
 
     def test_cancelled_gate_has_no_report_and_cleans_only_its_resources(self):
-        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--container-qualify'],
+        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--hull-qualify'],
             cwd=self.project,env=self.env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             deadline=time.monotonic()+30
@@ -1601,7 +1601,7 @@ os.execv(os.environ['QUALIFY_ENGINE'],[os.environ['QUALIFY_ENGINE'],*args])
             "    Path('/workspace/cancel-tls-ready').touch()\n    __import__('time').sleep(60)\n"
             "    print('qualification-proxy-loss-ready', flush=True)")
         probe.write_text(source)
-        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--container-qualify'],
+        process=subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--hull-qualify'],
             cwd=self.project,env=self.env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             deadline=time.monotonic()+100; markers=[]
@@ -1625,7 +1625,7 @@ os.execv(os.environ['QUALIFY_ENGINE'],[os.environ['QUALIFY_ENGINE'],*args])
                 process.kill(); process.communicate()
 
     def test_concurrent_gates_publish_complete_atomic_reports(self):
-        children=[subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--container-qualify'],
+        children=[subprocess.Popen(['bash',str(self.install/REAL_PROFILE.wrapper),'--hull-qualify'],
             cwd=self.project,env=self.env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             for _ in range(2)]
         try:

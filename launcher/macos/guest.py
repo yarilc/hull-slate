@@ -86,11 +86,11 @@ def shared_project(path):
 
 def verify_share_marker(workspace, directory):
     token = directory.name.rsplit('-', 1)[-1]
-    marker = workspace / ('.sandbox-macos-share-' + token)
+    marker = workspace / ('.hull-macos-share-' + token)
     try:
         descriptor = os.open(marker, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(descriptor, 'rb') as handle:
-            if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and handle.read(64) == b'sandbox-macos-share\n':
+            if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and handle.read(64) == b'hull-macos-share\n':
                 return
     except OSError:
         pass
@@ -155,7 +155,7 @@ def read_payload(data):
     if not isinstance(value['env'], dict) or any(not VARIABLE.fullmatch(key) or not isinstance(val, str) or '\0' in val
                                                  for key, val in value['env'].items()):
         raise GuestError('Invalid guest environment records.')
-    setup_options = ('--container-setup', '--container-advanced-setup')
+    setup_options = ('--hull-setup', '--hull-advanced-setup')
     setup = any(arg in setup_options for arg in value['args'])
     if (setup and len(value['args']) != 1
             or not isinstance(value['files'], dict) or bool(value['files']) != setup):
@@ -217,7 +217,7 @@ def prepare(directory):
     workspace = shared_project(value['directory'])
     verify_share_marker(workspace, directory)
     if not value['files']:
-        scope = workspace.parent if '--container-git-worktree' in value['args'] else workspace
+        scope = workspace.parent if '--hull-git-worktree' in value['args'] else workspace
         protect_mac_scope(workspace_scope(workspace, scope), value['paths'])
     os.umask(0o077)
     directory.mkdir(mode=0o700)
@@ -257,7 +257,7 @@ def run(directory):
                     raise GuestError('The installed release points outside its installation.')
                 source = release
             except FileNotFoundError as error:
-                raise GuestError('No managed release in the guest. Run --container-setup from the checkout.') from error
+                raise GuestError('No managed release in the guest. Run --hull-setup from the checkout.') from error
         bootstrap = trusted(source / 'launcher/macos/guest.py')
         pid = os.getpid()
         (directory / 'owner').write_text(f'{pid} {proc_stamp(pid)}\n')
@@ -336,9 +336,9 @@ def main(args):
         raise GuestError('Invalid guest launch reference.')
     runtime = Path('/run/user') / str(os.getuid())
     if method == 'prepare':
-        return prepare(runtime / ('sandbox-macos-' + value))
+        return prepare(runtime / ('hull-macos-' + value))
     if method == 'run':
-        return run(runtime / ('sandbox-macos-' + value))
+        return run(runtime / ('hull-macos-' + value))
     raise GuestError('Invalid guest launcher operation.')
 
 

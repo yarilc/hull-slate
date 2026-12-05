@@ -1,11 +1,11 @@
-<!-- Generated from sandbox-container docs/templates/linux.md.tmpl. Put wrapper-specific notes in agent/readme-notes.md. -->
+<!-- Generated from hull-core docs/templates/linux.md.tmpl. Put wrapper-specific notes in agent/readme-notes.md. -->
 # Linux & WSL Guide
 
-This guide covers Linux and WSL prerequisites, the rootless Podman launch service, direct checkout launches, and session options for `opencode-container`. For a quick start, see [README.md](../README.md).
+This guide covers Linux and WSL prerequisites, the rootless Podman launch service, direct checkout launches, and session options for `hull-slate`. For a quick start, see [README.md](../README.md).
 
 ## Prerequisites
 
-Run setup and sessions as the non-root Linux/WSL account that will use `opencode-container`. Install:
+Run setup and sessions as the non-root Linux/WSL account that will use `hull-slate`. Install:
 
 - **Rootless Podman** with subordinate UID/GID ranges (`/etc/subuid`, `/etc/subgid`), `newuidmap`/`newgidmap`, and a supported rootless networking backend — see the [Podman installation instructions](https://podman.io/docs/installation) and [rootless setup guide](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md).
 - **Python 3.9+**, **Bash**, and **GNU coreutils** (including GNU `timeout` with kill-after support).
@@ -21,7 +21,7 @@ The first command must print `true` and the second must start a container (appea
 
 ## Add `~/.local/bin` to `PATH`
 
-Guided setup installs the managed command at `~/.local/bin/opencode-container` and never edits shell startup files. Add `~/.local/bin` to your shell profile (`~/.bashrc`, `~/.zshrc`, or `~/.profile`) before running setup:
+Guided setup installs the managed command at `~/.local/bin/hull-slate` and never edits shell startup files. Add `~/.local/bin` to your shell profile (`~/.bashrc`, `~/.zshrc`, or `~/.profile`) before running setup:
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -57,7 +57,7 @@ install -d -m 0700 "$XDG_RUNTIME_DIR/podman"
 podman system service --time=0 "unix://$XDG_RUNTIME_DIR/podman/podman.sock"
 ```
 
-Leave that terminal open and export the same `XDG_RUNTIME_DIR` in terminals where you run `opencode-container`. Repeat after reboot because `/run` is temporary.
+Leave that terminal open and export the same `XDG_RUNTIME_DIR` in terminals where you run `hull-slate`. Repeat after reboot because `/run` is temporary.
 
 ### Verify the launch service
 
@@ -72,24 +72,24 @@ Continue only if the socket exists and the command prints `true`. See the [Podma
 
 ## Protected Installation & Direct Launches
 
-Restricted launches require a protected native Linux installation outside every writable workspace, worktree parent, and state directory (caller- or root-owned, denying group/other writes; `/tmp` and Windows-mounted drvfs paths are unsuitable). Running `./opencode-container.sh --container-setup` prepares this installation, compiles the static Landlock/seccomp guard, runs local qualification, and installs `~/.local/bin/opencode-container`. See [docs/setup.md](setup.md) for setup details and rollback behavior.
+Restricted launches require a protected native Linux installation outside every writable workspace, worktree parent, and state directory (caller- or root-owned, denying group/other writes; `/tmp` and Windows-mounted drvfs paths are unsuitable). Running `./hull-slate.sh --hull-setup` prepares this installation, compiles the static Landlock/seccomp guard, runs local qualification, and installs `~/.local/bin/hull-slate`. See [docs/setup.md](setup.md) for setup details and rollback behavior.
 
-The managed command runs qualification when it needs a new report, for example after a reboot. Use `--container-qualify` to run the fixed checks for diagnostics or to prepare a report for a manual installation.
+The managed command runs qualification when it needs a new report, for example after a reboot. Use `--hull-qualify` to run the fixed checks for diagnostics or to prepare a report for a manual installation.
 
-With `OPENCODE_CONTAINER_NETWORK` unset or empty, a direct invocation of `opencode-container.sh` exits with setup guidance before querying Podman or creating state; use the managed command `opencode-container` created by `--container-setup` for everyday launches.
+With `HULL_SLATE_NETWORK` unset or empty, a direct invocation of `hull-slate.sh` exits with setup guidance before querying Podman or creating state; use the managed command `hull-slate` created by `--hull-setup` for everyday launches.
 
-Operators who want an explicit direct launch from a checkout can select `unrestricted` networking (image builds still require separate maintenance consent with `OPENCODE_CONTAINER_MAINTENANCE=1`; mode selection alone does not establish restricted readiness):
+Operators who want an explicit direct launch from a checkout can select `unrestricted` networking (image builds still require separate maintenance consent with `HULL_SLATE_MAINTENANCE=1`; mode selection alone does not establish restricted readiness):
 
 ```bash
-OPENCODE_CONTAINER_NETWORK=unrestricted OPENCODE_CONTAINER_MAINTENANCE=1 ./opencode-container.sh --container-build
-OPENCODE_CONTAINER_NETWORK=unrestricted ./opencode-container.sh
+HULL_SLATE_NETWORK=unrestricted HULL_SLATE_MAINTENANCE=1 ./hull-slate.sh --hull-build
+HULL_SLATE_NETWORK=unrestricted ./hull-slate.sh
 ```
 
-Direct `offline`, `mirror`, or `provider` launches require a protected installation outside writable workspaces and a current local qualification report (`--container-qualify`).
+Direct `offline`, `mirror`, or `provider` launches require a protected installation outside writable workspaces and a current local qualification report (`--hull-qualify`).
 
 ## Arguments, Environment & Image Builds
 
-- **Arguments & I/O:** arguments that are not `--container-*` flags pass unchanged to `opencode`. Stdin is forwarded, a TTY is allocated only when stdin and stdout are terminals, and the wrapper returns the session's exit status. `--container-help` works without Podman.
+- **Arguments & I/O:** arguments that are not `--hull-*` flags pass unchanged to `opencode`. Stdin is forwarded, a TTY is allocated only when stdin and stdout are terminals, and the wrapper returns the session's exit status. `--hull-help` works without Podman.
 - **Forwarded variables:** sessions receive `USER`, `EDITOR=nano`, `VISUAL=nano`, and by name `TERM`, `COLORTERM`, `LANG`, and `LC_ALL` when set. Unrestricted sessions also receive `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` and `CONTAINER_NAME`.
-- **Extra variables:** set `OPENCODE_CONTAINER_ENV_VARS` to a whitespace-separated list of host variable names to forward by name (never by value). Invalid names stop launch; reserved launcher/proxy/CA names are skipped with a notice.
-- **Image builds:** `--container-build` builds from the `Containerfile` beside the physical wrapper script using only `.containerignore`-admitted inputs and requires `OPENCODE_CONTAINER_MAINTENANCE=1`. Each built image records a `build-inputs-hash` label; launches refuse stale images and print the rebuild command. Running `--container-build` alone validates settings, builds, and exits without starting a session.
+- **Extra variables:** set `HULL_SLATE_ENV_VARS` to a whitespace-separated list of host variable names to forward by name (never by value). Invalid names stop launch; reserved launcher/proxy/CA names are skipped with a notice.
+- **Image builds:** `--hull-build` builds from the `Containerfile` beside the physical wrapper script using only `.containerignore`-admitted inputs and requires `HULL_SLATE_MAINTENANCE=1`. Each built image records a `build-inputs-hash` label; launches refuse stale images and print the rebuild command. Running `--hull-build` alone validates settings, builds, and exits without starting a session.

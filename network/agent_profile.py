@@ -38,7 +38,7 @@ NEUTRAL_ENV = frozenset((
     'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
     'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS',
     'DBUS_SESSION_BUS_ADDRESS'))
-NEUTRAL_ENV_PREFIXES = ('LD_', 'XDG_', 'SANDBOX_')
+NEUTRAL_ENV_PREFIXES = ('LD_', 'XDG_', 'HULL_')
 NAME = re.compile(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
 ENV = re.compile(r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*')
 # An agent variable, or a prefix when it ends in '_'.
@@ -114,6 +114,8 @@ class Profile:
         self.protected_env = tuple(native.get('protected_env', ()))
         self.auth = {key: dict(item) for key, item in value['auth'].items()}
         self.prompt_for_provider = value.get('prompt_for_provider', False)
+        # The harness the wrapper runs, for documentation only (absent for the reference shell).
+        self.harness = dict(value['harness']) if 'harness' in value else None
 
     def env(self, suffix):
         if suffix not in SUFFIXES:
@@ -155,7 +157,7 @@ class Profile:
 
 def validate(value):
     fields(value, ('schema', 'name', 'display_name', 'wrapper', 'env_prefix', 'label_namespace',
-                   'identifiers', 'images', 'install', 'native', 'auth'), ('prompt_for_provider',))
+                   'identifiers', 'images', 'install', 'native', 'auth'), ('prompt_for_provider', 'harness'))
     if type(value.get('prompt_for_provider', False)) is not bool:
         fail('prompt_for_provider')
     if type(value['schema']) is not int or value['schema'] != SCHEMA:
@@ -169,7 +171,7 @@ def validate(value):
     string(value['env_prefix'], ENV, 'env_prefix')
     if value['label_namespace'] != 'io.' + name:
         fail('label_namespace must be io.<name>')
-    identifiers = strings(value['identifiers'], re.compile(r'[a-z][a-z0-9-]{2,31}'), 'identifiers', maximum=8)
+    identifiers = strings(value['identifiers'], re.compile(r'[a-z][a-z0-9_-]{2,31}'), 'identifiers', maximum=8)
     fields(value['images'], ('agent', 'proxy', 'toolchain'), where='images')
     images = [string(item, IMAGE, 'images.' + key) for key, item in value['images'].items()]
     images.append(string(value['images']['agent'] + '-engine', IMAGE, 'images.engine'))
@@ -236,6 +238,12 @@ def validate(value):
             strings(item['login_args'], ARGUMENT, 'auth.' + method + '.login_args', minimum=0, maximum=8)
         if 'credential_env' in item:
             string(item['credential_env'], ENV, 'auth.' + method + '.credential_env')
+    if 'harness' in value:
+        fields(value['harness'], ('name', 'vendor'), where='harness')
+        string(value['harness']['name'], TEXT, 'harness.name')
+        string(value['harness']['vendor'], TEXT, 'harness.vendor')
+    elif auth:
+        fail('harness is required when auth declares a method')
     derived = {value['env_prefix'] + '_' + suffix for suffix in SUFFIXES}
     named = [native['config_dir_env'], *([native['approval_bypass_env']] if 'approval_bypass_env' in native else []),
              *(item['credential_env'] for item in auth.values() if 'credential_env' in item)]
@@ -268,7 +276,7 @@ def load(path=None, *, writable=None):
     return validate(value)
 
 
-def message_prefix(default='sandbox-egress: '):
+def message_prefix(default='hull-egress: '):
     """Best-effort diagnostic prefix; never raises."""
     try:
         return load().message_prefix
@@ -290,6 +298,6 @@ if __name__ == '__main__':
         else:
             raise ProfileError('unsupported profile query')
     except (PolicyError, KeyError, OSError) as error:
-        print('sandbox-egress: ' + (str(error) if isinstance(error, PolicyError) else 'unsupported profile query'),
+        print('hull-egress: ' + (str(error) if isinstance(error, PolicyError) else 'unsupported profile query'),
               file=sys.stderr)
         sys.exit(1)

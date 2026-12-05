@@ -126,7 +126,7 @@ if ($null -ne $authProperty -and $null -ne $authProperty.Value) {
         if ($null -ne $credential -and -not $credentialEnvs.Contains($credential)) { $credentialEnvs.Add($credential) }
     }
 }
-$guidance = 'Run .\' + $entryName + ' --container-setup (or --container-install) to initialize the ' +
+$guidance = 'Run .\' + $entryName + ' --hull-setup (or --hull-install) to initialize the ' +
     'dedicated Podman machine, or set ' + $P + '_WINDOWS_MACHINE / ' + $P + '_WSL_DISTRO.'
 
 # Per-user installation (launcher/windows/install.ps1). Windows always sets
@@ -152,7 +152,7 @@ if ([IO.File]::Exists($markerPath)) {
 # Arguments. Help takes precedence over everything else, as in the core.
 $help = $false
 foreach ($item in $Arguments) {
-    if ($item -is [string] -and $item -ceq '--container-help') { $help = $true }
+    if ($item -is [string] -and $item -ceq '--hull-help') { $help = $true }
 }
 $strings = New-Object 'System.Collections.Generic.List[string]'
 $position = 0
@@ -320,17 +320,17 @@ function Write-WindowsHelp {
     $lines = @(
         ('Windows entry (' + $entryName + ', dedicated Podman machine):'),
         ('  Sessions run in the dedicated Podman machine''s WSL distribution'),
-        ('  (default machine: sandboxes), through the installation that'),
-        ('  ' + $entryName + ' --container-setup creates there. Setup initializes'),
+        ('  (default machine: hull), through the installation that'),
+        ('  ' + $entryName + ' --hull-setup creates there. Setup initializes'),
         ('  the machine automatically, and launches start and stop it across'),
         ('  concurrent wrapper sessions. Stop other running machines (such as'),
         ('  podman-machine-default) before running setup or launches.'),
-        ('  Use ' + $entryName + ' --container-advanced-setup for all installation choices.'),
-        ('  ' + $entryName + ' --container-install copies this checkout to'),
+        ('  Use ' + $entryName + ' --hull-advanced-setup for all installation choices.'),
+        ('  ' + $entryName + ' --hull-install copies this checkout to'),
         ('  %LOCALAPPDATA%\Programs\' + $name + ', adds that folder to your user PATH and runs'),
         ('  setup; then ' + $name + ' works from any project directory.'),
-        ('  ' + $name + ' --container-uninstall removes that copy and its PATH entry.'),
-        ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: sandboxes)'),
+        ('  ' + $name + ' --hull-uninstall removes that copy and its PATH entry.'),
+        ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: hull)'),
         ('  ' + $P + '_WSL_DISTRO        WSL distribution override (default: resolved from machine)'),
         ('  ' + $P + '_WSL_USER          user in the distribution (default: user)'),
         ('  ' + $P + '_WSL_INSTALLATION  absolute installation path in the distribution'),
@@ -379,7 +379,7 @@ if ($help) {
     Assert-DrivePath $EntryDirectory
     Assert-Checkout $checkout
     Invoke-WslSession @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--cd', $EntryDirectory, '--exec',
-        '/bin/bash', $wrapperFile, '--container-help')
+        '/bin/bash', $wrapperFile, '--hull-help')
     if (($script:SessionCode -eq -1 -or $script:SessionCode -eq 255) -and -not (Test-User)) {
         [Console]::Out.WriteLine('The user ''' + $script:user + ''' does not exist in the WSL distribution ''' +
             $script:distro + '''. ' + $guidance)
@@ -390,9 +390,9 @@ if ($help) {
 
 # Uninstall needs no Podman or WSL: it works from the installed copy and from a
 # checkout without starting, stopping or modifying any Podman machine.
-if ($strings.Contains('--container-uninstall')) {
+if ($strings.Contains('--hull-uninstall')) {
     if ($strings.Count -ne 1) {
-        Exit-Entry ('--container-uninstall must be used alone: .\' + $entryName + ' --container-uninstall')
+        Exit-Entry ('--hull-uninstall must be used alone: .\' + $entryName + ' --hull-uninstall')
     }
     if ($null -eq $installFolder) { Exit-Entry 'LOCALAPPDATA is not set, so the installation cannot be found' }
     $machineNote = 'the shared dedicated Podman machine ''' + $machineName + ''' and the installation inside it ' +
@@ -432,28 +432,28 @@ if ($PipelineInput -and -not $redirectedInput) {
 }
 if ($null -ne $selectionError) { Exit-Entry $selectionError }
 
-$setupOption = if ($strings.Contains('--container-setup')) {
-    '--container-setup'
-} elseif ($strings.Contains('--container-advanced-setup')) {
-    '--container-advanced-setup'
+$setupOption = if ($strings.Contains('--hull-setup')) {
+    '--hull-setup'
+} elseif ($strings.Contains('--hull-advanced-setup')) {
+    '--hull-advanced-setup'
 }
 $setup = $null -ne $setupOption
 if ($setup -and $strings.Count -ne 1) {
     Exit-Entry ($setupOption + ' must be used alone: .\' + $entryName + ' ' + $setupOption)
 }
-if ($strings.Contains('--container-install') -and $strings.Count -ne 1) {
-    Exit-Entry ('--container-install must be used alone: .\' + $entryName + ' --container-install')
+if ($strings.Contains('--hull-install') -and $strings.Count -ne 1) {
+    Exit-Entry ('--hull-install must be used alone: .\' + $entryName + ' --hull-install')
 }
-$install = $strings.Contains('--container-install')
+$install = $strings.Contains('--hull-install')
 $fromInstalledCopy = $null -ne $installFolder -and ([string]::Equals($checkout, $installFolder,
     [StringComparison]::OrdinalIgnoreCase) -or $checkout.StartsWith($installFolder + [IO.Path]::DirectorySeparatorChar,
     [StringComparison]::OrdinalIgnoreCase))
 if ($install -and $fromInstalledCopy) {
-    Exit-Entry ('this is the installed copy in ' + $checkout + '; run --container-install from a checkout or a ' +
+    Exit-Entry ('this is the installed copy in ' + $checkout + '; run --hull-install from a checkout or a ' +
         'downloaded copy')
 }
 if ($null -ne $installState -and $installState -cne 'complete') {
-    Exit-Entry ('the installation in ' + $checkout + ' is incomplete; run --container-install again from a ' +
+    Exit-Entry ('the installation in ' + $checkout + ' is incomplete; run --hull-install again from a ' +
         'checkout or a downloaded copy')
 }
 
@@ -462,7 +462,7 @@ if ($null -ne $installState -and $installState -cne 'complete') {
 # the launcher's migration message, before WSL runs.
 if ((Get-Setting ($P + '_PODMAN')) -ceq '1') {
     Exit-Entry ($P + '_PODMAN=1: host Podman delegation was removed; add the images your tests need with ' +
-        '--container-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), ' +
+        '--hull-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), ' +
         'then unset ' + $P + '_PODMAN')
 }
 
@@ -483,7 +483,7 @@ function Assert-MachineReady {
 # that this entry prints the next step, so it leaves out Linux shell guidance.
 # WRAPPER_HOST_CA_TRUST forwards the host CA opt-in so guest setup does not prompt twice.
 # The folder's namespace helper runs it where the machine's service runs.
-function Invoke-Setup([string]$Directory, [string]$Option = '--container-setup', [bool]$ImportNativeCa = $false) {
+function Invoke-Setup([string]$Directory, [string]$Option = '--hull-setup', [bool]$ImportNativeCa = $false) {
     $sandboxConfigWin = Confirm-PrivateSandboxConfigRoot -Create
     $sandboxStateWin = Get-SandboxStateRoot
     $setupEnv = @{
@@ -590,10 +590,10 @@ if ($install) {
             -Name $name -Files $files
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-Checkout $installFolder
-        Invoke-Setup $installFolder '--container-setup' $pre.ImportNativeCa
+        Invoke-Setup $installFolder '--hull-setup' $pre.ImportNativeCa
         if ($script:SessionCode -ne 0) {
             [Console]::Error.WriteLine($name + ': setup did not complete; the installed copy in ' + $installFolder +
-                ' and its PATH entry stay: run ' + $name + ' --container-setup to finish')
+                ' and its PATH entry stay: run ' + $name + ' --hull-setup to finish')
             exit $script:SessionCode
         }
         [Console]::Out.WriteLine($name + ': installed in ' + $installFolder + '. Open a new PowerShell window or ' +
@@ -610,7 +610,7 @@ if ($location.Provider.Name -ne 'FileSystem') {
     Exit-Entry ('the current location ' + $location.Path + ' is not a file system path; change to a project ' +
         'directory on a Windows drive')
 }
-Assert-ProtectedWindowsHostPath $location.ProviderPath ($strings.Contains('--container-git-worktree'))
+Assert-ProtectedWindowsHostPath $location.ProviderPath ($strings.Contains('--hull-git-worktree'))
 
 # Names forwarded to the distribution (design D4); empty values count as unset.
 $reservedNames = @('WSLENV', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'CDPATH', 'GLOBIGNORE', 'IFS', 'PS4',
@@ -741,7 +741,7 @@ try {
     }
     if ($code -eq 127 -and -not (Test-Installation)) {
         Exit-Entry ('no installation was found in the WSL distribution ''' + $script:distro + ''' for user ''' +
-            $script:user + ''' (' + $installationText + '); run .\' + $entryName + ' --container-setup')
+            $script:user + ''' (' + $installationText + '); run .\' + $entryName + ' --hull-setup')
     }
 } finally {
     Exit-MachineSession $lease
