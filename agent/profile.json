@@ -6,6 +6,7 @@
   "env_prefix": "OPENCODE_CONTAINER",
   "label_namespace": "io.opencode-container",
   "identifiers": ["opencode", "anthropic", "openai", "openrouter"],
+  "harness": {"name": "OpenCode", "vendor": "the OpenCode project"},
   "images": {
     "agent": "localhost/opencode-cli",
     "proxy": "localhost/opencode-egress",
