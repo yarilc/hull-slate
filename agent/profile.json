@@ -31,6 +31,7 @@
       "AZURE_RESOURCE_NAME", "AZURE_API_KEY"
     ]
   },
+  "prompt_for_provider": true,
   "auth": {
     "anthropic": {
       "description": "uses an Anthropic API key supplied at launch",

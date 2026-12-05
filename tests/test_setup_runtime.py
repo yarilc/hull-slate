@@ -22,12 +22,12 @@ class SetupRuntime(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.home = self.base / 'home'
         self.home.mkdir(mode=0o700)
-        self.workspace = self.base / 'workspace with spaces'
+        self.workspace = self.base / ('workspace with spaces ' + uuid.uuid4().hex[:12])
         self.workspace.mkdir()
         self.root = self.base / 'installation'
         self.command = self.base / 'bin/opencode-container'
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.home),
-                    'CONTAINER_HOST': os.environ['CONTAINER_HOST']}
+                    'CONTAINER_HOST': os.environ['CONTAINER_HOST'], 'TMPDIR': str(self.base)}
         self.tags = set()
         self.addCleanup(self.clean_tags)
         self.real_podman = shutil.which('podman')
@@ -112,7 +112,7 @@ class SetupRuntime(unittest.TestCase):
     def setup_run(self, mode, source=ROOT, login_prompt=True, ca=False):
         answers = self.answers(mode, ca=ca)
         # API-key methods only: setup reports authentication pending without a login prompt.
-        return pty_run(['bash', str(source / 'opencode-container.sh'), '--container-setup'],
+        return pty_run(['bash', str(source / 'opencode-container.sh'), '--container-advanced-setup'],
                        self.env, self.workspace, answers, timeout=180)
 
     def test_fresh_provider_new_terminal_rerun_offline_and_failed_update(self):

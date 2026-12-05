@@ -63,6 +63,8 @@ def configuration_violations(text):
             found.append(key + ' must keep the rootless default')
     if settings.get('log_driver') != '"k8s-file"':
         found.append('log_driver must be k8s-file')
+    if settings.get('label') != 'false':
+        found.append('label must be false for nested containers')
     if settings.get('runtime') != '"crun"':
         found.append('runtime must be crun')
     return found
@@ -101,6 +103,8 @@ class EngineRecipeTests(unittest.TestCase):
                 mutated = self.configuration.replace('[containers]\n', '[containers]\n' + setting + '\n')
                 self.assertTrue(configuration_violations(mutated))
         self.assertTrue(configuration_violations(self.configuration.replace('k8s-file', 'journald')))
+        self.assertTrue(configuration_violations(self.configuration.replace('label = false\n', '')))
+        self.assertTrue(configuration_violations(self.configuration.replace('label = false', 'label = true')))
 
     def test_build_context_admits_only_engine_inputs(self):
         ignore = (ENGINE / '.containerignore').read_text().splitlines()

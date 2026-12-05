@@ -125,9 +125,12 @@ class RuntimeTests(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix='opencode-home-', dir=state_root)).resolve()
         self.addCleanup(shutil.rmtree, self.home)
         self.assertEqual(self.home.stat().st_mode & 0o777, 0o700, 'Use tests/run-runtime.sh for native Linux state')
-        self.project = self.base / 'project with spaces,commas'
+        self.project = self.base / ('project with spaces,commas ' + uuid.uuid4().hex[:12])
         self.project.mkdir()
+        native_tmp = self.home / 'tmp'
+        native_tmp.mkdir(mode=0o700)
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.home), 'LANG': 'C.UTF-8',
+                    'TMPDIR': str(native_tmp),
                     'OPENCODE_CONTAINER_NETWORK': 'unrestricted',
                     'OPENCODE_CONTAINER_MAINTENANCE': '1',
                     'OPENCODE_CONTAINER_IMAGE': IMAGE}
@@ -293,7 +296,7 @@ print('pty-and-masks-ok')
         subprocess.run(['git', 'init', '-q', str(main)], check=True)
         subprocess.run(['git', '-C', str(main), '-c', 'user.name=Test',
                         '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'initial'], check=True)
-        self.project = self.base / 'linked'
+        self.project = self.base / ('linked-' + uuid.uuid4().hex[:12])
         subprocess.run(['git', '-C', str(main), 'worktree', 'add', '-qb', 'linked', str(self.project)], check=True)
         self.assert_success(self.shell('git status --porcelain\ngit rev-parse --git-common-dir\nprintf worktree > worktree-file',
                                        '--container-git-worktree'))
@@ -377,7 +380,7 @@ grep '^Max processes' /proc/self/limits
         # Budgets apply as the engine allows: cgroup limits only for delegated
         # controllers, the process rlimit as fallback, and a notice otherwise.
         controllers,mechanism=self.engine_budgets()
-        for env,(memory,pids,cpu) in (({},('4294967296','512','200000 100000')),
+        for env,(memory,pids,cpu) in (({},('6442450944','1024','400000 100000')),
                                       ({'OPENCODE_CONTAINER_MEMORY_LIMIT':'1g','OPENCODE_CONTAINER_CPU_LIMIT':'1.5',
                                         'OPENCODE_CONTAINER_PIDS_LIMIT':'256'},('1073741824','256','150000 100000'))):
             with self.subTest(env=env):
@@ -772,8 +775,8 @@ class SessionEngineTests(unittest.TestCase):
         self.addCleanup(subprocess.run, [sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'remove', name],
                         env=self.env, cwd=self.project, capture_output=True, timeout=300)
 
-    def shell(self, script, timeout=180):
-        return subprocess.run([str(WRAPPER), '--container-shell'], cwd=self.project, env=self.env,
+    def shell(self, script, timeout=180, **overrides):
+        return subprocess.run([str(WRAPPER), '--container-shell'], cwd=self.project, env=self.env | overrides,
                               input='set -Eeuo pipefail\n' + script, text=True, capture_output=True, timeout=timeout)
 
     def assert_success(self, result):
@@ -828,9 +831,10 @@ echo ENGINE_SESSION_OK
         start_crowd(self, self.env, 520)
         result = self.shell('test "$(grep "^Max processes" /proc/self/limits | tr -s " " | cut -d" " -f3,4)" = "512 512"\n'
                             'podman run --rm --network=none localhost/sandbox-test-sample:1 true\n'
-                            'echo NESTED_BESIDE_CROWD_OK\n')
+                            'echo NESTED_BESIDE_CROWD_OK\n', OPENCODE_CONTAINER_PIDS_LIMIT='512')
         self.assert_success(result)
         self.assertIn('NESTED_BESIDE_CROWD_OK', result.stdout)
+        self.assertIn('container engine process budget enforced through the process rlimit (460 tasks', result.stderr)
         self.assertEqual(self.engines(), [])
 
     def test_no_engine_without_library_images(self):

@@ -1,5 +1,5 @@
 /* Additional restriction, stacked on the existing OCI seccomp profile.
- * Linux x86_64 only. Argument checks match the kernel's int truncation. */
+ * Native Linux x86_64 and aarch64. Argument checks match kernel truncation. */
 #ifndef SANDBOX_GUARD_SECCOMP_H
 #define SANDBOX_GUARD_SECCOMP_H
 #include <stdint.h>
@@ -7,8 +7,14 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 
-#if !defined(__x86_64__) || defined(__ILP32__)
-#error "The guard requires a tested native x86_64 syscall ABI"
+#if defined(__x86_64__) && !defined(__ILP32__)
+#define GUARD_AUDIT_ARCH 0xc000003eU
+#define GUARD_NATIVE_ARCH "x86_64"
+#elif defined(__aarch64__) && !defined(__ILP32__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define GUARD_AUDIT_ARCH 0xc00000b7U
+#define GUARD_NATIVE_ARCH "aarch64"
+#else
+#error "The guard requires a supported native 64-bit Linux syscall ABI"
 #endif
 
 /* Minimal Linux v6.6 UAPI layouts. The pinned musl toolchain intentionally
@@ -19,7 +25,6 @@ struct sock_fprog { unsigned short len; struct sock_filter *filter; };
 struct seccomp_data { int nr; uint32_t arch; uint64_t instruction_pointer, args[6]; };
 _Static_assert(sizeof(struct sock_filter) == 8, "BPF instruction layout");
 _Static_assert(offsetof(struct seccomp_data, args) == 16, "seccomp argument layout");
-#define AUDIT_ARCH_X86_64 0xc000003eU
 #define SECCOMP_MODE_FILTER 2
 #define SECCOMP_RET_ALLOW 0x7fff0000U
 #define SECCOMP_RET_ERRNO 0x00050000U
@@ -41,8 +46,9 @@ static void install_socket_filter(void)
     enum { SOCKET = 11, PAIR = 14, PROTOCOL = 20, ALLOW = 22, DENY = 23 };
     struct sock_filter instructions[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 0, DENY - 2),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, GUARD_AUDIT_ARCH, 0, DENY - 2),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        /* Reject x32 in the x86_64 audit architecture. This range is also invalid on aarch64. */
         BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x40000000U, DENY - 4, 0),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, SOCKET - 5, 0),
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socketpair, PAIR - 6, 0),

@@ -147,6 +147,20 @@ class ProfileSchemaTests(unittest.TestCase):
         self.assertEqual(profile.exec, '/usr/local/bin/agent-entrypoint')
         self.assertIs(profile.exec_tmp, True)
 
+    def test_optional_basic_provider_prompt(self):
+        value = copy.deepcopy(self.value)
+        value.pop('prompt_for_provider', None)
+        self.assertIs(agent_profile.validate(value).prompt_for_provider, False)
+        for flag in (False, True):
+            with self.subTest(flag=flag):
+                value['prompt_for_provider'] = flag
+                self.assertIs(agent_profile.validate(value).prompt_for_provider, flag)
+        for invalid in (0, 1, 'true', None, []):
+            with self.subTest(invalid=invalid):
+                value['prompt_for_provider'] = invalid
+                with self.assertRaisesRegex(agent_profile.ProfileError, 'prompt_for_provider'):
+                    agent_profile.validate(value)
+
     def test_default_mode_follows_the_authentication_methods(self):
         value = copy.deepcopy(self.value)
         self.assertEqual(agent_profile.validate(value).default_mode, 'provider' if value['auth'] else 'offline')

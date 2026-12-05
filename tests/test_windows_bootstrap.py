@@ -35,8 +35,13 @@ FAKE_COMMAND = r'''#!/usr/bin/env python3
 import json, os, sys
 names = ('WRAPPER_WINDOWS_ARGS', 'WRAPPER_WINDOWS_CWD', 'WRAPPER_WINDOWS_ENTRY', 'WSLENV', 'KEPT',
          'XDG_RUNTIME_DIR')
+env = {n: os.environ.get(n) for n in names}
+for extra in ('WRAPPER_WINDOWS_SANDBOX_CONFIG', 'WRAPPER_WINDOWS_SANDBOX_STATE',
+              'WRAPPER_WINDOWS_SANDBOX_TRUSTED', 'WRAPPER_HOST_SANDBOX_DIR', 'WRAPPER_HOST_SANDBOX_DRVFS'):
+    if extra in os.environ:
+        env[extra] = os.environ[extra]
 with open(os.environ['TEST_RECORD'], 'w') as output:
-    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': {n: os.environ.get(n) for n in names}}, output)
+    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': env}, output)
 sys.exit(int(os.environ.get('TEST_EXIT', '0')))
 '''
 
@@ -239,6 +244,33 @@ class WindowsBootstrapTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.recorded()['cwd'], str(self.project))
+
+    def test_optional_windows_sandbox_paths_are_translated_and_protected(self):
+        result = self.run_bootstrap(
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_TRUSTED='1',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = self.recorded()['env']
+        expected_cfg = str(self.drives / 'c/Users/me/.config/sandboxes')
+        self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_CONFIG'], expected_cfg)
+        self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DIR'], expected_cfg)
+        self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DRVFS'], '1')
+        self.assertNotIn('WRAPPER_WINDOWS_SANDBOX_TRUSTED', recorded)
+        self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_STATE'], str(self.drives / 'c/Users/me/AppData/Local/sandboxes'))
+        # Without WRAPPER_WINDOWS_SANDBOX_TRUSTED=1, ambient WRAPPER_HOST_SANDBOX_DRVFS is stripped.
+        untrusted = self.run_bootstrap(
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+            WRAPPER_HOST_SANDBOX_DRVFS='1',
+        )
+        self.assertEqual(untrusted.returncode, 0, untrusted.stderr)
+        untrusted_env = self.recorded()['env']
+        self.assertEqual(untrusted_env['WRAPPER_HOST_SANDBOX_DIR'], expected_cfg)
+        self.assertNotIn('WRAPPER_HOST_SANDBOX_DRVFS', untrusted_env)
+        bad = self.run_bootstrap(WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\sandboxes')
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn('not a Windows file system path', bad.stderr)
 
 
 if __name__ == '__main__':

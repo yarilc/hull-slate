@@ -19,7 +19,8 @@ if [[ -n "$compiler_cidfile" ]]; then
         || { printf 'Invalid setup-owned compiler cidfile.\n' >&2; exit 1; }
     compiler_args=(--cidfile "$compiler_cidfile")
 fi
-artifact=$(mktemp -- "$output_dir/.guard.XXXXXXXXXXXX")
+build_dir=''
+artifact=''
 cleanup() {
     local compiler_id=''
     if [[ -n "$compiler_cidfile" && -f "$compiler_cidfile" ]]; then
@@ -30,18 +31,27 @@ cleanup() {
         fi
         rm -f -- "$compiler_cidfile"
     fi
-    rm -f -- "$artifact"
+    [[ -z "$artifact" ]] || rm -f -- "$artifact"
+    [[ -z "$build_dir" ]] || rm -rf -- "$build_dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+build_dir=$(mktemp -d -- "$output_dir/.guard-build.XXXXXXXXXXXX")
+mkdir -m 700 -- "$build_dir/input" "$build_dir/output"
+cp -- "$project_root/network/"{guard.c,guard_landlock.h,guard_seccomp.h} "$build_dir/input/"
 podman run --rm "${compiler_args[@]}" --network=none --read-only --userns=keep-id --user "$(id -u):$(id -g)" \
-    --volume "$project_root:$project_root:ro" --volume "$output_dir:$output_dir:rw" \
-    --workdir "$project_root" --env LC_ALL=C --env SOURCE_DATE_EPOCH=0 \
+    --volume "$build_dir/input:/guard-input:ro,Z" --volume "$build_dir/output:/guard-output:rw,Z" \
+    --workdir /guard-input --env LC_ALL=C --env SOURCE_DATE_EPOCH=0 \
     "$toolchain" -std=c11 -O2 -static -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 \
     -fstack-protector-strong -fno-ident -Wl,--build-id=none \
-    -I "$project_root/network" "$project_root/network/guard.c" -o "$artifact"
+    -I /guard-input /guard-input/guard.c -o /guard-output/sandbox-egress-guard
+compiled="$build_dir/output/sandbox-egress-guard"
+[[ -f "$compiled" && ! -L "$compiled" ]] || { printf 'Guard compiler did not produce a regular executable.\n' >&2; exit 1; }
+# Publish from a host-created file so the compiler mount's SELinux label stays in scratch storage.
+artifact=$(mktemp -- "$output_dir/.guard.XXXXXXXXXXXX")
+cp -- "$compiled" "$artifact"
 chmod 0555 -- "$artifact"
 "$artifact" --version
 mv -f -- "$artifact" "$output_dir/sandbox-egress-guard"

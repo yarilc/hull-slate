@@ -1,11 +1,15 @@
 """Protected restricted-platform eligibility; eligibility alone is not qualification."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
 import http.client
 import socket
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from revisions import GUARD_FILTERS, linux_architecture
 
 
 class PlatformError(ValueError):
@@ -62,8 +66,10 @@ def validate(host, version, backend, endpoint, engine):
     if backend != 'netavark':
         raise PlatformError('rootless Netavark is required')
     server_version(version)
-    if not isinstance(host, dict) or host.get('arch') not in ('amd64', 'x86_64'):
-        raise PlatformError('Linux x86_64 is required')
+    arch = linux_architecture(host.get('arch')) if isinstance(host, dict) else None
+    native_arch = linux_architecture(os.uname().machine)
+    if not arch or arch != native_arch:
+        raise PlatformError('the engine must match the native Linux x86_64 or aarch64 architecture')
     kernel = host.get('kernel')
     if not isinstance(kernel, str) or not kernel or len(kernel) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in kernel):
         raise PlatformError('unverifiable host kernel')
@@ -74,7 +80,7 @@ def validate(host, version, backend, endpoint, engine):
         raise PlatformError('rootless engine required')
     if any(type(security.get(key)) is not bool for key in ('selinuxEnabled', 'apparmorEnabled')):
         raise PlatformError('unverifiable SELinux/AppArmor state')
-    return dict(kernel=kernel, arch='x86_64', server=version, backend=backend,
+    return dict(kernel=kernel, arch=arch, filter=GUARD_FILTERS[arch], server=version, backend=backend,
                 selinux=security['selinuxEnabled'], apparmor=security['apparmorEnabled'],
                 seccomp=True)
 
@@ -107,7 +113,7 @@ if __name__ == '__main__':
             prefix = message_prefix(prefix)
         except ImportError:
             pass
-        print(prefix + 'status=ineligible: ineligible restricted platform; require Linux x86_64, '
+        print(prefix + 'status=ineligible: ineligible restricted platform; require native Linux x86_64 or aarch64, '
               'rootless same-host Unix Netavark/Podman >= 4.9 and standard OCI seccomp. '
               'Enabled SELinux/AppArmor is permitted but compatibility is not guaranteed. '
               'Usable Landlock ABI >= 3 and local enforcement qualification are additionally required.', file=sys.stderr)

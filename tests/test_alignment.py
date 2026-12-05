@@ -35,6 +35,7 @@ SHARED_TESTS = (
     'tests/fixtures/shell-agent/profile.json', 'tests/fixtures/shell-agent/policies/default.json',
     'tests/fixtures/agent/launcher.sh', 'tests/fixtures/shell-agent/launcher.sh', 'tests/fake_podman.py',
     'tests/test_launcher.py', 'tests/test_windows_bootstrap.py', 'tests/test_windows_enter.py',
+    'tests/test_macos_launcher.py',
     'tests/windows/shim_tests.ps1',
 )
 FIXTURE_FILES = 'tests/fixtures/'
@@ -202,6 +203,7 @@ class SharedComponentAlignment(unittest.TestCase):
 
 # Derived variables that shared code reads itself; the launcher only documents them.
 SHARED_READ = ('TOOLCHAINS_DIR',)
+MACOS_ONLY = ('MACOS_MACHINE', 'MACOS_INSTALL_DIR')
 # Derived variables set by setup for the launcher, never by the operator.
 INTERNAL = ('QUALIFICATION_INPUT', 'ENGINE_IMAGE')
 # Derived variables that only provider mode reads; a profile without
@@ -270,7 +272,7 @@ def core_code(core):
 
 
 def unread_settings(core):
-    unused = SHARED_READ + (() if PROFILE.auth else PROVIDER_ONLY)
+    unused = SHARED_READ + MACOS_ONLY + (() if PROFILE.auth else PROVIDER_ONLY)
     code = core_code(core)
     return [suffix for suffix in agent_profile.SUFFIXES if suffix not in unused
             and not re.search(r'\bcfg_' + suffix + r'(?![A-Z_])', code)]
@@ -287,7 +289,8 @@ class LauncherConsistency(unittest.TestCase):
         for value in (PROFILE.name, PROFILE.env_prefix, PROFILE.home):
             self.assertNotIn(value, self.entry)
         code = [line for line in self.entry.splitlines() if line.strip() and not line.lstrip().startswith('#')]
-        self.assertLessEqual(len(code), 14)
+        self.assertLessEqual(len(code), 18)
+        self.assertIn('launcher/macos/entry.py', self.entry)
 
     def test_powershell_entry_is_the_fixed_thin_entry(self):
         self.assertEqual(sorted(path.name for path in ROOT.glob('*.ps1')), [PROFILE.name + '.ps1'])
@@ -322,6 +325,9 @@ class LauncherConsistency(unittest.TestCase):
         self.assertEqual(unread_settings(self.core), [])
         renamed = self.core.replace('cfg_MEMORY_LIMIT', 'cfg_MEMORY_RENAMED')
         self.assertEqual(unread_settings(renamed), ['MEMORY_LIMIT'])
+        macos = (ROOT / 'launcher/macos/entry.py').read_text()
+        for suffix in MACOS_ONLY:
+            self.assertIn(f"PROFILE.env('{suffix}')", macos)
 
     def test_help_documents_every_operator_setting(self):
         result = subprocess.run(['bash', str(ROOT / PROFILE.wrapper), '--container-help'],

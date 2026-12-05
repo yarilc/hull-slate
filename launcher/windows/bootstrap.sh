@@ -94,11 +94,38 @@ translate() {
         || die "$what is on drive ${drive^^}, which this distribution does not mount, or does not exist: $raw"
 }
 
+translate_optional() {
+    local raw=$1 what=$2 lower=${1,,}
+    case "$lower" in
+        [a-z]:'\'* | [a-z]:/*) ;;
+        *) die "$what is not a Windows file system path: $raw" ;;
+    esac
+    translated=$(wslpath -a -u "$raw" 2>/dev/null) || translated=''
+    [[ "$translated" == /* ]] || die "$what could not be translated in this distribution: $raw"
+}
+
 translate "$WRAPPER_WINDOWS_ENTRY" 'the Windows entry directory'
 entry=$translated
 translate "$WRAPPER_WINDOWS_CWD" 'the current directory'
 cd -- "$translated" || die "cannot enter the current directory: $translated"
 
+if [[ -n "${WRAPPER_WINDOWS_SANDBOX_CONFIG:-}" ]]; then
+    translate_optional "$WRAPPER_WINDOWS_SANDBOX_CONFIG" 'the Windows sandbox configuration directory'
+    export WRAPPER_WINDOWS_SANDBOX_CONFIG="$translated"
+    export WRAPPER_HOST_SANDBOX_DIR="$translated"
+    if [[ "${WRAPPER_WINDOWS_SANDBOX_TRUSTED:-}" == 1 ]]; then
+        export WRAPPER_HOST_SANDBOX_DRVFS=1
+    else
+        unset WRAPPER_HOST_SANDBOX_DRVFS
+    fi
+else
+    unset WRAPPER_HOST_SANDBOX_DIR WRAPPER_HOST_SANDBOX_DRVFS
+fi
+if [[ -n "${WRAPPER_WINDOWS_SANDBOX_STATE:-}" ]]; then
+    translate_optional "$WRAPPER_WINDOWS_SANDBOX_STATE" 'the Windows sandbox state directory'
+    export WRAPPER_WINDOWS_SANDBOX_STATE="$translated"
+fi
+
 export WRAPPER_WINDOWS_ENTRY="$entry"
-unset WRAPPER_WINDOWS_ARGS WRAPPER_WINDOWS_CWD WSLENV
+unset WRAPPER_WINDOWS_ARGS WRAPPER_WINDOWS_CWD WRAPPER_WINDOWS_SANDBOX_TRUSTED WSLENV
 exec /bin/bash "$release/launcher/windows/enter.sh" "$prefix" "$managed_command" "${args[@]}"

@@ -5,7 +5,7 @@ may lack host Python; tests feed identical cases to both implementations.
 """
 import re
 
-DEFAULTS = {'MEMORY_LIMIT': '4g', 'CPU_LIMIT': '2', 'PIDS_LIMIT': '512', 'RUN_TIMEOUT': '0'}
+DEFAULTS = {'MEMORY_LIMIT': '6g', 'CPU_LIMIT': '4', 'PIDS_LIMIT': '1024', 'RUN_TIMEOUT': '0'}
 SUFFIXES = tuple(DEFAULTS)
 MAX_PIDS = 4194304
 MAX_TIMEOUT = 2147483647

@@ -1,4 +1,4 @@
-FROM docker.io/library/alpine@sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e
+FROM docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 
 # With host CA trust enabled, the selected bundle arrives as the optional build-ca
 # secret (never stored in a layer) and is appended to Alpine's own roots so apk

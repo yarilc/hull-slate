@@ -15,7 +15,8 @@ import mirror
 from mirror_cache import Cache
 import mirror_policy
 from policy import PolicyError, hostname, load, resolved_addresses, revision, selected
-from revisions import GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT as ENFORCEMENT
+from revisions import (GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL,
+                       TLS_ENFORCEMENT as ENFORCEMENT, linux_architecture)
 from tls_client_hello import ClientHello, ServerHello, TLSRejected, STORAGE, INSPECTION_TIMEOUT, NO_RETRY, RETRY
 
 
@@ -297,11 +298,12 @@ class Proxy:
 
 
 def validate_manifest(manifest, policy_identity, profile, session):
-    if (manifest.get('policy') != policy_identity or manifest.get('profile') != profile or
+    expected_filter = GUARD_FILTERS.get(linux_architecture(os.uname().machine))
+    if (not expected_filter or manifest.get('filter') != expected_filter or
+            manifest.get('policy') != policy_identity or manifest.get('profile') != profile or
             manifest.get('session') != session or manifest.get('protocol') != MUX_PROTOCOL or
             manifest.get('tls_enforcement') != ENFORCEMENT or
             manifest.get('revision') != GUARD_REVISION or manifest.get('required_abi') != GUARD_REQUIRED_ABI or
-            manifest.get('filter') != 'native-x86_64-v1' or
             not re.fullmatch(r'[a-f0-9]{64}', manifest.get('sha256', ''))):
         raise ValueError('invalid protected session manifest')
 
@@ -339,7 +341,8 @@ async def main(*, mirror_resolver=None):
     proxy = Proxy(profile, Audit('/logs/denials.jsonl', os.environ['EGRESS_SESSION']),
                   mirror_profiles=profiles, mirror_client=client, mirror_cache=cache)
     server = await asyncio.start_unix_server(proxy.handle, '/transport/proxy.sock', limit=MAX_HEADER)
-    Path('/transport/ready').write_text(f"{policy_identity} guard={manifest['sha256']} mux={MUX_PROTOCOL} tls={ENFORCEMENT}\n")
+    Path('/transport/ready').write_text(
+        f"{policy_identity} guard={manifest['sha256']} mux={MUX_PROTOCOL} tls={ENFORCEMENT} filter={manifest['filter']}\n")
     async with server:
         await server.serve_forever()
 

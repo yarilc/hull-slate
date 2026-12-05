@@ -7,7 +7,7 @@ Define the persistent and ephemeral filesystem boundaries and environment inputs
 ## Requirements
 
 ### Requirement: Private persistent state preflight
-Before image operations the wrapper SHALL privately create missing OpenCode config/data/cache/state directories at their fixed host paths, physically resolve each, and verify caller ownership, read/write/traverse access, and no group/other permission bits. It MUST reject insecure existing paths without chmod/chown or credential copying. Creation MUST NOT change the caller's umask.
+Before image operations the wrapper SHALL privately create missing OpenCode config/data/cache/state directories at the selected native or verified desktop paths, physically resolve each, and verify caller ownership, read/write/traverse access, and no group/other permission bits. It MUST reject insecure existing paths without chmod/chown or credential copying. Creation MUST NOT change the caller's umask.
 
 #### Scenario: Missing directories
 - **WHEN** one or more writable OpenCode XDG directories do not exist
@@ -19,20 +19,20 @@ Before image operations the wrapper SHALL privately create missing OpenCode conf
 - **AND** existing permissions, ownership, and credentials remain unchanged
 
 ### Requirement: Consistent effective HOME and XDG layout
-Sessions SHALL use `HOME=/opencode-home` with the four XDG bases below it. Without `OPENCODE_CONTAINER_STATE_DIR`, `/opencode-home` SHALL be an ephemeral tmpfs, and the caller's validated OpenCode directories at fixed paths below the host home SHALL be mounted at fixed paths below it; host `XDG_*_HOME` variables SHALL NOT relocate them. Other host HOME content MUST NOT become writable or be mounted implicitly.
+Sessions SHALL use `HOME=/opencode-home` with the four XDG bases below it. Without `OPENCODE_CONTAINER_STATE_DIR`, `/opencode-home` SHALL be an ephemeral tmpfs, and the caller's validated OpenCode directories at fixed native paths or the verified desktop paths SHALL be mounted at fixed paths below it; host `XDG_*_HOME` variables SHALL NOT relocate them. Other host HOME content MUST NOT become writable or be mounted implicitly.
 
 #### Scenario: Default layout with host state
-- **WHEN** a session starts without `OPENCODE_CONTAINER_STATE_DIR`
+- **WHEN** a native Linux session starts without `OPENCODE_CONTAINER_STATE_DIR`
 - **THEN** `HOME` is `/opencode-home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `/opencode-home/.config`, `/opencode-home/.local/share`, `/opencode-home/.cache` and `/opencode-home/.local/state`
 - **AND** the caller's fixed host OpenCode directories are mounted read/write at the `opencode` subdirectory of each base
 - **AND** files written elsewhere below `/opencode-home` do not survive the session
 
 #### Scenario: Nonstandard HOME and symlinked XDG base
-- **WHEN** the host HOME is nonstandard and a fixed host OpenCode directory resolves through a symlink
+- **WHEN** the native Linux HOME is nonstandard and a fixed host OpenCode directory resolves through a symlink
 - **THEN** the physical validated OpenCode directories are mounted at the fixed destinations under `/opencode-home`
 
 #### Scenario: Host XDG variables are set
-- **WHEN** the host sets `XDG_CONFIG_HOME=/srv/config` and `XDG_DATA_HOME=/srv/data`
+- **WHEN** the native Linux host sets `XDG_CONFIG_HOME=/srv/config` and `XDG_DATA_HOME=/srv/data`
 - **THEN** the session still mounts `~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode` and `~/.local/state/opencode` below the caller's home, and nothing below `/srv` is created or mounted
 
 #### Scenario: Configuration directory override
@@ -43,6 +43,11 @@ Sessions SHALL use `HOME=/opencode-home` with the four XDG bases below it. Witho
 #### Scenario: Session names the effective configuration directory
 - **WHEN** any session starts, with or without a host `OPENCODE_CONTAINER_CONFIG_DIR`
 - **THEN** the session has `OPENCODE_CONTAINER_CONFIG_DIR=/opencode-home/.config/opencode` and the host value is not forwarded
+
+#### Scenario: Shared state under the verified desktop root
+- **WHEN** a managed macOS or Windows session uses shared state and a verified host sandbox root
+- **THEN** the default configuration source is `<host_root>/opencode-container/config` and the OpenCode data, cache and state directories come from their existing XDG-relative paths under `<host_root>/shared`
+- **AND** the mount destinations retain the four OpenCode XDG paths under `/opencode-home`
 
 ### Requirement: Physical bind paths and integration boundaries
 The wrapper SHALL preserve physical absolute workspace and state bind sources, support spaces and commas without argument splitting, and start in the original physical working directory. Only the workspace, four OpenCode state directories, and explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts MUST be read-only.
@@ -202,7 +207,7 @@ Wrapper help and the README SHALL list `OPENCODE_CONTAINER_PROVIDER` with its ac
 - **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_PERMISSION`, `OPENCODE_SERVER_USERNAME`, `OPENCODE_SERVER_PASSWORD`, the `OPENCODE_DISABLE_*` controls and the provider variables need `OPENCODE_CONTAINER_ENV_VARS` there, and that path values must be distribution paths
 
 ### Requirement: Sessions have explicit resource budgets
-Every OpenCode and shell container SHALL be created with a memory limit, a CPU limit and a process limit for each budget whose cgroup v2 controller (`memory`, `cpu`, `pids`) the verified rootless engine delegates. The defaults SHALL be 4 GiB memory, 2 CPUs and 512 processes. `OPENCODE_CONTAINER_MEMORY_LIMIT`, `OPENCODE_CONTAINER_CPU_LIMIT` and `OPENCODE_CONTAINER_PIDS_LIMIT` SHALL override them. Only an unset variable SHALL select its default; no value SHALL disable a budget, and only a missing controller SHALL leave it unenforced.
+Every OpenCode and shell container SHALL be created with a memory limit, a CPU limit and a process limit for each budget whose cgroup v2 controller (`memory`, `cpu`, `pids`) the verified rootless engine delegates. The defaults SHALL be 6 GiB memory, 4 CPUs and 1024 processes. `OPENCODE_CONTAINER_MEMORY_LIMIT`, `OPENCODE_CONTAINER_CPU_LIMIT` and `OPENCODE_CONTAINER_PIDS_LIMIT` SHALL override them. Only an unset variable SHALL select its default; no value SHALL disable a budget, and only a missing controller SHALL leave it unenforced.
 
 #### Scenario: Accepted formats
 - **WHEN** the operator sets a budget variable
@@ -210,7 +215,7 @@ Every OpenCode and shell container SHALL be created with a memory limit, a CPU l
 
 #### Scenario: Default budgets
 - **WHEN** a session starts with none of the budget variables set on an engine delegating the `cpu`, `memory` and `pids` controllers
-- **THEN** the container is created with 4 GiB memory, 2 CPUs and 512 processes
+- **THEN** the container is created with 6 GiB memory, 4 CPUs and 1024 processes
 
 #### Scenario: Operator overrides budgets
 - **WHEN** the operator sets `OPENCODE_CONTAINER_MEMORY_LIMIT=8g`, `OPENCODE_CONTAINER_CPU_LIMIT=1.5` and `OPENCODE_CONTAINER_PIDS_LIMIT=1024` on an engine delegating all three controllers
@@ -280,6 +285,10 @@ Before starting the application, each launch SHALL inspect the created container
 #### Scenario: Engine query fails
 - **WHEN** a missing isolated state directory is selected and the engine query fails
 - **THEN** the wrapper exits without creating the directory
+
+#### Scenario: Default isolated state under the verified desktop root
+- **WHEN** managed macOS or Windows setup selects isolated state with the default path
+- **THEN** setup resolves it as `<host_root>/opencode-container/state` and the launcher applies the existing private-child and workspace-overlap checks
 
 ### Requirement: Hardening controls are documented
 Wrapper help and the README SHALL document the budget variables with defaults and accepted formats, the lifetime variable, the state directory option, the unsafe-workspace override with the refused directories, and that capabilities are dropped in every mode. They SHALL document the process rlimit fallback, its per-session scope, the condition under which it applies, and that memory and CPU have no fallback. They SHALL state that budgets and tmpfs sizes do not bound workspace or state storage growth. Help SHALL remain free of engine queries and state creation.
@@ -365,7 +374,7 @@ When the verified engine does not delegate the `pids` controller and the engine 
 
 #### Scenario: Process controller missing on a per-container host
 - **WHEN** a session starts with the default budgets on an engine delegating `cpu` and `memory` but not `pids`, on a host that counts the process rlimit per container
-- **THEN** the container's first process sets a soft and hard process rlimit of 512 before the application, or the guard in restricted modes, runs
+- **THEN** the container's first process sets a soft and hard process rlimit of 1024 before the application, or the guard in restricted modes, runs
 - **AND** the container is created without a cgroup process limit and without a process rlimit requested from the engine
 - **AND** the memory and CPU limits are applied as before
 
@@ -418,3 +427,44 @@ No OpenCode or shell session container SHALL receive a host Podman socket mount 
 #### Scenario: Unrestricted session without library images
 - **WHEN** an unrestricted session starts with no image toolchains in the library
 - **THEN** `/run/podman/podman.sock` is absent and neither `CONTAINER_HOST` nor `DOCKER_HOST` is set
+
+### Requirement: Launch inputs on SELinux hosts
+On an enforcing SELinux engine the wrapper SHALL verify labels on workspace and writable state inputs before creating a session. It SHALL preserve operator workspace labels and use verified private read-only mounts or wrapper-owned labeled paths as appropriate.
+
+#### Scenario: Guard from a release that containers cannot map
+- **WHEN** SELinux is enforcing and the release lives where confined containers cannot map or read its files
+- **THEN** the session runs a staged copy of the guard whose digest matches the verified guard, with staged copies of the resolver configuration and, in mirror and provider modes, of the relay modules
+- **AND** the release files keep their labels and the copies are removed with the session
+
+#### Scenario: Existing directory without a container label
+- **WHEN** SELinux is enabled and an existing state directory or toolchain library that the launch mounts has neither the shared container label nor a fixed filesystem context
+- **THEN** the launch stops before creating the container, names the directory and directs the operator to rerun setup or to label that directory
+- **AND** the launch does not relabel the directory
+
+#### Scenario: Directory created by the launch
+- **WHEN** SELinux is enabled and the launch creates a new state directory or toolchain library
+- **THEN** it gives that new empty directory the shared container label before mounting it
+
+#### Scenario: Session directory on an SELinux engine
+- **WHEN** SELinux is enforcing and a launch creates its private session directory, in the egress runtime directory or the temporary directory
+- **THEN** the new empty directory gets the shared container label before any session file is created in it
+- **AND** the egress proxy can read its configuration and write its transport and logs, and the agent and the session container engine can read the session files mounted into them
+- **AND** a failure to label it stops the launch before any container is created
+
+#### Scenario: Host CA bundle on an SELinux engine
+- **WHEN** SELinux is enforcing and a launch runs with host CA trust enabled for a custom bundle file in the operator's home directory
+- **THEN** the launch writes a private `0400` copy of the bundle into the labeled session directory and mounts that copy read-only into the agent container (and into the session container engine when active)
+- **AND** confined containers read the staged bundle without relabeling the operator's original file, and the staged copy is removed at shutdown
+
+#### Scenario: Image build with host CA bundle on an SELinux engine
+- **WHEN** SELinux is enforcing and `--container-build`, an on-demand build, or setup's guard-toolchain build runs with host CA trust enabled
+- **THEN** the build creates a private temporary stage directory, gives the empty directory the shared container label before writing the `0400` bundle copy, passes the staged copy as `id=build-ca`, and removes the stage directory afterwards
+- **AND** a failure to label the stage directory stops the build before invoking `podman build` and removes the stage directory
+
+#### Scenario: Engine without SELinux
+- **WHEN** the verified engine reports SELinux disabled
+- **THEN** no label check or labeling takes place, and launches still mount staged release copies and staged host CA copies
+
+#### Scenario: Operator workspace
+- **WHEN** the operator's workspace has a label that confined containers cannot use
+- **THEN** the launch neither labels nor checks it, and the engine reports any denial

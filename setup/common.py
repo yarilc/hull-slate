@@ -6,7 +6,9 @@ from pathlib import Path
 import re
 import stat
 from collections import deque
+import subprocess
 import sys
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'network'))
 import agent_budgets  # noqa: E402
@@ -26,20 +28,39 @@ class EntryOverlap(SetupError):
 
 # Set by the Windows bootstrap to the entry's directory, translated into the distribution.
 WINDOWS_ENTRY = 'WRAPPER_WINDOWS_ENTRY'
+WINDOWS_SANDBOX_CONFIG = 'WRAPPER_WINDOWS_SANDBOX_CONFIG'
+WINDOWS_SANDBOX_STATE = 'WRAPPER_WINDOWS_SANDBOX_STATE'
+WINDOWS_SANDBOX_PATHS = (
+    (WINDOWS_SANDBOX_CONFIG, 'The Windows sandbox configuration directory'),
+    (WINDOWS_SANDBOX_STATE, 'The Windows sandbox state directory'),
+)
+# Set by the macOS or Windows host entry when host-backed persistence under
+# ${HOME}/.config/sandboxes is active. HOST_SANDBOX_DRVFS is set to '1' only
+# after the Windows host verifies user-only NTFS ACLs and non-reparse-point
+# safety on %USERPROFILE%\.config\sandboxes.
+HOST_SANDBOX_DIR = 'WRAPPER_HOST_SANDBOX_DIR'
+HOST_SANDBOX_DRVFS = 'WRAPPER_HOST_SANDBOX_DRVFS'
+DRVFS_FSTYPES = frozenset({'drvfs', '9p'})
+SHARE_FSTYPES = frozenset({'drvfs', '9p', 'virtiofs'})
 # WSL drive mounts (drvfs) ignore letter case.
 DRIVE_MOUNT = re.compile(r'/mnt/[A-Za-z](?:/|$)')
 
+HOST_PREFS_SCHEMA = 1
+HOST_PREFS_FIELDS = {
+    'schema_version', 'wrapper', 'network', 'auth', 'state_mode',
+    'yolo', 'worktree', 'memory_limit', 'cpu_limit', 'pids_limit',
+    'run_timeout', 'trust_ca',
+}
+HOST_PREFS_BOOLS = ('yolo', 'worktree', 'trust_ca')
+HOST_PREFS_MAX_BYTES = 16384
 
-# Reviewed toolchain recipes that every release installs (`--container-toolchain add <name>`).
-TOOLCHAIN_CATALOG = tuple('setup/toolchain-catalog/' + name + '.json'
-                          for name in ('go', 'java21', 'maven3.9', 'node24', 'python3.13', 'rust'))
-MIRROR_CATALOG = tuple('setup/mirror-catalog/' + name + '.json'
-                       for name in ('rocky9', 'al2023', 'maven-central', 'pypi', 'npm', 'crates-io'))
+
 MANIFEST = (
     PROFILE.wrapper, 'launcher/core.sh', 'launcher/windows/bootstrap.sh', 'launcher/windows/enter.sh',
+    'launcher/macos/entry.py', 'launcher/macos/guest.py', 'launcher/macos/machine.py',
     'agent/launcher.sh', 'Containerfile', '.containerignore', agent_profile.PROFILE, agent_profile.POLICY,
     'setup/common.py', 'setup/setup.py', 'setup/launch.py', 'setup/smoke.py', 'setup/diagnostics.py',
-    'setup/toolchains.py', 'setup/mirrors.py', 'setup/engine.py', *TOOLCHAIN_CATALOG, *MIRROR_CATALOG,
+    'setup/toolchains.py', 'setup/mirrors.py', 'setup/engine.py',
     'network/Containerfile', 'network/.containerignore',
     'launcher/engine/Containerfile', 'launcher/engine/.containerignore', 'launcher/engine/cgroup.sh',
     'launcher/engine/containers.conf', 'launcher/engine/entrypoint.sh', 'launcher/engine/resolv.conf',
@@ -97,13 +118,113 @@ def absolute(value):
     return str(Path(value).absolute())
 
 
-def trusted(path, *, missing=False):
+def host_sandbox_dir(env=None):
+    """Return the active host sandbox data root (${HOME}/.config/sandboxes), or None."""
+    env = os.environ if env is None else env
+    raw = env.get(HOST_SANDBOX_DIR, '')
+    if not raw:
+        return None
+    return Path(absolute(raw))
+
+
+def default_config_dir(env=None):
+    env = os.environ if env is None else env
+    root = host_sandbox_dir(env)
+    if root is not None:
+        return root / PROFILE.name / 'config'
+    return Path(env['HOME']) / PROFILE.config_home
+
+
+def default_state_dir(env=None):
+    env = os.environ if env is None else env
+    root = host_sandbox_dir(env)
+    if root is not None:
+        return root / PROFILE.name / 'state'
+    return Path(env['HOME']) / '.local/share' / PROFILE.name / 'home'
+
+
+def shared_dirs_base(env=None):
+    env = os.environ if env is None else env
+    root = host_sandbox_dir(env)
+    if root is not None:
+        return root / 'shared'
+    return Path(env['HOME'])
+
+
+def _unescape_mount(value):
+    return re.sub(r'\\([0-7]{3})', lambda match: chr(int(match.group(1), 8)), value)
+
+
+def _mount_entry(path, mountinfo='/proc/self/mountinfo'):
+    """Return (fstype, options) for the deepest mount holding path."""
+    target = os.path.realpath(path)
+    best, fstype, options = '', '', ''
+    try:
+        lines = Path(mountinfo).read_text().splitlines()
+    except OSError:
+        return '', ''
+    for line in lines:
+        fields = line.split(' ')
+        if '-' not in fields[6:]:
+            continue
+        separator = fields.index('-', 6)
+        point = _unescape_mount(fields[4])
+        if (target == point or target.startswith(point.rstrip('/') + '/')) and len(point) >= len(best):
+            best = point
+            fstype = fields[separator + 1] if separator + 1 < len(fields) else ''
+            options = ','.join((fields[5], *fields[separator + 3:separator + 4]))
+    return fstype, options
+
+
+def mount_fstype(path, mountinfo='/proc/self/mountinfo'):
+    """Return the kernel filesystem type holding path, or '' if unavailable."""
+    return _mount_entry(path, mountinfo=mountinfo)[0]
+
+
+def host_verified_drvfs(path, env=None, *, mountinfo='/proc/self/mountinfo'):
+    """Whether path is admitted under the Windows host-NTFS-ACL-verified drvfs root.
+
+    Admits ONLY non-symlink paths strictly inside (or equal to) WRAPPER_HOST_SANDBOX_DIR
+    when WRAPPER_HOST_SANDBOX_DRVFS == '1' AND the mount is confirmed drvfs/9p.
+    Native Linux, macOS virtiofs, and any unverified drvfs path return False.
+    """
+    env = os.environ if env is None else env
+    if env.get(HOST_SANDBOX_DRVFS) != '1':
+        return False
+    raw_root = env.get(HOST_SANDBOX_DIR, '')
+    if not raw_root:
+        return False
+    try:
+        root_lex = Path(absolute(raw_root))
+        if root_lex.is_symlink():
+            return False
+        root_resolved, root_links = launcher_paths(root_lex)
+        if any(same_or_inside(link, root_lex) or same_or_inside(link, root_resolved) for link in root_links):
+            return False
+        lex = Path(absolute(str(path)))
+        resolved, links = launcher_paths(lex)
+    except (SetupError, OSError, ValueError):
+        return False
+    if not (same_or_inside(resolved, root_resolved) and same_or_inside(Path(os.path.abspath(str(lex))), root_lex)):
+        return False
+    if any(same_or_inside(link, root_lex) or same_or_inside(link, root_resolved) for link in links):
+        return False
+    return (mount_fstype(root_resolved, mountinfo=mountinfo) in DRVFS_FSTYPES
+            and mount_fstype(resolved, mountinfo=mountinfo) in DRVFS_FSTYPES)
+
+
+def trusted(path, *, missing=False, env=None):
     """Check lexical and physical ancestors, including paths not yet created."""
     path = Path(absolute(str(path)))
     resolved = path.resolve(strict=not missing)
+    drvfs_admitted = host_verified_drvfs(path, env=env)
     for item in set((path, *path.parents, resolved, *resolved.parents)):
         if not item.exists():
             if item.is_symlink() or not missing:
+                raise SetupError(f'Invalid protected path: {item}')
+            continue
+        if drvfs_admitted and mount_fstype(item) in DRVFS_FSTYPES:
+            if item.is_symlink():
                 raise SetupError(f'Invalid protected path: {item}')
             continue
         info = item.stat()
@@ -112,9 +233,10 @@ def trusted(path, *, missing=False):
     return resolved
 
 
-def private(path, *, create=False):
+def private(path, *, create=False, env=None):
     path = Path(path)
-    trusted(path, missing=not path.exists())
+    drvfs_admitted = host_verified_drvfs(path, env=env)
+    trusted(path, missing=not path.exists(), env=env)
     if create:
         old = os.umask(0o077)
         try:
@@ -124,11 +246,13 @@ def private(path, *, create=False):
     if path.exists():
         info = path.stat()
         reason = None
-        if not path.is_dir():
+        if drvfs_admitted and path.is_symlink():
+            reason = 'it is a symbolic link under the Windows sandbox root'
+        elif not path.is_dir():
             reason = 'it is not a directory'
-        elif info.st_uid != os.getuid():
+        elif not drvfs_admitted and info.st_uid != os.getuid():
             reason = f'it belongs to UID {info.st_uid}, not the calling user'
-        elif info.st_mode & 0o077:
+        elif not drvfs_admitted and info.st_mode & 0o077:
             reason = (f'mode {info.st_mode & 0o777:o} grants group/other access; run chmod 700 {path} '
                       'or use native Linux storage that enforces Unix permissions')
         elif not os.access(path, os.R_OK | os.W_OK | os.X_OK):
@@ -137,6 +261,49 @@ def private(path, *, create=False):
             raise SetupError(f'Private caller-owned directory required: {path} ({reason}); '
                              'existing permissions were not changed.')
     return path.resolve()
+
+
+# SELinux engines (design D2 and D3 of support-enforcing-selinux-sessions): the
+# shared container label, the one Podman's z option applies, lets every session,
+# the toolchain verifier and the session engine use the same host directory.
+CONTAINER_FILE_TYPE = 'container_file_t'
+CONTAINER_LEVEL = 's0'
+
+
+def fixed_context(path, mountinfo='/proc/self/mountinfo'):
+    """Whether the filesystem holding path is mounted with a fixed context= option.
+
+    A fixed context cannot be changed; if the policy denies it, the engine
+    reports the denial (a Podman machine's host share, for example).
+    """
+    _, options = _mount_entry(path, mountinfo=mountinfo)
+    return ',context=' in ',' + options
+
+
+def container_accessible(path):
+    """Whether confined containers can use a host directory on an SELinux engine."""
+    try:
+        context = os.getxattr(path, 'security.selinux').rstrip(b'\0').decode('ascii', 'replace')
+    except OSError:
+        context = ''
+    fields = context.split(':', 3)
+    if len(fields) == 4 and fields[2] == CONTAINER_FILE_TYPE and fields[3] == CONTAINER_LEVEL:
+        return True
+    return fixed_context(path)
+
+
+def label_for_containers(path, *, recursive=False):
+    """Give a host directory the shared container label; a failure stops with chcon's error."""
+    command = ['chcon', *(['-R'] if recursive else []), '-t', CONTAINER_FILE_TYPE, '-l', CONTAINER_LEVEL,
+               '--', str(path)]
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE, text=True)
+    except OSError as error:
+        raise SetupError(f'Cannot give {path} the container label: {error.strerror}') from None
+    if result.returncode:
+        reason = result.stderr.strip()[-400:] or f'chcon exited with status {result.returncode}'
+        raise SetupError(f'Cannot give {path} the container label: {reason}')
 
 
 def installation_directory(path, *, create=False):
@@ -341,8 +508,10 @@ def writable_mounts(env, args=(), worktree=False, workspace=None):
                 raise SetupError('Isolated configuration escapes the selected state home.')
         mounts.append(state)
     else:
-        mounts += [Path(env.get(config_name) or Path(env['HOME']) / PROFILE.config_home).resolve(),
-                   *((Path(env['HOME']) / shared).resolve() for shared in PROFILE.shared_dirs)]
+        config_path = Path(env[config_name]) if env.get(config_name) else default_config_dir(env)
+        shared_base = shared_dirs_base(env)
+        mounts += [config_path.resolve(),
+                   *((shared_base / shared).resolve() for shared in PROFILE.shared_dirs)]
     return mounts
 
 
@@ -381,22 +550,88 @@ def same_or_inside(inner, outer):
     return inner == outer or inner.startswith(outer.rstrip('/') + '/')
 
 
+def _same_path(left, right):
+    return same_or_inside(left, right) and same_or_inside(right, left)
+
+
+def _overlaps_case_aware(left, right):
+    return same_or_inside(left, right) or same_or_inside(right, left)
+
+
+def _strictly_inside(inner, outer):
+    return same_or_inside(inner, outer) and not _same_path(inner, outer)
+
+
+def allowed_host_sandbox_mount(mount, host_root, *, is_shared_dir=False, wrapper=None):
+    """Whether a state mount is isolated from control/shared/sibling paths in host_root.
+
+    Paths that do not overlap host_root are unrestricted by this rule. Paths
+    overlapping host_root must lie strictly inside <host_root>/<wrapper>/
+    (excluding preferences.json) for config/state mounts, or strictly inside
+    <host_root>/shared/ (excluding shared/mirrors and shared/toolchains) for
+    declared shared directories.
+    """
+    target = Path(mount).resolve()
+    root = Path(host_root).resolve()
+    if not _overlaps_case_aware(target, root):
+        return True
+    if is_shared_dir:
+        shared_root = root / 'shared'
+        return (_strictly_inside(target, shared_root)
+                and not _overlaps_case_aware(target, shared_root / 'mirrors')
+                and not _overlaps_case_aware(target, shared_root / 'toolchains'))
+    wrapper_root = root / (wrapper or PROFILE.name)
+    return (_strictly_inside(target, wrapper_root)
+            and not _overlaps_case_aware(target, wrapper_root / 'preferences.json'))
+
+
+def protect_windows_path(raw, mounts, *, env_name, label):
+    if not raw.startswith('/'):
+        raise SetupError(env_name + ' must be an absolute path.')
+    # drvfs paths cannot pass trusted(): the protection is that no mount reaches them.
+    target = Path(raw).resolve()
+    for mount in mounts:
+        if _overlaps_case_aware(target, mount):
+            raise EntryOverlap(label + ' ' + str(target) + ' overlaps the writable mount '
+                               + str(mount) + '; launch from a project outside it, or move the entry.')
+
+
+def protect_host_sandbox(raw, mounts, *, env_name, label, isolated):
+    """Keep workspace outside host_root and isolate state mounts inside host_root."""
+    if not raw.startswith('/'):
+        raise SetupError(env_name + ' must be an absolute path.')
+    target = Path(raw).resolve()
+    workspace = mounts[0]
+    if _overlaps_case_aware(target, workspace):
+        raise EntryOverlap(label + ' ' + str(target) + ' overlaps the writable mount '
+                           + str(workspace) + '; launch from a project outside it, or move the entry.')
+    for index, mount in enumerate(mounts[1:]):
+        is_shared_dir = (not isolated) and (index > 0)
+        if not allowed_host_sandbox_mount(mount, target, is_shared_dir=is_shared_dir):
+            raise EntryOverlap(label + ' control or sibling path overlaps the writable state mount '
+                               + str(mount) + '; keep state inside ' + str(target / PROFILE.name)
+                               + '/config or /state.')
+
+
 def protect_windows_entry(entry, mounts):
     """The session must never write the Windows entry that starts the next launch."""
-    if not entry.startswith('/'):
-        raise SetupError(WINDOWS_ENTRY + ' must be an absolute path.')
-    # drvfs paths cannot pass trusted(): the protection is that no mount reaches them.
-    entry = Path(entry).resolve()
-    for mount in mounts:
-        if same_or_inside(entry, mount) or same_or_inside(mount, entry):
-            raise EntryOverlap('The Windows entry directory ' + str(entry) + ' overlaps the writable mount '
-                               + str(mount) + '; launch from a project outside it, or move the entry.')
+    protect_windows_path(entry, mounts, env_name=WINDOWS_ENTRY, label='The Windows entry directory')
 
 
 def protect_mounts(value, env, args=(), *, launcher=None, workspace=None):
     mounts = writable_mounts(env, args, value['worktree'], workspace)
+    isolated = bool(env.get(PROFILE.env('STATE_DIR')))
     if env.get(WINDOWS_ENTRY):
         protect_windows_entry(env[WINDOWS_ENTRY], mounts)
+    if env.get(WINDOWS_SANDBOX_STATE):
+        protect_windows_path(env[WINDOWS_SANDBOX_STATE], mounts,
+                             env_name=WINDOWS_SANDBOX_STATE, label='The Windows sandbox state directory')
+    for env_name, label in (
+        (WINDOWS_SANDBOX_CONFIG, 'The Windows sandbox configuration directory'),
+        (HOST_SANDBOX_DIR, 'The host sandbox configuration directory'),
+    ):
+        if env.get(env_name):
+            protect_host_sandbox(env[env_name], mounts, env_name=env_name, label=label, isolated=isolated)
     paths = [value['installation'], value['command']]
     if launcher is not None:
         resolved, links = launcher_paths(launcher)
@@ -434,12 +669,12 @@ def prepare_state(env, *, create=False):
     checked = []
     for index, path in enumerate(paths):
         if isolated or index == 0 or PROFILE.private_shared_dirs:
-            private(path, create=create)
+            private(path, create=create, env=env)
             checked.append((path, True))
         else:
             checked.append((path, False))
             # Shared tool settings are writable state, not a credential home.
-            trusted(path, missing=True)
+            trusted(path, missing=True, env=env)
             if create:
                 old = os.umask(0o077)
                 try:
@@ -451,8 +686,125 @@ def prepare_state(env, *, create=False):
     if isolated:
         child = Path(isolated) / PROFILE.config_home
         if child.exists():
-            private(child)
+            private(child, env=env)
     return checked
+
+
+def host_preferences_path(env=None):
+    """Return <host_root>/<wrapper>/preferences.json when host persistence is active."""
+    root = host_sandbox_dir(env)
+    if root is None:
+        return None
+    return root / PROFILE.name / 'preferences.json'
+
+
+def validate_host_preferences(value, *, path=None):
+    location = f' ({path})' if path else ''
+    if not isinstance(value, dict) or set(value) != HOST_PREFS_FIELDS:
+        raise SetupError(f'Invalid host preferences fields{location}; no secrets or unknown fields are accepted.')
+    if type(value['schema_version']) is not int or value['schema_version'] != HOST_PREFS_SCHEMA:
+        raise SetupError(f'Unsupported host preferences schema_version{location}.')
+    if value['wrapper'] != PROFILE.name:
+        raise SetupError(f'Host preferences wrapper mismatch{location}: expected {PROFILE.name}.')
+    for name in HOST_PREFS_BOOLS:
+        if type(value[name]) is not bool:
+            raise SetupError(f'Invalid host preferences boolean {name}{location}.')
+    if value['network'] not in ('offline', 'mirror', 'provider', 'unrestricted') or value['auth'] not in ('none', *PROFILE.auth):
+        raise SetupError(f'Invalid host preferences network/authentication choice{location}.')
+    if value['network'] == 'provider' and value['auth'] == 'none':
+        raise SetupError(f'Host preferences provider mode requires an authentication profile{location}.')
+    if value['state_mode'] not in ('shared', 'isolated'):
+        raise SetupError(f'Invalid host preferences state_mode{location}.')
+    if value['yolo'] and not PROFILE.approval_bypass_env:
+        raise SetupError(f'Host preferences enable permission bypass, which this profile does not declare{location}.')
+    for name, suffix in BUDGETS.items():
+        if not isinstance(value[name], str):
+            raise SetupError(f'Invalid host preferences budget {name}{location}.')
+        try:
+            if agent_budgets.canonical(suffix, value[name]) != value[name]:
+                raise agent_budgets.BudgetError(suffix)
+        except agent_budgets.BudgetError:
+            raise SetupError(f'Invalid host preferences budget or lifetime {name}{location}.') from None
+    return value
+
+
+def host_preferences_from_setup(value):
+    return {
+        'schema_version': HOST_PREFS_SCHEMA,
+        'wrapper': PROFILE.name,
+        'network': value['network'],
+        'auth': value['auth'],
+        'state_mode': 'isolated' if value['state_dir'] else 'shared',
+        'yolo': value['yolo'],
+        'worktree': value['worktree'],
+        'trust_ca': value['trust_ca'],
+        **{name: value[name] for name in BUDGETS},
+    }
+
+
+def load_host_preferences(env=None):
+    """Read and validate portable host preferences if present, else return None."""
+    env = os.environ if env is None else env
+    path = host_preferences_path(env)
+    if path is None or not os.path.lexists(path):
+        return None
+    if path.is_symlink():
+        raise SetupError(f'Host preferences must be a regular file, not a symbolic link: {path}')
+    resolved = trusted(path, env=env)
+    drvfs_admitted = host_verified_drvfs(path, env=env)
+    try:
+        descriptor = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise SetupError(f'Cannot read host preferences {path}: {error.strerror}') from None
+    try:
+        with os.fdopen(descriptor, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise SetupError(f'Host preferences must be a regular unlinked file: {path}')
+            if not drvfs_admitted and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+                raise SetupError(f'Host preferences must be private (mode 0600) and caller-owned: {path}')
+            if info.st_size > HOST_PREFS_MAX_BYTES:
+                raise SetupError(f'Host preferences exceed {HOST_PREFS_MAX_BYTES} bytes: {path}')
+            raw = handle.read(HOST_PREFS_MAX_BYTES + 1)
+    except SetupError:
+        raise
+    except OSError as error:
+        raise SetupError(f'Cannot read host preferences {path}: {error.strerror}') from None
+    if len(raw) > HOST_PREFS_MAX_BYTES:
+        raise SetupError(f'Host preferences exceed {HOST_PREFS_MAX_BYTES} bytes: {path}')
+    try:
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, json.JSONDecodeError, SetupError) as error:
+        raise SetupError(f'Invalid host preferences JSON in {path}: {error}') from None
+    return validate_host_preferences(data, path=path)
+
+
+def save_host_preferences(value, env=None):
+    """Atomically write portable non-secret wrapper preferences to <host_root>/<wrapper>/preferences.json."""
+    env = os.environ if env is None else env
+    path = host_preferences_path(env)
+    if path is None:
+        return None
+    payload = validate_host_preferences(host_preferences_from_setup(value), path=path)
+    parent = private(path.parent, create=True, env=env)
+    target = parent / 'preferences.json'
+    if os.path.lexists(target) and (target.is_symlink() or target.is_dir()):
+        raise SetupError(f'Unsafe host preferences path: {target}')
+    temporary = parent / ('.preferences.json.' + uuid.uuid4().hex + '.new')
+    try:
+        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, sort_keys=True, indent=2)
+            handle.write('\n')
+        os.replace(temporary, target)
+    except OSError as error:
+        if os.path.lexists(temporary):
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        raise SetupError(f'Cannot write host preferences {target}: {error.strerror}') from None
+    return target
 
 
 if __name__ == '__main__':

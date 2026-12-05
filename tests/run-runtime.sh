@@ -16,20 +16,10 @@ host_socket=$(podman --remote --url "unix://$socket" info --format '{{.Host.Remo
 [[ "$host_socket" == /* ]] || { printf 'Runtime tests require an absolute host socket path\n' >&2; exit 1; }
 pattern=test_runtime.py
 guard_environment=()
-# The default runtime suite and the guarded Windows-workspace check write below
-# the checkout's .test-state.
+# The default runtime suite writes below the checkout's .test-state.
 project_mode=ro
-# Shared suites copied from the reference, run without real-engine opt-ins: every
-# shared test module of tests/test_alignment.py except test_setup, which --setup
-# runs with a writable checkout, plus OpenCode's image-pin checks.
-shared=(test_reference_copy test_alignment test_launcher test_agent_profile test_network_policy test_mux test_tls_client_hello
-    test_tls_proxy test_platform test_qualification test_guard test_session test_network_feasibility
-    test_engine test_toolchains test_dependency_mirror test_mirror_profiles test_windows_bootstrap test_windows_enter
-    test_image_pins)
 case "${1:-}" in
-    # The shared launcher tests and this wrapper's own: test_launcher.py, test_wrapper.py.
-    --wrapper) pattern='test_[lw][ar][au]*.py' ;;
-    --shared) pattern='' ;;
+    --wrapper) pattern=test_wrapper.py ;;
     --setup) pattern=test_setup.py; project_mode=rw ;;
     --setup-runtime) pattern=test_setup_runtime.py; project_mode=rw ;;
     --qualification) pattern=test_qualification.py ;;
@@ -54,13 +44,7 @@ volume=$(podman volume create --label io.opencode-container.acceptance=runner)
 cleanup() { podman volume rm --force "$volume" >/dev/null; }
 trap cleanup EXIT
 native_root=$(podman volume inspect --format '{{.Mountpoint}}' "$volume")
-if [[ -n "$pattern" ]]; then
-    selection=(discover -s tests -p "$pattern" -v)
-    runtime_environment=(--env OPENCODE_RUNTIME_TESTS=1 --env SANDBOX_RUNTIME_TESTS=1)
-else
-    selection=(-v "${shared[@]/#/tests.}")
-    runtime_environment=()
-fi
+selection=(discover -s tests -p "$pattern" -v)
 # Wrapper fixtures need private, executable temporary storage: the runner's
 # /tmp is world-writable, and the toolchain library refuses such ancestors.
 podman run --rm --interactive --label io.opencode-container.acceptance=runner \
@@ -74,7 +58,7 @@ podman run --rm --interactive --label io.opencode-container.acceptance=runner \
     --workdir "$project_root" \
     --env HOME=/tmp \
     --env CONTAINER_HOST=unix:///run/podman/podman.sock \
-    "${runtime_environment[@]}" \
+    --env OPENCODE_RUNTIME_TESTS=1 --env SANDBOX_RUNTIME_TESTS=1 \
     --env "OPENCODE_CONTAINER_IMAGE=$image" --env "OPENCODE_TEST_TOOLS_IMAGE=$tools_image" \
     --env "OPENCODE_TEST_STATE_ROOT=$native_root" --env "SANDBOX_TEST_STATE_ROOT=$native_root" \
     "${guard_environment[@]}" \

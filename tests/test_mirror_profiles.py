@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, patch
 from sandbox_profile import ROOT, env as setting, test_setting
 
 sys.path.insert(0, str(ROOT / 'setup'))
+import common  # noqa: E402
 import mirrors  # noqa: E402
-from common import MANIFEST, MIRROR_CATALOG, SetupError  # noqa: E402
+from common import MANIFEST, SetupError  # noqa: E402
 from mirror_policy import profile  # noqa: E402
 from policy import PolicyError  # noqa: E402
 
@@ -45,17 +46,13 @@ class ProfileTests(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(PolicyError):
                 profile(sample(**extra))
 
-    def test_local_addresses_are_explicit_and_catalog_is_public(self):
+    def test_local_addresses_are_explicit(self):
         value = sample(addresses=['192.168.2.3', 'fd00::3'])
         self.assertEqual(profile(value)['upstreams'][0]['addresses'], ['192.168.2.3', 'fd00::3'])
-        with self.assertRaises(PolicyError):
-            profile(value, catalog=True)
 
     def test_split_prefixes_are_validated_independently(self):
         value = sample(artifact_bases=[{'base_url': 'https://storage.test/packages/', 'addresses': ['192.168.5.2']}])
         self.assertEqual(profile(value)['upstreams'][0]['artifact_bases'][0]['addresses'], ['192.168.5.2'])
-        with self.assertRaises(PolicyError):
-            profile(value, catalog=True)
         for url in ('https://packages.test/rpm/', 'https://storage.test/rpm/nested/', 'https://storage.test/'):
             with self.subTest(url=url), self.assertRaises(PolicyError):
                 profile(sample(artifact_bases=[{'base_url': url}]))
@@ -70,8 +67,6 @@ class ProfileTests(unittest.TestCase):
                            module_prefixes=['example.test/mod'],
                            sumdb={'base_url': 'https://sumdb.test/', 'addresses': ['192.168.5.4']})
         self.assertEqual(profile(lan_sumdb)['upstreams'][0]['sumdb']['addresses'], ['192.168.5.4'])
-        with self.assertRaises(PolicyError):
-            profile(lan_sumdb, catalog=True)
         for bad in (sample(sumdb={'base_url': 'https://sum.golang.org/'}),
                     sample(ecosystem='go', base_url='https://proxy.test/', module_prefixes=['example.test/mod'],
                            sumdb={'base_url': 'http://sum.golang.org/'}),
@@ -90,8 +85,6 @@ class LibraryTests(unittest.TestCase):
         self.base = Path(self.tmp.name).resolve()
         self.project = self.base / 'worktree' / 'project'
         self.project.mkdir(parents=True)
-        self.catalog = self.base / 'catalog'
-        self.catalog.mkdir()
         self.state = self.base / 'state'
         self.state.mkdir()
         self.env = {'HOME': str(self.base / 'home'), setting('STATE_DIR'): str(self.state)}
@@ -99,9 +92,6 @@ class LibraryTests(unittest.TestCase):
         previous = Path.cwd()
         os.chdir(self.project)
         self.addCleanup(os.chdir, previous)
-        patcher = patch.object(mirrors, 'CATALOG', self.catalog)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def write(self, path, value):
         path.write_text(json.dumps(value))
@@ -112,38 +102,28 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(mirrors.main(list(args), self.env), 0)
         return output.getvalue()
 
-    def test_catalog_list_add_and_remove(self):
-        self.write(self.catalog / 'public.json', sample('public') | {'default': True})
-        self.assertIn('public\tavailable', self.run_command('list'))
+    def test_file_list_add_and_remove(self):
+        self.assertEqual(self.run_command('list').splitlines(),
+                         [f'Mirror library: {self.library}', 'No mirror profiles are installed.'])
         self.assertFalse(self.library.exists())
-        self.run_command('add', 'public')
+        source = self.write(self.base / 'public.json', sample('public') | {'default': True})
+        self.run_command('add', str(source))
         self.assertEqual(self.library.stat().st_mode & 0o777, 0o700)
-        self.assertIn('public\t1\tdefault=yes\tinstalled', self.run_command('list'))
+        self.assertEqual(self.run_command('list').splitlines(),
+                         [f'Mirror library: {self.library}', 'public\t1\tdefault=yes\tinstalled'])
         self.run_command('remove', 'public')
-        self.assertIn('public\tavailable', self.run_command('list'))
+        self.assertEqual(self.run_command('list').splitlines(),
+                         [f'Mirror library: {self.library}', 'No mirror profiles are installed.'])
 
-    def test_release_catalog_uses_reviewed_public_rpm_prefixes(self):
-        directory = ROOT / 'setup/mirror-catalog'
-        files = sorted('setup/mirror-catalog/' + path.name for path in directory.glob('*.json'))
-        self.assertEqual(sorted(MIRROR_CATALOG), files)
-        self.assertLessEqual(set(MIRROR_CATALOG), set(MANIFEST))
-        for relative in MIRROR_CATALOG:
-            path = ROOT / relative
-            (self.catalog / path.name).write_bytes(path.read_bytes())
-        available = mirrors.profiles(self.catalog, catalog=True)
-        self.assertEqual(set(available), {'rocky9', 'al2023', 'maven-central', 'pypi', 'npm', 'crates-io'})
-        for item in available.values():
-            self.assertIs(item['default'], False)
-        self.assertEqual([item['id'] for item in available['rocky9']['upstreams']], ['baseos', 'appstream', 'extras'])
-        self.assertEqual(available['al2023']['revision'], '2023.12.20261120-x86_64')
-        self.assertEqual(available['al2023']['upstreams'][0]['artifact_bases'],
-                         [{'base_url': 'https://cdn.amazonlinux.com/al2023/blobstore/'}])
-        self.assertEqual(available['maven-central']['upstreams'][0]['base_url'], 'https://repo1.maven.org/maven2/')
-        self.assertEqual(available['pypi']['upstreams'][0]['artifact_bases'],
-                         [{'base_url': 'https://files.pythonhosted.org/packages/'}])
-        self.assertEqual(available['npm']['upstreams'][0]['probe_path'], 'ms')
-        self.assertEqual(available['crates-io']['upstreams'][0]['artifact_bases'],
-                         [{'base_url': 'https://static.crates.io/crates/'}])
+    def test_bare_name_is_treated_as_file_path_and_release_has_no_mirror_catalog(self):
+        with self.assertRaisesRegex(SetupError, 'writable workspace or state'):
+            self.run_command('add', 'rocky9')
+        with self.assertRaises(FileNotFoundError):
+            self.run_command('add', str(self.base / 'missing.json'))
+        self.assertFalse(self.library.exists())
+        self.assertFalse((ROOT / 'setup/mirror-catalog').exists())
+        self.assertFalse(hasattr(common, 'MIRROR_CATALOG'))
+        self.assertFalse(any(path.startswith('setup/mirror-catalog/') for path in MANIFEST))
 
     def test_invalid_replacement_preserves_installed_profile(self):
         source = self.write(self.base / 'local.json', sample())
@@ -301,3 +281,59 @@ class LibraryTests(unittest.TestCase):
             with self.assertRaisesRegex(SetupError, 'Unsafe protected path'):
                 mirrors.main(['add', r'C:\profiles\explicit.json'], bad_lib_env)
             self.assertFalse((drive / 'lib').exists())
+
+    def test_host_sandbox_shared_mirrors_library_persists_and_uses_runtime_lock(self):
+        host_root = self.base / 'host-sandboxes'
+        host_root.mkdir(mode=0o700)
+        runtime = self.base / 'runtime'
+        runtime.mkdir(mode=0o700)
+        env = {'HOME': str(self.base / 'guest-home-1'), 'XDG_RUNTIME_DIR': str(runtime),
+               'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        expected = host_root / 'shared' / 'mirrors'
+        self.assertEqual(mirrors.library_path(env), expected)
+        source = self.write(self.base / 'pypi.json', sample('pypi') | {'default': True})
+        with patch.object(mirrors, 'mount_fstype', return_value='virtiofs'):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(mirrors.main(['add', str(source)], env), 0)
+            # Host shares use a guest-local runtime lockfile instead of <library>/.lock.
+            self.assertFalse((expected / '.lock').exists())
+            self.assertTrue(list(runtime.glob('sandbox-mirrors-*.lock')))
+            # Simulate Podman Machine recreation with a brand-new guest HOME.
+            fresh_guest = env | {'HOME': str(self.base / 'guest-home-2')}
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(mirrors.main(['list'], fresh_guest), 0)
+            self.assertIn('pypi\t1\tdefault=yes\tinstalled', out.getvalue())
+            snapshot = mirrors.selection_snapshot(self.project, [self.project], [], fresh_guest)
+            self.assertIn('pypi', snapshot['profiles'])
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(mirrors.main(['remove', 'pypi'], fresh_guest), 0)
+            self.assertFalse((expected / 'pypi.json').exists())
+
+    def test_host_verified_drvfs_mirror_library_admitted_and_unverified_refused(self):
+        host_root = self.base / 'win-sandboxes'
+        host_root.mkdir(mode=0o777)
+        host_root.chmod(0o777)
+        runtime = self.base / 'win-runtime'
+        runtime.mkdir(mode=0o700)
+        source = self.write(self.base / 'npm.json', sample('npm'))
+        drvfs_env = {'HOME': str(self.base / 'wsl-home'), 'XDG_RUNTIME_DIR': str(runtime),
+                     'WRAPPER_HOST_SANDBOX_DIR': str(host_root), 'WRAPPER_HOST_SANDBOX_DRVFS': '1'}
+        def fake_fstype(path, **_):
+            return 'drvfs' if common.same_or_inside(path, host_root) else 'ext4'
+        with patch.object(common, 'mount_fstype', side_effect=fake_fstype), \
+                patch.object(mirrors, 'mount_fstype', side_effect=fake_fstype):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(mirrors.main(['add', str(source)], drvfs_env), 0)
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(mirrors.main(['list'], drvfs_env), 0)
+            self.assertIn('npm\t1\tdefault=no\tinstalled', out.getvalue())
+            # Without WRAPPER_HOST_SANDBOX_DRVFS=1, 0777 drvfs library is refused.
+            unverified = dict(drvfs_env)
+            unverified.pop('WRAPPER_HOST_SANDBOX_DRVFS')
+            with self.assertRaises(SetupError):
+                mirrors.main(['list'], unverified)
+        # On virtiofs, 0777 is refused even if WRAPPER_HOST_SANDBOX_DRVFS=1.
+        with patch.object(common, 'mount_fstype', return_value='virtiofs'), \
+                patch.object(mirrors, 'mount_fstype', return_value='virtiofs'):
+            with self.assertRaises(SetupError):
+                mirrors.main(['list'], drvfs_env)

@@ -4,20 +4,24 @@ Wrappers call fixed operations as separate processes (see network/README.md):
 
   prepare     preflight, platform check, guard probe, fixed qualification input
   start       policy snapshot, proxy create/start, readiness, effective hardening
-  agent-args  restricted container options and the guard/relay entrypoint
+  agent-args  restricted container options, staged release files and the
+              guard/relay entrypoint
   stop        bounded, ownership-confirmed proxy removal and diagnostics
 
 Agent-specific names come from the protected agent profile. The wrapper owns
 the session directory, its shutdown budget and the agent container.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 NETWORK = Path(__file__).resolve().parent
@@ -28,7 +32,7 @@ import agent_profile  # noqa: E402
 import mirror_policy  # noqa: E402
 import mirror_settings  # noqa: E402
 from proxy_hardening import PIDS_LIMIT as PROXY_PIDS_LIMIT  # noqa: E402
-from revisions import MUX_PROTOCOL, TLS_ENFORCEMENT as TLS  # noqa: E402
+from revisions import GUARD_FILTERS, MUX_PROTOCOL, TLS_ENFORCEMENT as TLS, linux_architecture  # noqa: E402
 
 GUARD = 'sandbox-egress-guard'
 EGRESS = '/opt/sandbox-egress'
@@ -41,6 +45,12 @@ PROXY_VARIABLES = ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
                    'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy')
 READY_SECONDS = 10
 CHECK_SECONDS = 5
+# Proxy startup diagnostics (design D4 of support-selinux-egress-sessions).
+STATE_INTERVAL = 0.5
+EXITED = ('exited', 'stopped', 'dead')
+OUTPUT_LINES = 20
+OUTPUT_LINE = 300
+OUTPUT_LIMIT = 2048
 QUALIFICATION_TARGETS = ('/workspace', '/shared-state', '/isolated-home', '/worktree-parent')
 IDENTITY = re.compile(r'[a-f0-9]{64}')
 PYTHON = sys.executable or 'python3'
@@ -118,6 +128,90 @@ def guard_digest(installation):
     return read(Path(installation) / 'network/bin' / (GUARD + '.sha256')).split(' ', 1)[0]
 
 
+def offline_fixture_phase(args, token):
+    input_path = Path(args.qualification_input)
+    phase = input_path.parent
+    gate = phase.parent
+    project = phase / 'project'
+    if (gate.parent != Path(args.installation).resolve().parent
+            or not gate.name.startswith(f'.{PROFILE.name}-qualification-{token}-')
+            or phase.name not in ('shared', 'isolated') or input_path.name != 'input.json'
+            or Path(args.workspace) != project):
+        die('invalid offline qualification scratch paths')
+    for path in (gate, phase, project, input_path):
+        resolved = trusted_path(path, directory=path != input_path)
+        info = resolved.stat()
+        if (resolved != path or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or (path == input_path and info.st_nlink != 1)):
+            die('offline qualification scratch paths must be private caller-owned files and directories')
+    return phase
+
+
+def offline_fixture_state(phase, writable):
+    home = phase / 'home'
+    state = [phase / 'state'] if phase.name == 'isolated' else [
+        home / name for name in (PROFILE.config_home, *PROFILE.shared_dirs)]
+    if writable != [str(path) for path in (phase / 'project', *state)]:
+        die('offline qualification state must belong to the current fixture')
+    for directory in state:
+        if trusted_path(directory, directory=True) != directory:
+            die('offline qualification state must use canonical scratch paths')
+        for path in (directory, *directory.rglob('*')):
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                die('offline qualification state must contain only fresh private directories')
+
+
+def staged_mounts(stage, sources, digest, purpose):
+    """Copy fixed inputs into a private stage and mount each copy with a private label.
+
+    The sources keep their own labels, so a release that confined containers
+    cannot map or read still runs; the guard copy must match the preflight digest.
+    """
+    options = []
+    for source, target, mode in sources:
+        data = trusted_path(source).read_bytes()
+        if source.name == GUARD and hashlib.sha256(data).hexdigest() != digest:
+            die(purpose + ' guard digest changed after preflight')
+        staged = stage / source.name
+        staged.write_bytes(data)
+        staged.chmod(mode)
+        options += ['--volume', f'{staged}:{target}:ro,Z']
+    return options
+
+
+def offline_probe_mounts(args):
+    phase = offline_fixture_phase(args, args.token)
+    stage = Path(tempfile.mkdtemp(prefix='probe-', dir=phase))
+    network = Path(args.installation) / 'network'
+    sources = (
+        (Path(args.qualification_input), EGRESS + '/qualification.json', 0o400),
+        (network / 'qualification_probe.py', EGRESS + '/qualification_probe.py', 0o400),
+        (network / 'qualification_runtime.py', EGRESS + '/qualification_runtime.py', 0o400),
+        (network / 'bin' / GUARD, EGRESS + '/guard', 0o500),
+        (network / 'resolv.conf', '/etc/resolv.conf', 0o400),
+    )
+    return staged_mounts(stage, sources, args.guard_digest, 'qualification')
+
+
+def release_stage(args):
+    """The launch's fresh private stage directory beside the installation.
+
+    It shares the release's filesystem, where the host has just run the guard
+    probe: a rootless bind mount keeps its source's noexec, so a copy in the
+    session directory (in TMPDIR for offline sessions) might not execute.
+    """
+    stage = Path(args.stage)
+    if (not stage.is_absolute() or stage.parent != Path(args.installation).resolve().parent
+            or not re.fullmatch(r'\.' + re.escape(PROFILE.name) + r'-session\.[A-Za-z0-9]{12}', stage.name)):
+        die('invalid release stage directory')
+    resolved = trusted_path(stage, directory=True)
+    info = resolved.stat()
+    if resolved != stage or info.st_uid != os.getuid() or info.st_mode & 0o077 or any(resolved.iterdir()):
+        die('the release stage must be a fresh private caller-owned directory')
+    return stage
+
+
 def probe_guard(installation):
     """Query the guard ABI through pipes and relay the output to stderr.
 
@@ -154,6 +248,9 @@ def prepare(args):
         if (len(fields) != 2 or not re.fullmatch(r'[a-f0-9]{32}', fields[0])
                 or fields[1] not in ('0', '1')):
             die('invalid fixed qualification input')
+        if args.mode == 'offline':
+            phase = offline_fixture_phase(args, fields[0])
+            offline_fixture_state(phase, args.writable)
         record += fields
     print(' '.join(record))
 
@@ -173,10 +270,51 @@ def image_program(image):
     return program
 
 
+def bounded_query(command):
+    """A read-only engine query bounded like the others; None when it fails."""
+    try:
+        result = subprocess.run([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT if command[1] == 'logs' else subprocess.DEVNULL,
+                                timeout=CHECK_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.decode(errors='replace') if result.returncode == 0 else None
+
+
+def proxy_state(proxy_id):
+    """The proxy container's (status, exit code), or None when it cannot be read."""
+    output = bounded_query(['podman', 'inspect', '--type', 'container', '--format',
+                            '{{.State.Status}} {{.State.ExitCode}}', proxy_id])
+    fields = (output or '').split()
+    return tuple(fields) if len(fields) == 2 and re.fullmatch(r'-?[0-9]+', fields[1]) else None
+
+
+def proxy_output(proxy_id):
+    """The last lines of the proxy's output, on one record without control characters."""
+    output = bounded_query(['podman', 'logs', '--tail', str(OUTPUT_LINES), proxy_id])
+    if output is None:
+        return 'unavailable'
+    lines = []
+    for line in output.splitlines()[-OUTPUT_LINES:]:
+        line = ''.join(char for char in line if char.isprintable()).strip()
+        if line:
+            lines.append(line[:OUTPUT_LINE])
+    return (' | '.join(lines) or 'none')[:OUTPUT_LIMIT]
+
+
 def start(args):
     # Own process group: the wrapper terminates this operation and every engine
     # client it started as one unit, then recovers ownership with ``stop``.
     os.setpgrp()
+    try:
+        platform = run(['podman', 'image', 'inspect', '--format', '{{.Os}} {{.Architecture}}', args.proxy_image],
+                       stdout=subprocess.PIPE, text=True, timeout=CHECK_SECONDS).stdout
+    except subprocess.TimeoutExpired:
+        die('timed out verifying the immutable proxy image architecture')
+    expected_arch = linux_architecture(os.uname().machine)
+    if not expected_arch or platform not in ({'x86_64': ('linux amd64\n', 'linux x86_64\n'),
+                                               'aarch64': ('linux arm64\n', 'linux aarch64\n')}[expected_arch]):
+        die('the immutable proxy image must match the verified native Linux architecture')
     session = Path(args.session)
     token = session.name
     if args.probe:
@@ -205,8 +343,11 @@ def start(args):
     if args.probe:
         fixture += ['--label', PROFILE.label('qualification') + '=' + args.token]
         if args.tls:
-            fixture += ['--volume', f'{Path(args.installation) / "network/qualification_proxy.py"}:/qualification-proxy.py:ro',
-                        '--volume', f'{Path(args.qualification_input).parent}:/qualification:ro']
+            # A staged copy, as for every release file a container runs (design D3
+            # of support-selinux-egress-sessions); the session directory is private.
+            fixture += staged_mounts(session, ((Path(args.installation) / 'network/qualification_proxy.py',
+                                                '/qualification-proxy.py', 0o400),), args.guard_digest, 'qualification')
+            fixture += ['--volume', f'{Path(args.qualification_input).parent}:/qualification:ro']
             entry, command = ['--entrypoint', 'python3'], ['-I', '/qualification-proxy.py']
             program = ['python3', *command]
     # Proxy budgets are enforced only when the engine delegates their controller;
@@ -266,11 +407,22 @@ def start(args):
     with open(session / 'proxy.start', 'w') as output:
         run(['podman', 'start', proxy_id], stdout=output)
     deadline = time.monotonic() + READY_SECONDS
+    next_check = time.monotonic() + STATE_INTERVAL
     while not (session / 'transport/ready').is_file() or not (session / 'transport/proxy.sock').is_socket():
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if now >= deadline:
             die('egress proxy unavailable: readiness deadline expired; check immutable image and policy')
+        if now >= next_check:
+            # A proxy that dies during startup is reported at once, with its own error.
+            next_check = now + STATE_INTERVAL
+            state = proxy_state(proxy_id)
+            if state and state[0] in EXITED:
+                die(f'egress proxy exited before readiness (status {state[1]}); last output: '
+                    + proxy_output(proxy_id))
         time.sleep(0.05)
-    if read(session / 'transport/ready') != f'{policy_identity} guard={args.guard_digest} mux={MUX_PROTOCOL} tls={TLS}':
+    expected_filter = GUARD_FILTERS[expected_arch]
+    expected_ready = f'{policy_identity} guard={args.guard_digest} mux={MUX_PROTOCOL} tls={TLS} filter={expected_filter}'
+    if read(session / 'transport/ready') != expected_ready:
         die('egress proxy policy/bootstrap/protocol identity mismatch')
     # Bounded checks in the actual proxy cgroup; engine flags alone do not
     # prove that rootless controllers applied their limits.
@@ -297,31 +449,42 @@ def start(args):
 
 
 def agent_args(args):
-    installation = Path(args.installation)
+    network = Path(args.installation) / 'network'
+    stage = release_stage(args)
+
+    def release(*sources):
+        # Release files are mounted from staged copies only (see release_stage).
+        return staged_mounts(stage, sources, args.guard_digest, 'session')
+
     options = []
+    offline_probe = args.probe and args.mode == 'offline'
     if args.probe:
-        options += ['--label', PROFILE.label('qualification') + '=' + args.token,
-                    '--volume', f'{args.qualification_input}:{EGRESS}/qualification.json:ro',
-                    '--volume', f'{installation / "network/qualification_probe.py"}:{EGRESS}/qualification_probe.py:ro',
-                    '--volume', f'{installation / "network/qualification_runtime.py"}:{EGRESS}/qualification_runtime.py:ro']
+        options += ['--label', PROFILE.label('qualification') + '=' + args.token]
+        if offline_probe:
+            options += offline_probe_mounts(args)
+        else:
+            options += ['--volume', f'{args.qualification_input}:{EGRESS}/qualification.json:ro']
+            options += release(
+                (network / 'qualification_probe.py', EGRESS + '/qualification_probe.py', 0o400),
+                (network / 'qualification_runtime.py', EGRESS + '/qualification_runtime.py', 0o400))
         for target in QUALIFICATION_TARGETS:
             options += ['--volume', f'{args.workspace}:{target}:rw']
         if args.tls:
             options += ['--volume', f'{Path(args.qualification_input).parent / "cert.pem"}:{EGRESS}/qualification-cert.pem:ro']
     options += ['--network=none', '--pid=private', '--ipc=private',
-                '--cap-drop=all', '--security-opt=no-new-privileges',
-                '--volume', f'{installation / "network/bin" / GUARD}:{EGRESS}/guard:ro',
-                '--volume', f'{installation / "network/resolv.conf"}:/etc/resolv.conf:ro']
+                '--cap-drop=all', '--security-opt=no-new-privileges']
+    if not offline_probe:
+        options += release((network / 'bin' / GUARD, EGRESS + '/guard', 0o500),
+                           (network / 'resolv.conf', '/etc/resolv.conf', 0o400))
     for variable in PROXY_VARIABLES:
         options += ['--unsetenv', variable]
     application = PROBE if args.probe else args.command
     if not application:
         die('restricted sessions require an application command')
     if args.mode in ('mirror', 'provider'):
-        options += ['--volume', f'{args.session}/transport:{TRANSPORT}:ro',
-                    '--volume', f'{installation / "network/relay.py"}:{EGRESS}/relay.py:ro',
-                    '--volume', f'{installation / "network/mux.py"}:{EGRESS}/mux.py:ro',
-                    '--volume', f'{installation / "network/revisions.py"}:{EGRESS}/revisions.py:ro']
+        options += ['--volume', f'{args.session}/transport:{TRANSPORT}:ro']
+        options += release(*((network / name, f'{EGRESS}/{name}', 0o400)
+                             for name in ('relay.py', 'mux.py', 'revisions.py')))
         switch = []
         if args.mode == 'mirror':
             switch = ['--mirror-only']
@@ -346,7 +509,8 @@ def agent_args(args):
     else:
         command = ['--offline', '--', *application]
     options += ['--entrypoint', EGRESS + '/guard']
-    note(f'guard={args.guard_digest} abi-min=3 filter=native-x86_64-v1 mux={MUX_PROTOCOL}')
+    guard_filter = GUARD_FILTERS[linux_architecture(os.uname().machine)]
+    note(f'guard={args.guard_digest} abi-min=3 filter={guard_filter} mux={MUX_PROTOCOL}')
     records = [str(len(options)), *options, *command]
     if any('\0' in record for record in records):
         die('restricted arguments cannot contain NUL bytes')
@@ -469,6 +633,7 @@ def parser():
     command.add_argument('--installation', required=True)
     command.add_argument('--mode', required=True, choices=('offline', 'mirror', 'provider'))
     command.add_argument('--session', required=True)
+    command.add_argument('--stage', required=True)
     command.add_argument('--guard-digest', required=True)
 
     command = operations.add_parser('stop', add_help=False)

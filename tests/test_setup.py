@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import GUARD, PROFILE, ROOT, SHELL_FIXTURE, env as name, fixture_root, test_setting
@@ -46,13 +46,18 @@ spec.loader.exec_module(setup)
 
 
 def pty_run(command, env, cwd, answers, timeout=30):
-    """Wait for prompts before sending answers; never leave an interactive child."""
+    """Wait for prompts before sending answers; never leave an interactive child.
+
+    A None answer sends SIGTERM. Python's input() loses a signal that arrives
+    between its prompt and its read, which a loaded host makes likely, so the
+    signal is repeated while the child neither exits nor writes."""
     master, slave = pty.openpty()
     proc = subprocess.Popen(command, env=env, cwd=cwd, stdin=slave, stdout=slave, stderr=slave,
                             start_new_session=True)
     os.close(slave)
     output = b''
     offset = 0
+    signalled_at, signalled_size = None, 0
     deadline = time.monotonic() + timeout
     try:
         for prompt, answer in answers:
@@ -71,6 +76,7 @@ def pty_run(command, env, cwd, answers, timeout=30):
             offset = len(output)
             if answer is None:
                 proc.send_signal(signal.SIGTERM)
+                signalled_at, signalled_size = time.monotonic(), len(output)
             else:
                 os.write(master, answer.encode() + b'\n')
         while True:
@@ -87,6 +93,10 @@ def pty_run(command, env, cwd, answers, timeout=30):
                 output += chunk
             elif proc.poll() is not None:
                 break
+            elif (signalled_at is not None and len(output) == signalled_size
+                  and time.monotonic() - signalled_at >= 0.5):
+                proc.send_signal(signal.SIGTERM)
+                signalled_at = time.monotonic()
         return proc.wait(timeout=2), output.decode(errors='replace')
     finally:
         if proc.poll() is None:
@@ -96,7 +106,8 @@ def pty_run(command, env, cwd, answers, timeout=30):
 
 
 FAKE_PODMAN_TEMPLATE = r'''#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
+from pathlib import Path
 args=sys.argv[1:]
 with open(os.environ['SETUP_TEST_LOG'], 'a') as output:
     output.write(json.dumps({'args':args, 'maintenance':os.environ.get('@MAINTENANCE@'),
@@ -110,6 +121,7 @@ if 'info' in args:
     elif 'CgroupManager' in template: print(os.environ.get('SETUP_TEST_CGROUP_MANAGER', 'systemd'))
     elif 'Host.Kernel' in template: print(os.environ.get('SETUP_TEST_KERNEL', '6.6.87.2-microsoft-standard-WSL2'))
     elif 'SECCOMPProfilePath' in template: print(os.environ.get('SETUP_TEST_SECCOMP', ''))
+    elif 'SELinuxEnabled' in template: print(os.environ.get('SETUP_TEST_SELINUX', 'false'))
     elif 'json .Host' in template:
         print(json.dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':'amd64',
            'security':{'seccompEnabled':True,'selinuxEnabled':False,'apparmorEnabled':False}}))
@@ -118,9 +130,21 @@ elif args[0]=='version': print('4.9.3')
 elif args[:2]==['image','exists']:
     sys.exit(125 if os.environ.get('SETUP_TEST_FAIL')=='inspect' else 1 if os.environ.get('SETUP_TEST_MISSING')=='1' else 0)
 elif args[:2]==['image','inspect']:
-    print(os.environ.get('SETUP_TEST_TAG_COUNT','1') if 'RepoTags' in args[-2] else 'sha256:'+'a'*64)
+    if '{{.Os}} {{.Architecture}}' in args:
+        print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + {'x86_64':'amd64','aarch64':'arm64'}[os.uname().machine]))
+    else:
+        print(os.environ.get('SETUP_TEST_TAG_COUNT','1') if 'RepoTags' in args[-2] else 'sha256:'+'a'*64)
 elif args[0] in ('build','pull','tag','untag'):
     if os.environ.get('SETUP_TEST_FAIL')==args[0]: sys.exit(125)
+elif args[0]=='run' and os.environ.get('SETUP_TEST_GUARD_OUTPUT'):
+    mounts = [args[i+1].rsplit(':', 2) for i, part in enumerate(args) if part == '--volume']
+    (source, _, _), (output_dir, _, _) = mounts
+    source, output_dir = Path(source), Path(output_dir)
+    with open(os.environ['SETUP_TEST_GUARD_OUTPUT'], 'w') as snapshot:
+        json.dump({'inputs': {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                              for path in source.iterdir()},
+                   'modes': [path.stat().st_mode & 0o777 for path in (source, output_dir)]}, snapshot)
+    (output_dir / 'sandbox-egress-guard').write_bytes(b'#!/bin/sh\n[ "$1" = --version ]\n')
 elif args[0]=='run' and '--cidfile' in args:
     with open(args[args.index('--cidfile')+1], 'w') as output: output.write('d'*64+'\n')
     sys.exit(17)
@@ -240,6 +264,220 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(value['network'], 'provider')
             self.assertFalse(set(common.DELEGATION) & set(value))
             self.assertEqual(value['auth'], PROVIDER_METHOD)
+
+    def test_basic_questionnaire_uses_fixed_defaults_with_saved_advanced_choices(self):
+        cases = (False, True)
+        for saved in cases:
+            with self.subTest(saved=saved), patch.dict(os.environ, self.env, clear=True), \
+                    patch.object(setup, 'SOURCE', ROOT), \
+                    patch.object(setup, 'verified_endpoint', return_value='default'), \
+                    patch.object(setup, 'acknowledge_network', return_value=True), \
+                    patch('builtins.input', side_effect=['', '', '', 'yes', '']), patch('builtins.print'):
+                if saved:
+                    root, release = self.release()
+                    (root / 'current').symlink_to(release.relative_to(root))
+                    env = {'WRAPPER_WINDOWS_SETUP': '1', 'WRAPPER_WINDOWS_INSTALLATION': str(root)}
+                    saved_value = self.value | {'memory_limit': '8g', 'cpu_limit': '3', 'pids_limit': '64',
+                                                'run_timeout': '300', 'trust_ca': True,
+                                                'ca_bundle': str(self.base / 'previous.pem'),
+                                                'worktree': True}
+                    common.save(release / 'override.json', saved_value)
+                    (release / 'override.json').replace(release / 'setup.json')
+                else:
+                    env = {}
+                with patch.dict(os.environ, env):
+                    value, old = setup.questionnaire(advanced=False)
+                self.assertEqual(old is not None, saved)
+                self.assertEqual((value['network'], value['auth'], value['yolo']),
+                                 ('provider', PROVIDER_METHOD, True))
+                self.assertEqual((value['memory_limit'], value['cpu_limit'], value['pids_limit']), ('6g', '4', '1024'))
+                self.assertEqual(value['run_timeout'], '300' if saved else '0')
+                self.assertEqual(value['worktree'], saved)
+                self.assertEqual(value['ca_bundle'], '/etc/ssl/certs/ca-certificates.crt')
+                self.assertEqual([call.args[0] for call in input.call_args_list], [
+                    'Agent memory limit (integer with k, m or g unit) [6g]: ',
+                    'Agent CPU limit (CPUs, up to 3 decimals) [4]: ',
+                    'Agent process limit [1024]: ',
+                    'Trust a host CA bundle? (yes/no) [no]: ',
+                    ('CA bundle file (inside the Linux Podman Machine)' if saved else 'CA bundle file')
+                    + ' [/etc/ssl/certs/ca-certificates.crt]: ',
+                ])
+
+    def test_basic_provider_question_requires_a_choice_without_saved_preferences(self):
+        methods = tuple(PROFILE.auth)
+        selected = methods[-1]
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(setup.PROFILE, 'prompt_for_provider', True), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network', return_value=True) as acknowledge, \
+                patch.object(setup, 'resource_and_ca_questions'), \
+                patch('builtins.input', side_effect=['', 'unsupported', selected]) as answer, \
+                patch('builtins.print') as printed:
+            value, old = setup.questionnaire(advanced=False)
+        self.assertIsNone(old)
+        self.assertEqual(value['auth'], selected)
+        label = 'Provider (' + ', '.join(methods) + ') []: '
+        self.assertEqual([call.args[0] for call in answer.call_args_list], [label] * 3)
+        self.assertEqual(printed.call_args_list.count(call('Choose one of: ' + ', '.join(methods))), 2)
+        acknowledge.assert_called_once()
+
+    def test_basic_provider_question_uses_active_or_recovered_method_as_default(self):
+        root, release = self.release()
+        changed, saved = tuple(PROFILE.auth)[:2]
+        value = self.value | {'auth': saved}
+        common.save(release / 'override.json', value)
+        (release / 'override.json').replace(release / 'setup.json')
+        pointer = root / 'current'
+        pointer.symlink_to(release.relative_to(root))
+        host_root = self.base / 'sandboxes'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                          'WRAPPER_MACOS_INSTALLATION': str(root)}
+        common.save_host_preferences(value, env=env)
+        for restored, answer, expected in ((False, '', saved), (False, changed, changed), (True, '', saved)):
+            with self.subTest(restored=restored, answer=answer), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(setup.PROFILE, 'prompt_for_provider', True), \
+                    patch.object(setup, 'verified_endpoint', return_value='default'), \
+                    patch.object(setup, 'acknowledge_network', return_value=True), \
+                    patch.object(setup, 'resource_and_ca_questions'), \
+                    patch('builtins.input', return_value=answer) as prompt, patch('builtins.print'):
+                if restored:
+                    pointer.unlink()
+                chosen, old = setup.questionnaire(advanced=False)
+                prompt.assert_called_once_with('Provider (' + ', '.join(PROFILE.auth) + f') [{saved}]: ')
+                self.assertEqual(old, None if restored else release)
+                self.assertEqual(chosen['auth'], expected)
+
+    def test_basic_provider_question_skips_profiles_with_zero_or_one_method(self):
+        for auth in ({}, {method: PROFILE.auth[method] for method in tuple(PROFILE.auth)[:1]}):
+            with self.subTest(auth=auth), patch.object(setup.PROFILE, 'auth', auth), \
+                    patch.object(setup.PROFILE, 'prompt_for_provider', True), \
+                    patch.object(setup, 'verified_endpoint', return_value='default'), \
+                    patch.object(setup, 'acknowledge_network', return_value=True), \
+                    patch.object(setup, 'resource_and_ca_questions'), patch('builtins.input') as prompt:
+                value = setup.basic_questionnaire(self.value.copy(), self.base, '')
+                prompt.assert_not_called()
+                self.assertEqual(value['auth'], next(iter(auth), 'none'))
+                self.assertEqual(value['network'], 'provider' if auth else 'mirror')
+
+    def test_cancelling_basic_provider_question_precedes_acknowledgement_and_preparation(self):
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(setup.PROFILE, 'prompt_for_provider', True), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network') as acknowledge, \
+                patch.object(setup, 'resource_and_ca_questions') as resources, \
+                patch('builtins.input', side_effect=EOFError), patch('builtins.print'), \
+                self.assertRaises(EOFError):
+            setup.questionnaire(advanced=False)
+        acknowledge.assert_not_called()
+        resources.assert_not_called()
+        self.assertFalse(self.calls())
+        self.assertFalse((self.home / '.local').exists())
+
+    def test_basic_rejects_an_unreadable_bundle_before_preparation(self):
+        value = self.value | {'trust_ca': True, 'ca_bundle': str(self.base / 'missing.pem')}
+        with patch.dict(os.environ, self.env, clear=True), patch.object(Path, 'cwd', return_value=self.workspace):
+            with self.assertRaisesRegex(common.SetupError, 'CA bundle must be a readable regular file'):
+                setup.planned_paths(value)
+        self.assertFalse(Path(value['installation']).exists())
+        self.assertFalse(self.calls())
+
+    def test_windows_setup_reports_guest_capacity_and_global_wsl_settings(self):
+        readings = (
+            (12, 'MemTotal:       16777216 kB\nMemFree: 4096 kB\n', '12', '16384.0 MiB'),
+            (OSError('CPU count unavailable'), 'MemTotal: 1048576 kB\n', 'unavailable', '1024.0 MiB'),
+            (8, OSError('meminfo unavailable'), '8', 'unavailable'),
+            (8, 'MemFree: 4096 kB\n', '8', 'unavailable'),
+        )
+        for advanced in (False, True):
+            for cpus, meminfo, expected_cpus, expected_memory in readings:
+                with self.subTest(advanced=advanced, cpus=cpus, memory=meminfo):
+                    output = io.StringIO()
+                    environment = self.env | {'WRAPPER_WINDOWS_SETUP': '1', 'WRAPPER_HOST_CA_TRUST': '0'}
+                    with patch.dict(os.environ, environment, clear=True), \
+                            patch.object(setup.os, 'sysconf', side_effect=[cpus]) as read_cpus, \
+                            patch.object(setup.Path, 'read_text', autospec=True, side_effect=[meminfo]) as read_memory, \
+                            patch.object(setup, 'ask', side_effect=lambda label, default: default), \
+                            patch.object(setup.subprocess, 'run') as command, contextlib.redirect_stdout(output):
+                        setup.resource_and_ca_questions(self.value.copy(), advanced=advanced)
+                    read_cpus.assert_called_once_with('SC_NPROCESSORS_ONLN')
+                    read_memory.assert_called_once_with(Path('/proc/meminfo'), encoding='ascii')
+                    command.assert_not_called()
+                    text = output.getvalue()
+                    self.assertIn(f'Online CPUs: {expected_cpus}, total memory: {expected_memory}.', text)
+                    self.assertLess(text.index('WSL 2 machine resources'), text.index('Agent containers always run'))
+                    self.assertIn('processors and memory', text)
+                    self.assertIn(r'%USERPROFILE%\.wslconfig', text)
+                    self.assertIn('apply to all WSL 2 distributions', text)
+                    self.assertIn('wsl --shutdown stops all running WSL distributions', text)
+
+    def test_host_ca_trust_handoff_skips_double_prompt_and_resolves_bundle(self):
+        bundle = self.base / 'system-ca.crt'
+        bundle.write_text('-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n')
+        # Basic setup with WRAPPER_HOST_CA_TRUST=0: skips CA opt-in and bundle prompts.
+        with patch.dict(os.environ, self.env | {'WRAPPER_HOST_CA_TRUST': '0'}, clear=True), \
+                patch.object(setup, 'SOURCE', ROOT), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network', return_value=True), \
+                patch('builtins.input', side_effect=['', '', '']) as mocked_input, patch('builtins.print'):
+            value, _ = setup.questionnaire(advanced=False)
+        self.assertFalse(value['trust_ca'])
+        self.assertEqual(value['ca_bundle'], '')
+        self.assertEqual(len(mocked_input.call_args_list), 3)
+
+        # Basic setup with WRAPPER_HOST_CA_TRUST=1: auto-resolves imported bundle without asking again.
+        with patch.dict(os.environ, self.env | {'WRAPPER_HOST_CA_TRUST': '1', 'WRAPPER_WINDOWS_SETUP': '1'}, clear=True), \
+                patch.object(setup, 'SOURCE', ROOT), \
+                patch.object(setup, 'SYSTEM_CA_BUNDLES', (str(self.base / 'absent.crt'), str(bundle))), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network', return_value=True), \
+                patch('builtins.input', side_effect=['', '', '']) as mocked_input, patch('builtins.print'):
+            value, _ = setup.questionnaire(advanced=False)
+        self.assertTrue(value['trust_ca'])
+        self.assertEqual(value['ca_bundle'], str(bundle))
+        self.assertEqual(len(mocked_input.call_args_list), 3)
+
+        # Advanced setup with WRAPPER_HOST_CA_TRUST=1: skips yes/no, proposes imported bundle, accepts custom path.
+        custom = self.base / 'custom-ca.crt'
+        custom.write_text('-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n')
+        adv_value = self.value.copy()
+        with patch.dict(os.environ, self.env | {'WRAPPER_HOST_CA_TRUST': '1', 'WRAPPER_MACOS_INSTALLATION': '/opt/s'}, clear=True), \
+                patch.object(setup, 'SYSTEM_CA_BUNDLES', (str(bundle),)), \
+                patch('builtins.input', side_effect=['', '', '', '', str(custom)]) as mocked_input, patch('builtins.print'):
+            setup.resource_and_ca_questions(adv_value, advanced=True)
+        self.assertTrue(adv_value['trust_ca'])
+        self.assertEqual(adv_value['ca_bundle'], str(custom))
+        self.assertEqual(mocked_input.call_args_list[-1].args[0],
+                         f'CA bundle file (inside the Linux Podman Machine) [{bundle}]: ')
+
+        # Invalid WRAPPER_HOST_CA_TRUST fails closed.
+        bad_value = self.value.copy()
+        with patch.dict(os.environ, self.env | {'WRAPPER_HOST_CA_TRUST': 'invalid'}, clear=True), \
+                patch('builtins.input', side_effect=['', '', '']), patch('builtins.print'):
+            with self.assertRaisesRegex(common.SetupError, 'WRAPPER_HOST_CA_TRUST'):
+                setup.resource_and_ca_questions(bad_value, advanced=False)
+
+    def test_acknowledgements_are_independent_and_shared_with_advanced_selection(self):
+        root = Path(self.value['installation'])
+        with patch.dict(os.environ, self.env, clear=True), patch('builtins.print'), \
+                patch.object(Path, 'cwd', return_value=self.workspace):
+            with patch.object(setup, 'yes', return_value=False):
+                self.assertFalse(setup.acknowledge_network('provider', root))
+            self.assertFalse(root.exists())
+            with patch.object(setup, 'yes', return_value=True):
+                self.assertTrue(setup.acknowledge_network('mirror', root))
+                self.assertEqual(setup.read_acknowledgements(root), {'mirror'})
+                self.assertTrue(setup.acknowledge_network('provider', root))
+            with patch.object(setup, 'yes', side_effect=AssertionError('accepted mode asked again')), \
+                    patch.object(setup, 'ask', return_value='provider'):
+                self.assertEqual(setup.choose_network('offline', root), 'provider')
+        self.assertEqual(setup.read_acknowledgements(root), {'provider', 'mirror'})
+        self.assertEqual((root / 'network-acknowledgements.json').stat().st_mode & 0o777, 0o600)
+        (root / 'unsafe').symlink_to(root / 'network-acknowledgements.json')
+        (root / 'unsafe').replace(root / 'network-acknowledgements.json')
+        with self.assertRaisesRegex(common.SetupError, 'must not be a symlink'):
+            setup.read_acknowledgements(root)
 
     def questionnaire_output(self, inputs):
         answers, printed = iter(inputs), []
@@ -437,7 +675,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(output.count('Invalid value: use a positive number of CPUs'), 1)
         self.assertEqual(output.count('Invalid value: use a positive integer process count'), 1)
         self.assertEqual(output.count('Invalid value: use whole seconds'), 1)
-        self.assertIn('Agent memory limit (integer with k, m or g unit) [4g]', output)
+        self.assertIn('Agent memory limit (integer with k, m or g unit) [6g]', output)
         self.assertIn('Session lifetime in seconds, 0 disables [0]', output)
         self.assertIn('do not limit workspace or state storage', output)
         _, release = self.release()
@@ -499,6 +737,25 @@ class SetupTests(unittest.TestCase):
                         '{{.Host.NetworkBackend}}':'netavark'}.get(command[-1], 'true linux true')
             with self.subTest(kernel=kernel), patch.object(setup, 'run', side_effect=response):
                 setup.verify_engine(env, True)
+        self.assertFalse(self.calls())
+
+    def test_basic_selects_a_verified_saved_endpoint_after_an_unavailable_override(self):
+        value = self.value | {'endpoint': 'unix:///saved/podman.sock'}
+        with patch.dict(os.environ, self.env | {'CONTAINER_HOST': 'unix:///explicit/podman.sock'}, clear=True), \
+                patch.object(setup, 'verify_socket', side_effect=[common.SetupError('unavailable'), None]) as verify:
+            self.assertEqual(setup.verified_endpoint(value), value['endpoint'])
+        self.assertEqual([call.args[0] for call in verify.call_args_list],
+                         ['unix:///explicit/podman.sock', value['endpoint']])
+        self.assertEqual(verify.call_args.args[1]['CONTAINER_HOST'], value['endpoint'])
+
+    def test_basic_setup_never_enables_a_socket_after_verification_fails(self):
+        value = self.value | {'endpoint': 'default'}
+        with patch.dict(os.environ, self.env, clear=True), patch('builtins.print'), \
+                patch.object(setup, 'verify_socket', side_effect=common.SetupError('socket vanished')), \
+                patch.object(setup, 'user_manager', side_effect=AssertionError('user manager consulted')), \
+                patch.object(setup, 'yes', side_effect=AssertionError('unexpected prompt')):
+            with self.assertRaisesRegex(common.SetupError, 'No verified same-host Podman launch service'):
+                setup.prepare_service(value, [], advanced=False)
         self.assertFalse(self.calls())
 
     def test_user_socket_activation_requires_consent_and_exact_post_verification(self):
@@ -696,6 +953,14 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         common.protect_mounts(self.value | {'worktree': True}, unrestricted, workspace=app)
         with self.assertRaisesRegex(common.SetupError, 'must be an absolute path'):
             common.protect_mounts(self.value, unrestricted | {common.WINDOWS_ENTRY: 'C:\\checkout'}, workspace=app)
+        # Shared sandbox machine config/state directories are protected against direct and saved-worktree mounts.
+        for env_name, sub in (('WRAPPER_WINDOWS_SANDBOX_CONFIG', 'sandboxes-cfg'),
+                              ('WRAPPER_WINDOWS_SANDBOX_STATE', 'sandboxes-state')):
+            protected = projects / sub
+            with self.subTest(env_name=env_name):
+                with self.assertRaises(common.EntryOverlap):
+                    common.protect_mounts(self.value | {'worktree': True},
+                                          unrestricted | {env_name: str(protected)}, workspace=app)
 
     def test_windows_entry_comparison_ignores_case_only_on_drive_mounts(self):
         mounts = [Path('/mnt/c/WORK/Wrapper-Checkout')]
@@ -900,6 +1165,34 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
             self.assertEqual(command in text, not windows)
             self.assertEqual('Start sessions with the Windows entry' in text, windows)
 
+    def test_macos_setup_lists_and_names_the_managed_mac_command(self):
+        # install-macos-managed-command, design D3: the macOS entry passes the Mac
+        # command for setup only; the plan lists it and the last step names it.
+        mac = '/Users/operator name/.local/bin/' + PROFILE.name
+        macos = {'WRAPPER_MACOS_INSTALLATION': str(self.base / 'installed'), 'WRAPPER_MACOS_COMMAND': mac}
+        printed, _, _, _, error = self.selinux_main(selinux=False, extra_env=macos)
+        self.assertIsNone(error)
+        self.assertIn('  macOS command: ' + mac + ' (installed copy in ~/.local/lib/' + PROFILE.name
+                      + '/current, written on the Mac after activation)', printed)
+        self.assertLess(printed.index('  macOS command: ' + mac + ' (installed copy in ~/.local/lib/' + PROFILE.name
+                                      + '/current, written on the Mac after activation)'),
+                        # Listed before the consent, which follows the image maintenance notice.
+                        next(index for index, line in enumerate(printed) if line.startswith('Missing/selected images')))
+        self.assertIn('Start sessions with ' + shlex.quote(mac) + ' from a shared project directory.', printed)
+        self.assertFalse([line for line in printed if 'macOS entry' in line or 'export PATH' in line])
+        command = str(self.base / 'bin' / COMMAND)
+        for env, expected in (({'WRAPPER_MACOS_INSTALLATION': '/guest/installation'},
+                               'Start sessions with the macOS entry from a shared project directory.'),
+                              ({'WRAPPER_MACOS_COMMAND': mac}, 'Launch from a workspace: ' + shlex.quote(command))):
+            with self.subTest(env=env), patch.dict(os.environ, self.env | env, clear=True), \
+                    patch('builtins.print') as output:
+                setup.next_steps(command)
+            text = [str(call.args[0]) for call in output.call_args_list]
+            self.assertIn(expected, text)
+            self.assertFalse([line for line in text if mac in line])
+        printed, _, _, _, _ = self.selinux_main(selinux=False)
+        self.assertFalse([line for line in printed if 'macOS command' in line])
+
     def test_activation_preserves_flat_install_and_supports_atomic_rerun(self):
         root, first = self.release()
         manual = root / WRAPPER
@@ -961,13 +1254,20 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         self.assertEqual(identity, 'sha256:' + 'b' * 64)
         calls = self.calls()
         pull = next(c for c in calls if c['args'][0] == 'pull')
-        self.assertEqual(pull['args'][1], 'docker.io/library/alpine@sha256:c64c687cbea9300178b30c95835354e34c4e4febc4badfe27102879de0483b5e')
+        self.assertEqual(pull['args'][1], 'docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc')
         build = next(c for c in calls if c['args'][0] == 'build')
         self.assertIn('--pull=never', build['args'])
         self.assertTrue(all(c['maintenance'] == '1' for c in calls))
         with patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64):
             with self.assertRaises(common.SetupError):
                 setup.build_image(release, 'Containerfile', 'localhost/test:failure', env | {'SETUP_TEST_FAIL': 'build'})
+
+    def test_setup_refuses_pinned_base_from_another_architecture_before_build(self):
+        _, release = self.release()
+        env = self.env | {name('MAINTENANCE'): '1', 'SETUP_TEST_IMAGE_PLATFORM': 'linux s390x'}
+        with self.assertRaisesRegex(common.SetupError, 'no verified native Linux'):
+            setup.build_image(release, 'Containerfile', 'localhost/test:foreign', env)
+        self.assertFalse(any(call['args'][0] in ('build', 'pull') for call in self.calls()))
 
     def test_setup_ignores_launch_only_switches_and_installs_the_launcher(self):
         _, release = self.release()
@@ -1014,6 +1314,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
             with self.assertRaisesRegex(common.SetupError, 'unavailable after preparation'):
                 setup.build_runtime(release, 'localhost/test:missing', env)
 
+    @patch.object(setup, 'require_native_image', new=lambda *_: None)
     def test_runtime_build_receives_host_ca_only_when_trusted(self):
         _, release = self.release()
         bundle = self.base / 'bundle.pem'
@@ -1049,6 +1350,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
             setup.prepare_artifacts(value, None, third, self.env, {'runtime': ''}, True, [])
         self.assertEqual({call.args[4] if len(call.args) > 4 else '' for call in build.call_args_list}, {''})
 
+    @patch.object(setup, 'require_native_image', new=lambda *_: None)
     def test_candidate_tags_are_recorded(self):
         _, release = self.release()
         for runtime in ('a' * 64, ''):
@@ -1061,6 +1363,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
                 self.assertEqual(owned, [PROFILE.image('agent', 'setup-' + release.name),
                                          PROFILE.image('engine', 'setup-' + release.name)])
 
+    @patch.object(setup, 'require_native_image', new=lambda *_: None)
     def test_engine_image_and_seccomp_profile_are_prepared_in_every_mode(self):
         # container-setup: Mode-specific image and guard preparation / Engine image and profile recorded.
         _, release = self.release()
@@ -1136,7 +1439,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         root = Path(self.value['installation'])
         value = self.value.copy()
 
-        def artifacts(value, previous, release, env, images, refresh, changes, owned_tags):
+        def artifacts(value, previous, release, env, images, refresh, changes, owned_tags, *, selinux=False):
             owned_tags.append(PROFILE.image('agent', 'setup-' + release.name))
             value['image'], value['image_id'] = owned_tags[-1], 'a' * 64
 
@@ -1173,6 +1476,271 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
                     # Toolchains are rechecked only with the selected new release.
                     self.assertEqual(order, ['activate', 'reverify'])
                     self.assertEqual(reverify.call_args.args[1].parent, root / 'releases')
+
+    def test_selected_basic_provider_is_activated_only_after_passing_smoke(self):
+        self.value['runtime_dir'] = str(self.base / 'runtime')
+        root, old = self.release()
+        command = Path(self.value['command'])
+        setup.activate(root, old, command)
+        old_settings = (old / 'setup.json').read_bytes()
+        host_root = self.base / 'sandboxes'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                          'WRAPPER_MACOS_INSTALLATION': str(root)}
+        preferences = common.save_host_preferences(self.value, env=env)
+        old_preferences = preferences.read_bytes()
+        profile = PROFILE.policy_profile(KEY_METHOD)
+
+        def prepare(value, *_args, **_kwargs):
+            value['proxy_image'] = 'a' * 64
+
+        def smoke(value, release, _selinux):
+            self.assertEqual(value['auth'], KEY_METHOD)
+            runtime = common.runtime_environment(value, release, overrides=False)
+            self.assertEqual(runtime[name('NETWORK_PROFILE')], profile)
+            self.assertNotIn(CREDENTIAL, runtime)
+            if smoke_fails:
+                raise common.SetupError('synthetic smoke failure')
+
+        patches = dict(check_prerequisites=None, verified_endpoint='unix:///synthetic/podman.sock',
+                       acknowledge_network=True, resource_and_ca_questions=None, planned_paths=root,
+                       prepare_service=env, image_identity='', engine_delegation=([], 'systemd', '6.6'),
+                       prepare_state=[], selinux_enabled=False, reverify_toolchains=None, offer_toolchain_restore=None)
+        for smoke_fails in (True, False):
+            with self.subTest(smoke_fails=smoke_fails), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.dict(os.environ, env, clear=True))
+                stack.enter_context(patch.object(setup.PROFILE, 'prompt_for_provider', True))
+                stack.enter_context(patch.object(setup.sys.stdin, 'isatty', return_value=True))
+                stack.enter_context(patch.object(setup.sys.stdout, 'isatty', return_value=True))
+                for attribute, result in patches.items():
+                    stack.enter_context(patch.object(setup, attribute, return_value=result))
+                stack.enter_context(patch.object(setup, 'prepare_artifacts', side_effect=prepare))
+                stack.enter_context(patch.object(setup, 'smoke', side_effect=smoke))
+                prompt = stack.enter_context(patch('builtins.input', return_value=KEY_METHOD))
+                printed = stack.enter_context(patch('builtins.print'))
+                if smoke_fails:
+                    with self.assertRaisesRegex(common.SetupError, 'synthetic smoke failure'):
+                        setup.main(advanced=False)
+                    self.assertEqual((root / 'current').resolve(), old)
+                    self.assertEqual((old / 'setup.json').read_bytes(), old_settings)
+                    self.assertEqual(preferences.read_bytes(), old_preferences)
+                    self.assertEqual(list(old.parent.iterdir()), [old])
+                else:
+                    setup.main(advanced=False)
+                    active = (root / 'current').resolve()
+                    self.assertNotEqual(active, old)
+                    saved = common.load(active / 'setup.json')
+                    self.assertEqual(saved['auth'], KEY_METHOD)
+                    self.assertEqual(json.loads(preferences.read_bytes())['auth'], KEY_METHOD)
+                    managed = common.runtime_environment(saved, active)
+                    self.assertEqual(managed[name('NETWORK_PROFILE')], profile)
+                    self.assertTrue(any(f'Supply {CREDENTIAL}' in str(item.args)
+                                        for item in printed.call_args_list))
+                prompt.assert_called_once_with('Provider (' + ', '.join(PROFILE.auth) + f') [{PROVIDER_METHOD}]: ')
+
+    # SELinux engines (support-enforcing-selinux-sessions, design D3 and D4) -----
+
+    def selinux_main(self, *, selinux=True, consent=True, accessible=(), label=None, extra_env=None):
+        """Run main() with an isolated state plan; returns (printed lines, label calls, smoke calls)."""
+        root = Path(self.value['installation'])
+        root.mkdir(parents=True, exist_ok=True)
+        value = self.value | {'state_dir': str(self.base / 'state'), 'config_dir': ''}
+        events = []
+        labeled = []
+
+        def record_label(path, *, recursive=False):
+            events.append('label')
+            labeled.append((Path(path), recursive))
+            if label:
+                label(path, recursive=recursive)
+
+        patches = dict(check_prerequisites=None, questionnaire=(value, None), planned_paths=root, owned_command=None,
+                       prepare_service=self.env, image_identity='', engine_delegation=(['cpu', 'memory', 'pids'],
+                                                                                       'systemd', '6.6'),
+                       prepare_state=[], validate=None, authenticate='none', prepare_artifacts=None,
+                       activate=None, reverify_toolchains=None, release_owned_tags=None, selinux_enabled=selinux)
+        printed = []
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, self.env | (extra_env or {}), clear=True))
+            stack.enter_context(patch.object(setup.sys.stdin, 'isatty', return_value=True))
+            stack.enter_context(patch.object(setup.sys.stdout, 'isatty', return_value=True))
+            for attribute, result in patches.items():
+                stack.enter_context(patch.object(setup, attribute, return_value=result))
+            stack.enter_context(patch.object(setup, 'yes', side_effect=[False, consent]))
+            stack.enter_context(patch.object(setup, 'label_for_containers', side_effect=record_label))
+            stack.enter_context(patch.object(setup, 'container_accessible',
+                                             side_effect=lambda path: Path(path) in accessible))
+            smoke = stack.enter_context(patch.object(setup, 'smoke', side_effect=lambda *args: events.append('smoke')))
+            stack.enter_context(patch('builtins.print', side_effect=lambda *args, **kwargs: printed.append(
+                ' '.join(map(str, args)))))
+            try:
+                setup.main()
+                error = None
+            except common.SetupError as raised:
+                error = raised
+        return printed, labeled, smoke, events, error
+
+    def test_selinux_setup_labels_wrapper_owned_directories_with_consent(self):
+        state = self.base / 'state'
+        library = self.home / '.local/share/sandbox-toolchains'
+        printed, labeled, smoke, events, error = self.selinux_main()
+        self.assertIsNone(error)
+        for path in (state, library):
+            self.assertIn('  label for container use (SELinux, container_file_t:s0, recursive): ' + str(path), printed)
+            self.assertIn('  Labeled for container use (SELinux): ' + str(path), printed)
+        self.assertIn('Only the listed directories get container labels; workspaces are never relabeled.', printed)
+        self.assertEqual(labeled, [(state, True), (library, True)])
+        # Setup creates the private library before labeling it, then labels before the smoke check.
+        self.assertTrue(library.is_dir())
+        self.assertEqual(library.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(events, ['label', 'label', 'smoke'])
+        self.assertTrue(smoke.call_args.args[2])
+        self.assertFalse([line for line in printed if str(self.workspace) in line or str(Path.cwd()) in line])
+
+    def test_selinux_setup_leaves_usable_directories_and_other_engines_unchanged(self):
+        state = self.base / 'state'
+        library = self.home / '.local/share/sandbox-toolchains'
+        for case, options in (('accessible', {'accessible': (state, library)}), ('no SELinux', {'selinux': False})):
+            with self.subTest(case=case):
+                printed, labeled, smoke, events, error = self.selinux_main(**options)
+                self.assertIsNone(error)
+                self.assertEqual(labeled, [])
+                self.assertFalse([line for line in printed if 'label' in line.lower()])
+                self.assertEqual(smoke.call_args.args[2], case == 'accessible')
+                self.assertFalse(library.exists())
+
+    def test_selinux_setup_cancelled_or_failed_labeling_stops_before_the_smoke_check(self):
+        printed, labeled, smoke, _, error = self.selinux_main(consent=False)
+        self.assertIn('cancelled', str(error))
+        self.assertTrue([line for line in printed if 'label for container use' in line])
+        self.assertEqual(labeled, [])
+        smoke.assert_not_called()
+        # The real helper, with a failing chcon on the engine PATH: setup stops with its error.
+        (self.bin / 'chcon').write_text('#!/bin/sh\necho "chcon: failed to change context: Operation not permitted" >&2\n'
+                                        'exit 1\n')
+        (self.bin / 'chcon').chmod(0o700)
+        real = common.label_for_containers
+        printed, labeled, smoke, _, error = self.selinux_main(label=lambda path, recursive: real(path, recursive=recursive))
+        self.assertIsInstance(error, common.SetupError)
+        self.assertIn('Operation not permitted', str(error))
+        self.assertEqual(len(labeled), 1)
+        smoke.assert_not_called()
+        self.assertFalse([line for line in printed if 'Labeled for container use' in line])
+
+    def test_selinux_smoke_labels_only_its_disposable_workspace(self):
+        enforced = patch.object(setup, 'engine_enforced', return_value=['cpu', 'memory', 'pids'])
+        enforced.start()
+        self.addCleanup(enforced.stop)
+        process = patch.object(setup, 'engine_process', return_value=('cgroup', 'systemd'))
+        process.start()
+        self.addCleanup(process.stop)
+        _, release = self.release()
+        for selinux in (True, False):
+            with self.subTest(selinux=selinux), patch.dict(os.environ, self.env, clear=True), \
+                    patch.object(setup, 'run', return_value='SANDBOX_SETUP_SMOKE_OK\n') as run, \
+                    patch.object(setup, 'label_for_containers') as label:
+                setup.smoke(self.value, release, selinux)
+                workspace = Path(run.call_args.kwargs['cwd'])
+                if selinux:
+                    label.assert_called_once_with(workspace.parent, recursive=True)
+                else:
+                    label.assert_not_called()
+                self.assertFalse(workspace.parent.exists())
+
+    def test_selinux_build_image_stages_host_ca_secret_and_cleans_up(self):
+        # support-selinux-toolchains-and-ca, design D3: build_image stages a 0400
+        # copy of ca_bundle in a temporary directory, labels the empty directory
+        # on SELinux engines, and removes it on success or failure.
+        _, release = self.release()
+        bundle = self.base / 'custom-ca.pem'
+        bundle.write_text('-----BEGIN CERTIFICATE-----\nsetup-ca\n-----END CERTIFICATE-----\n')
+        for selinux, build_fails in ((True, False), (False, False), (True, True)):
+            with self.subTest(selinux=selinux, build_fails=build_fails):
+                seen = []
+                labeled = []
+
+                def fake_run(command, env, timeout=None):
+                    if command[:2] == ['podman', 'build']:
+                        secret = command[command.index('--secret') + 1]
+                        self.assertTrue(secret.startswith('id=build-ca,src='))
+                        staged = Path(secret.split('src=', 1)[1])
+                        self.assertEqual(staged.name, 'build-ca.pem')
+                        self.assertNotEqual(staged, bundle.resolve())
+                        self.assertEqual(staged.stat().st_mode & 0o777, 0o400)
+                        self.assertEqual(staged.read_text(), bundle.read_text())
+                        seen.append(staged)
+                        if build_fails:
+                            raise common.SetupError('build failed')
+                    return ''
+
+                def fake_label(path, *, recursive=False):
+                    path = Path(path)
+                    self.assertFalse(recursive)
+                    self.assertEqual(list(path.iterdir()), [])
+                    labeled.append(path)
+
+                with patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64), \
+                        patch.object(setup, 'require_native_image', new=lambda *_: None), \
+                        patch.object(setup, 'run', side_effect=fake_run), \
+                        patch.object(setup, 'container_accessible', return_value=False), \
+                        patch.object(setup, 'label_for_containers', side_effect=fake_label):
+                    if build_fails:
+                        with self.assertRaisesRegex(common.SetupError, 'build failed'):
+                            setup.build_image(release, 'network/guard-build.Containerfile', 'localhost/test:ca',
+                                              self.env, str(bundle), selinux=selinux)
+                    else:
+                        setup.build_image(release, 'network/guard-build.Containerfile', 'localhost/test:ca',
+                                          self.env, str(bundle), selinux=selinux)
+                self.assertEqual(len(seen), 1)
+                self.assertFalse(seen[0].parent.exists())
+                if selinux:
+                    self.assertEqual(labeled, [seen[0].parent])
+                else:
+                    self.assertEqual(labeled, [])
+
+        # prepare_artifacts forwards selinux=True into build_image for the guard toolchain.
+        value = self.value | {'network': 'mirror', 'endpoint': 'default', 'trust_ca': True,
+                              'ca_bundle': str(bundle), 'runtime_dir': str(self.base / 'egress')}
+        with patch.object(setup, 'run'), patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64), \
+                patch.object(setup, 'require_native_image', new=lambda *_: None), \
+                patch.object(setup, 'build_image', return_value='b' * 64) as build:
+            setup.prepare_artifacts(value, None, release, self.env, {'runtime': ''}, True, [], selinux=True)
+        toolchain_call = next(c for c in build.call_args_list if c.args[1] == 'network/guard-build.Containerfile')
+        self.assertEqual(toolchain_call.args[4], str(bundle))
+        self.assertTrue(toolchain_call.kwargs.get('selinux'))
+
+    def test_container_accessible_rule(self):
+        mountinfo = self.base / 'mountinfo'
+        mountinfo.write_text('1 0 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw,seclabel\n'
+                             '2 1 0:40 / /var/share\\040x rw,relatime shared:2 - virtiofs vfs rw,'
+                             'context="system_u:object_r:nfs_t:s0"\n'
+                             '3 2 0:41 / /var/share\\040x/tmp rw - tmpfs tmpfs rw,seclabel\n')
+        self.assertTrue(common.fixed_context('/var/share x/project', mountinfo))
+        self.assertTrue(common.fixed_context('/var/share x', mountinfo))
+        self.assertFalse(common.fixed_context('/var/share x/tmp/cache', mountinfo))
+        self.assertFalse(common.fixed_context('/var/sharex', mountinfo))
+        self.assertFalse(common.fixed_context('/var', self.base / 'missing'))
+        contexts = {'shared': b'system_u:object_r:container_file_t:s0\0',
+                    'private': b'system_u:object_r:container_file_t:s0:c1,c2\0',
+                    'home': b'unconfined_u:object_r:default_t:s0\0'}
+        for case, context in contexts.items():
+            with self.subTest(case=case), patch.object(common.os, 'getxattr', return_value=context), \
+                    patch.object(common, 'fixed_context', return_value=False):
+                self.assertEqual(common.container_accessible(self.base), case == 'shared')
+        with patch.object(common.os, 'getxattr', side_effect=OSError(95, 'unsupported')), \
+                patch.object(common, 'fixed_context', return_value=True) as fixed:
+            self.assertTrue(common.container_accessible(self.base / 'missing'))
+            fixed.assert_called_once_with(self.base / 'missing')
+        tools = self.base / 'tools'
+        tools.mkdir()
+        log = self.base / 'chcon.log'
+        (tools / 'chcon').write_text('#!/bin/sh\necho "$@" >> "$CHCON_LOG"\n')
+        (tools / 'chcon').chmod(0o700)
+        with patch.dict(os.environ, {'PATH': f'{tools}:{os.environ["PATH"]}', 'CHCON_LOG': str(log)}):
+            common.label_for_containers(self.base / 'a b', recursive=True)
+            common.label_for_containers(self.base / 'c')
+        self.assertEqual(log.read_text().splitlines(),
+                         [f'-R -t container_file_t -l s0 -- {self.base}/a b', f'-t container_file_t -l s0 -- {self.base}/c'])
 
     def toolchain_manifests(self, **bases):
         """Installed toolchains in the default library, each verified on the given base."""
@@ -1238,6 +1806,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         with patch.object(setup.subprocess, 'run', side_effect=subprocess.TimeoutExpired('verify', 1)):
             self.assertEqual(setup.run_toolchain_verify(release, 'go', {}).returncode, 1)
 
+    @patch.object(setup, 'require_native_image', new=lambda *_: None)
     def test_mode_specific_artifacts_and_scoped_maintenance(self):
         _, release = self.release()
         value = self.value.copy()
@@ -1299,6 +1868,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         ignore.unlink()
         self.assertFalse(setup.proxy_reusable(previous, old, source=setup.SOURCE))
 
+    @patch.object(setup, 'require_native_image', new=lambda *_: None)
     def test_guard_reuse_requires_preflight_and_matching_source_identity(self):
         root, old = self.release()
         (old / 'network/bin').mkdir(mode=0o700)
@@ -1349,7 +1919,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         self.assertEqual(upgraded['schema_version'], common.SCHEMA_VERSION)
         self.assertFalse(set(common.DELEGATION) & set(upgraded))
         self.assertEqual({k: upgraded[k] for k in common.BUDGETS},
-                         dict(memory_limit='4g', cpu_limit='2', pids_limit='512', run_timeout='0'))
+                         dict(memory_limit='6g', cpu_limit='4', pids_limit='1024', run_timeout='0'))
         for data in (legacy | {'memory_limit': '8g'}, legacy | {'unknown': 'x'},
                      {k: v for k, v in legacy.items() if k != 'yolo'}):
             path.write_text(json.dumps(data))
@@ -1703,7 +2273,7 @@ printf 'APP_TTY=%s ARGS=%s\\n' "$terminal" "$*"
                 self.assertNotIn(name('MAINTENANCE'), run.call_args.args[1])
                 self.assertNotIn(CREDENTIAL, run.call_args.args[1])
                 self.assertIn('unrestricted ' + ('1' if trust else '0'), run.call_args.kwargs['input'])
-                self.assertIn(' 4294967296 2000000000 512 cpu,memory,pids cgroup systemd <<', run.call_args.kwargs['input'])
+                self.assertIn(' 6442450944 4000000000 1024 cpu,memory,pids cgroup systemd <<', run.call_args.kwargs['input'])
                 workspace = Path(run.call_args.kwargs['cwd'])
                 self.assertNotEqual(workspace, Path.cwd())
                 self.assertFalse(workspace.exists())
@@ -1786,6 +2356,13 @@ printf 'APP_TTY=%s ARGS=%s\\n' "$terminal" "$*"
             with patch.object(setup,'run',return_value=result) as run, self.assertRaises(common.SetupError):
                 setup.smoke(value,release)
             self.assertEqual(run.call_count,1)
+
+    def test_basic_authentication_prints_follow_up_without_a_prompt(self):
+        with patch.dict(os.environ, self.env, clear=True), patch('builtins.print') as printed, \
+                patch.object(setup, 'yes', side_effect=AssertionError('unexpected prompt')), \
+                patch.object(setup, 'run', side_effect=AssertionError('unexpected login')):
+            self.assertEqual(setup.authenticate(self.value | {'auth': LOGIN_METHOD}, ROOT, offer_login=False), 'pending')
+        self.assertTrue(any('Next authentication action:' in call.args[0] for call in printed.call_args_list))
 
     def test_authentication_is_optional_direct_terminal_and_no_automatic_model_call(self):
         _, release = self.release()
@@ -2003,6 +2580,40 @@ exec python3 -c 'import os,signal; print(os.getpid(),flush=True); signal.pause()
                 proc.kill()
             proc.communicate()
 
+    def test_guard_packaging_mounts_only_private_staging_and_publishes_digest(self):
+        output = self.base / 'guard output'
+        output.mkdir(mode=0o700)
+        snapshot = self.base / 'compiler-inputs.json'
+        env = self.env | {MAINTENANCE: '1', 'SETUP_TEST_GUARD_OUTPUT': str(snapshot)}
+        result = subprocess.run(['bash', str(ROOT / 'network/build-guard.sh'), str(output)],
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        compile_args = next(call['args'] for call in self.calls() if call['args'][0] == 'run')
+        for arg in ('--network=none', '--read-only', '--userns=keep-id', 'sha256:' + 'a' * 64):
+            self.assertIn(arg, compile_args)
+        self.assertEqual(compile_args[compile_args.index('--user') + 1], f'{os.getuid()}:{os.getgid()}')
+        mounts = [compile_args[i + 1].rsplit(':', 2)
+                  for i, arg in enumerate(compile_args) if arg == '--volume']
+        (source, source_target, source_mode), (result_dir, result_target, result_mode) = mounts
+        self.assertEqual((source_target, source_mode), ('/guard-input', 'ro,Z'))
+        self.assertEqual((result_target, result_mode), ('/guard-output', 'rw,Z'))
+        staging = Path(source).parent
+        self.assertEqual(staging.parent, output.resolve())
+        self.assertEqual(Path(result_dir).parent, staging)
+        self.assertNotEqual(source, result_dir)
+        self.assertEqual(json.loads(snapshot.read_text()), {
+            'inputs': {name: hashlib.sha256((ROOT / 'network' / name).read_bytes()).hexdigest()
+                       for name in ('guard.c', 'guard_landlock.h', 'guard_seccomp.h')},
+            'modes': [0o700, 0o700],
+        })
+
+        guard = output / GUARD
+        digest = output / (GUARD + '.sha256')
+        self.assertEqual(set(output.iterdir()), {guard, digest})
+        self.assertEqual(guard.stat().st_mode & 0o777, 0o555)
+        self.assertEqual(digest.read_text(), f'{hashlib.sha256(guard.read_bytes()).hexdigest()}  {GUARD}\n')
+
     def test_compiler_failure_removes_only_setup_owned_container_and_artifacts(self):
         output = self.base / 'guard-output'
         output.mkdir(mode=0o700)
@@ -2016,6 +2627,268 @@ exec python3 -c 'import os,signal; print(os.getpid(),flush=True); signal.pause()
         compile_call = next(c for c in calls if c['args'][0] == 'run')
         self.assertIn('--network=none', compile_call['args'])
         self.assertEqual([c['args'][-1] for c in calls if c['args'][0] == 'rm'], ['d' * 64])
+
+    def test_host_sandbox_defaults_and_writable_mounts(self):
+        host_root = self.base / 'host-sandboxes'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        self.assertEqual(common.default_config_dir(env), host_root / PROFILE.name / 'config')
+        self.assertEqual(common.default_state_dir(env), host_root / PROFILE.name / 'state')
+        self.assertEqual(common.shared_dirs_base(env), host_root / 'shared')
+        mounts = common.writable_mounts(env, workspace=self.workspace)
+        self.assertEqual(mounts[0], self.workspace.resolve())
+        self.assertEqual(mounts[1], (host_root / PROFILE.name / 'config').resolve())
+        self.assertEqual(mounts[2:], [(host_root / 'shared' / item).resolve() for item in PROFILE.shared_dirs])
+        isolated_state = host_root / PROFILE.name / 'state'
+        isolated_mounts = common.writable_mounts(env | {name('STATE_DIR'): str(isolated_state)}, workspace=self.workspace)
+        self.assertEqual(isolated_mounts, [self.workspace.resolve(), isolated_state.resolve()])
+
+    def test_protect_mounts_host_sandbox_isolation_allowlist(self):
+        host_root = self.base / 'host-sandboxes'
+        host_root.mkdir(mode=0o700)
+        value = self.value | {'network': 'offline', 'auth': 'none', 'state_dir': '',
+                              'config_dir': str(host_root / PROFILE.name / 'config')}
+        base_env = self.env | {name('NETWORK'): 'offline', 'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                               PROFILE.config_dir_env: str(host_root / PROFILE.name / 'config')}
+        # Valid shared config inside <host_root>/<wrapper>/config and shared dirs inside <host_root>/shared/...
+        common.protect_mounts(value, base_env, workspace=self.workspace)
+        # Valid isolated state inside <host_root>/<wrapper>/state
+        iso_dir = host_root / PROFILE.name / 'state'
+        iso_env = self.env | {name('NETWORK'): 'offline', 'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                              name('STATE_DIR'): str(iso_dir)}
+        iso_value = value | {'state_dir': str(iso_dir), 'config_dir': ''}
+        common.protect_mounts(iso_value, iso_env, workspace=self.workspace)
+        # Workspace overlapping host_root is refused.
+        for bad_workspace in (host_root, host_root / 'sub', self.base):
+            bad_workspace.mkdir(parents=True, exist_ok=True)
+            with self.subTest(bad_workspace=bad_workspace), self.assertRaises(common.EntryOverlap):
+                common.protect_mounts(value, base_env, workspace=bad_workspace)
+        # Control files and sibling wrappers must never be mounted as writable state.
+        forbidden_configs = (
+            host_root,
+            host_root / PROFILE.name,
+            host_root / PROFILE.name / 'preferences.json',
+            host_root / 'machine.json',
+            host_root / 'shared',
+            host_root / 'shared' / 'mirrors',
+            host_root / 'shared' / 'toolchains',
+            host_root / 'other-wrapper' / 'config',
+        )
+        for bad_config in forbidden_configs:
+            with self.subTest(bad_config=bad_config), self.assertRaises(common.EntryOverlap):
+                common.protect_mounts(
+                    value | {'config_dir': str(bad_config)},
+                    self.env | {name('NETWORK'): 'offline', 'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                                PROFILE.config_dir_env: str(bad_config)},
+                    workspace=self.workspace,
+                )
+        # Case-insensitive /mnt/<drive>/... overlap comparison for Windows drvfs roots.
+        self.assertTrue(common.allowed_host_sandbox_mount(
+            f'/mnt/C/Users/me/.config/sandboxes/{PROFILE.name}/config',
+            '/mnt/c/Users/me/.config/sandboxes', is_shared_dir=False))
+        self.assertFalse(common.allowed_host_sandbox_mount(
+            '/mnt/C/Users/me/.config/sandboxes/other/config',
+            '/mnt/c/Users/me/.config/sandboxes', is_shared_dir=False))
+        self.assertFalse(common.allowed_host_sandbox_mount(
+            '/mnt/C/Users/me/.config/sandboxes/shared/Mirrors',
+            '/mnt/c/Users/me/.config/sandboxes', is_shared_dir=True))
+
+    def test_host_verified_drvfs_privacy_admission_and_fail_closed(self):
+        host_root = self.base / 'drvfs-sandboxes'
+        host_root.mkdir(mode=0o777)
+        host_root.chmod(0o777)
+        cfg = host_root / PROFILE.name / 'config'
+        cfg.mkdir(parents=True, mode=0o777)
+        cfg.chmod(0o777)
+        outside = self.base / 'outside-0777'
+        outside.mkdir(mode=0o777)
+        outside.chmod(0o777)
+        link = host_root / PROFILE.name / 'config-link'
+        link.symlink_to(cfg)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root), 'WRAPPER_HOST_SANDBOX_DRVFS': '1'}
+        # Admitted only when confirmed drvfs/9p, strictly inside host_root, no symlink, and marker is '1'.
+        for fstype in ('drvfs', '9p'):
+            with self.subTest(fstype=fstype), patch.object(common, 'mount_fstype',
+                                                           side_effect=lambda p, **_: fstype if common.same_or_inside(p, host_root) else 'ext4'):
+                self.assertTrue(common.host_verified_drvfs(cfg, env=env))
+                self.assertEqual(common.private(cfg, env=env), cfg.resolve())
+                # Symlink inside host_root fails closed.
+                self.assertFalse(common.host_verified_drvfs(link, env=env))
+                with self.assertRaises(common.SetupError):
+                    common.private(link, env=env)
+                # 0777 path outside host_root fails closed.
+                self.assertFalse(common.host_verified_drvfs(outside, env=env))
+                with self.assertRaises(common.SetupError):
+                    common.private(outside, env=env)
+        # Unverified marker (unset or '0') fails closed even on drvfs.
+        with patch.object(common, 'mount_fstype', return_value='drvfs'):
+            for marker in ('', '0'):
+                with self.assertRaises(common.SetupError):
+                    common.private(cfg, env=self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                                                        'WRAPPER_HOST_SANDBOX_DRVFS': marker})
+        # Native ext4 and macOS virtiofs NEVER relax POSIX 0700 even if marker is '1'.
+        for fstype in ('ext4', 'virtiofs'):
+            with self.subTest(strict_fstype=fstype), patch.object(common, 'mount_fstype', return_value=fstype):
+                self.assertFalse(common.host_verified_drvfs(cfg, env=env))
+                with self.assertRaises(common.SetupError):
+                    common.private(cfg, env=env)
+
+    def test_portable_host_preferences_round_trip_and_rejections(self):
+        host_root = self.base / 'host-prefs'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        self.assertIsNone(common.load_host_preferences(env=env))
+        saved_path = common.save_host_preferences(self.value | {'worktree': True, 'memory_limit': '8g'}, env=env)
+        self.assertEqual(saved_path, (host_root / PROFILE.name / 'preferences.json').resolve())
+        self.assertEqual(saved_path.stat().st_mode & 0o777, 0o600)
+        loaded = common.load_host_preferences(env=env)
+        self.assertEqual(loaded['schema_version'], 1)
+        self.assertEqual(loaded['wrapper'], PROFILE.name)
+        self.assertEqual(loaded['state_mode'], 'shared')
+        self.assertTrue(loaded['worktree'])
+        self.assertEqual(loaded['memory_limit'], '8g')
+        self.assertNotIn('installation', loaded)
+        self.assertNotIn('image_id', loaded)
+        # Isolated mode saves state_mode='isolated'.
+        common.save_host_preferences(self.value | {'state_dir': str(host_root / PROFILE.name / 'state'), 'config_dir': ''}, env=env)
+        self.assertEqual(common.load_host_preferences(env=env)['state_mode'], 'isolated')
+        # Group-readable file is rejected on POSIX.
+        saved_path.chmod(0o640)
+        with self.assertRaises(common.SetupError):
+            common.load_host_preferences(env=env)
+        # Same readable file admitted when on host-verified drvfs.
+        with patch.object(common, 'mount_fstype',
+                          side_effect=lambda p, **_: 'drvfs' if common.same_or_inside(p, host_root) else 'ext4'):
+            self.assertEqual(common.load_host_preferences(env=env | {'WRAPPER_HOST_SANDBOX_DRVFS': '1'})['state_mode'], 'isolated')
+        saved_path.chmod(0o600)
+        # Unknown field, wrong schema_version, wrapper mismatch, and symlink are rejected.
+        for bad in (
+            loaded | {'secret': 'nope'},
+            loaded | {'schema_version': 99},
+            loaded | {'wrapper': 'other-wrapper'},
+            loaded | {'state_mode': 'invalid'},
+        ):
+            saved_path.write_text(json.dumps(bad) + '\n')
+            with self.assertRaises(common.SetupError):
+                common.load_host_preferences(env=env)
+        other = self.base / 'elsewhere.json'
+        other.write_text(json.dumps(loaded) + '\n')
+        other.chmod(0o600)
+        saved_path.unlink()
+        saved_path.symlink_to(other)
+        with self.assertRaises(common.SetupError):
+            common.load_host_preferences(env=env)
+
+    def test_setup_questionnaire_host_defaults_and_fresh_vm_seeding_from_preferences_json(self):
+        host_root = self.base / 'host-setup-seed'
+        host_root.mkdir(mode=0o700)
+        # Put a marker file in legacy guest ~/.config to prove setup never copies/imports it.
+        legacy_cfg = self.home / CONFIG_HOME
+        legacy_cfg.mkdir(parents=True, mode=0o700)
+        (legacy_cfg / 'legacy-secret.txt').write_text('guest-only')
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root), 'WRAPPER_HOST_CA_TRUST': '0'}
+        # 1) Fresh basic setup without preferences.json defaults config_dir to <host_root>/<wrapper>/config.
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network', return_value=True), \
+                patch.object(setup, 'ask', side_effect=lambda _label, default='', choices=None: default), \
+                patch('builtins.print'):
+            chosen, old = setup.questionnaire(advanced=False)
+        self.assertIsNone(old)
+        self.assertEqual(chosen['config_dir'], str(host_root / PROFILE.name / 'config'))
+        self.assertEqual(chosen['state_dir'], '')
+        self.assertFalse((host_root / PROFILE.name / 'config' / 'legacy-secret.txt').exists())
+        # 2) Seed fresh VM from portable host preferences.json (isolated mode + worktree + lifetime + memory).
+        common.save_host_preferences(
+            self.value | {'state_dir': str(host_root / PROFILE.name / 'state'), 'config_dir': '',
+                          'worktree': True, 'memory_limit': '8g', 'run_timeout': '3600'},
+            env=env,
+        )
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'verified_endpoint', return_value='default'), \
+                patch.object(setup, 'acknowledge_network', return_value=True), \
+                patch.object(setup, 'ask', side_effect=lambda _label, default='', choices=None: default), \
+                patch('builtins.print'):
+            seeded_basic, old = setup.questionnaire(advanced=False)
+        self.assertIsNone(old)
+        self.assertEqual(seeded_basic['state_dir'], str(host_root / PROFILE.name / 'state'))
+        self.assertEqual(seeded_basic['config_dir'], '')
+        self.assertTrue(seeded_basic['worktree'])
+        self.assertEqual(seeded_basic['run_timeout'], '3600')
+        self.assertEqual(seeded_basic['memory_limit'], '6g')
+        self.assertFalse((host_root / PROFILE.name / 'state').exists())
+        # Advanced setup proposes saved memory_limit='8g' and isolated path from preferences.json.
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'launch_service', return_value=True), \
+                patch.object(setup, 'choose_network', side_effect=lambda default, _root: default), \
+                patch.object(setup, 'ask', side_effect=lambda _label, default='', choices=None: default), \
+                patch.object(setup, 'yes', side_effect=lambda _q, default=False: default), \
+                patch('builtins.print'):
+            seeded_adv, _ = setup.questionnaire(advanced=True)
+        self.assertEqual(seeded_adv['state_dir'], str(host_root / PROFILE.name / 'state'))
+        self.assertEqual(seeded_adv['memory_limit'], '8g')
+        self.assertEqual(seeded_adv['run_timeout'], '3600')
+        self.assertTrue(seeded_adv['worktree'])
+        # 3) Malformed preferences.json fails early naming preferences.json.
+        (host_root / PROFILE.name / 'preferences.json').write_text('{"schema_version": 999}\n')
+        with patch.dict(os.environ, env, clear=True), \
+                patch('builtins.print'), \
+                self.assertRaisesRegex(common.SetupError, 'preferences.json'):
+            setup.questionnaire(advanced=False)
+
+    def test_offer_toolchain_restore_accept_decline_failure_and_noop(self):
+        host_root = self.base / 'host-restore-prompt'
+        recipes = host_root / 'shared' / 'toolchains'
+        recipes.mkdir(mode=0o700, parents=True)
+        _, release = self.release()
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        # 1) No saved recipes -> no prompt.
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'yes', side_effect=AssertionError('unexpected prompt')), \
+                patch.object(setup, 'run_toolchain_restore', side_effect=AssertionError('unexpected restore')):
+            setup.offer_toolchain_restore(self.value, release)
+        # Save one recipe on host.
+        recipe_file = recipes / 'go.json'
+        recipe_file.write_text(json.dumps({
+            'schema': 2, 'name': 'go', 'version': '1.23',
+            'sources': [{'url': 'https://example.test/go.tar.gz', 'sha256': 'a' * 64}],
+            'check': ['go', 'version'], 'default': True,
+        }) + '\n')
+        recipe_file.chmod(0o600)
+        # 2) Operator accepts -> runs restore via activated release.
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'yes', return_value=True) as ask, \
+                patch.object(setup, 'run_toolchain_restore', return_value=subprocess.CompletedProcess([], 0)) as restore, \
+                patch('builtins.print') as printed:
+            setup.offer_toolchain_restore(self.value, release)
+        ask.assert_called_once()
+        restore.assert_called_once()
+        self.assertTrue(any('go' in ' '.join(map(str, c.args)) for c in printed.call_args_list))
+        # 3) Operator declines on Windows entry -> prints <name>.ps1 --container-toolchain restore and does not run restore.
+        with patch.dict(os.environ, env | {'WRAPPER_WINDOWS_SETUP': '1'}, clear=True), \
+                patch.object(setup, 'yes', return_value=False), \
+                patch.object(setup, 'run_toolchain_restore', side_effect=AssertionError('unexpected restore')), \
+                patch('builtins.print') as printed:
+            setup.offer_toolchain_restore(self.value, release)
+        output = '\n'.join(' '.join(map(str, c.args)) for c in printed.call_args_list)
+        self.assertIn(PROFILE.name + '.ps1 --container-toolchain restore', output)
+        # 4) Failure or KeyboardInterrupt during restore never raises or rolls back setup.
+        for outcome in (subprocess.CompletedProcess([], 1), KeyboardInterrupt()):
+            with self.subTest(outcome=type(outcome).__name__), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch.object(setup, 'yes', return_value=True), \
+                    patch.object(setup, 'run_toolchain_restore', side_effect=[outcome]), \
+                    patch('builtins.print') as printed:
+                setup.offer_toolchain_restore(self.value, release)
+            output = '\n'.join(' '.join(map(str, c.args)) for c in printed.call_args_list)
+            self.assertIn('--container-toolchain restore', output)
+        # 5) Already installed in guest library -> no prompt.
+        lib = self.home / '.local/share/sandbox-toolchains'
+        (lib / 'go').mkdir(mode=0o700, parents=True)
+        (lib / 'go' / 'toolchain.json').write_text(json.dumps({'name': 'go', 'version': '1.23'}))
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(setup, 'yes', side_effect=AssertionError('unexpected prompt')):
+            setup.offer_toolchain_restore(self.value, release)
 
 
 SHELL_HARNESS = r'''

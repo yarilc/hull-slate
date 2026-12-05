@@ -22,6 +22,7 @@ SUFFIXES = (
     'IMAGE', 'STATE_DIR', 'PODMAN', 'TRUST_HOST_CA', 'CA_BUNDLE',
     'MAINTENANCE', 'QUALIFICATION_INPUT', 'MEMORY_LIMIT', 'CPU_LIMIT', 'PIDS_LIMIT', 'RUN_TIMEOUT',
     'TOOLCHAINS', 'TOOLCHAINS_DIR', 'ENV_VARS', 'READONLY_STATE', 'ENGINE_IMAGE',
+    'MACOS_MACHINE', 'MACOS_INSTALL_DIR',
 )
 LABELS = ('session', 'egress', 'qualification')
 # The one diagnostic for provider mode with a profile that declares no method.
@@ -112,6 +113,7 @@ class Profile:
         # Variables (and '_'-terminated prefixes) the agent itself reads; toolchains cannot set them.
         self.protected_env = tuple(native.get('protected_env', ()))
         self.auth = {key: dict(item) for key, item in value['auth'].items()}
+        self.prompt_for_provider = value.get('prompt_for_provider', False)
 
     def env(self, suffix):
         if suffix not in SUFFIXES:
@@ -153,7 +155,9 @@ class Profile:
 
 def validate(value):
     fields(value, ('schema', 'name', 'display_name', 'wrapper', 'env_prefix', 'label_namespace',
-                   'identifiers', 'images', 'install', 'native', 'auth'))
+                   'identifiers', 'images', 'install', 'native', 'auth'), ('prompt_for_provider',))
+    if type(value.get('prompt_for_provider', False)) is not bool:
+        fail('prompt_for_provider')
     if type(value['schema']) is not int or value['schema'] != SCHEMA:
         fail('unsupported schema')
     name = string(value['name'], NAME, 'name')
