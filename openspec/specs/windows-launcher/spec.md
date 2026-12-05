@@ -28,38 +28,47 @@ Restricted modes SHALL use the distribution's own Unix launch service.
 - **AND** the release contains the bootstrap and the helper as protected files
 
 ### Requirement: Machine distribution and user selection
-The entry SHALL use the `podman-machine-default` distribution and the `user` account unless `<P>_WSL_DISTRO` or `<P>_WSL_USER` names another. It SHALL refuse a name outside letters, digits, `.`, `_` and `-`. A missing distribution or user SHALL stop the launch with status 1 and guidance to create the machine with Podman Desktop.
+The entry SHALL target the dedicated `sandboxes` Podman Machine by default (overrideable via `OPENCODE_CONTAINER_WINDOWS_MACHINE`), require `podman.exe` and `wsl.exe`, and resolve its WSL distribution and non-root user via `podman machine inspect`, with `OPENCODE_CONTAINER_WSL_DISTRO` and `OPENCODE_CONTAINER_WSL_USER` overrides. Names outside `[A-Za-z0-9._-]` SHALL be refused. On ordinary launches, a missing machine, distribution, or user SHALL stop with status 1 and setup guidance.
 
 #### Scenario: Default machine
-- **WHEN** neither variable is set
-- **THEN** the launch runs in `podman-machine-default` as `user`
+- **WHEN** neither `OPENCODE_CONTAINER_WINDOWS_MACHINE` nor `OPENCODE_CONTAINER_WSL_DISTRO` nor `OPENCODE_CONTAINER_WSL_USER` is set
+- **THEN** the entry targets the dedicated `sandboxes` Podman Machine and resolves its WSL distribution and non-root user from `podman.exe` metadata
 
 #### Scenario: Missing distribution
-- **WHEN** the selected distribution is not registered in WSL
-- **THEN** the entry exits with status 1 naming the distribution and the Podman Desktop machine guidance, before running anything in WSL
+- **WHEN** the selected dedicated machine is not initialized or its WSL distribution is not registered during an ordinary launch
+- **THEN** the entry exits with status 1 naming the machine and `--container-setup` before running anything in WSL, without initializing a machine
 
 #### Scenario: Missing user
 - **WHEN** the selected user does not exist in the distribution
 - **THEN** the entry exits with status 1 naming the user and the distribution
 
 #### Scenario: Invalid name
-- **WHEN** `<P>_WSL_DISTRO` contains a space or a quote
-- **THEN** the entry exits with status 1 before running `wsl.exe`
+- **WHEN** `OPENCODE_CONTAINER_WINDOWS_MACHINE`, `OPENCODE_CONTAINER_WSL_DISTRO`, or `OPENCODE_CONTAINER_WSL_USER` contains a space or a quote
+- **THEN** the entry exits with status 1 before running `podman.exe` or `wsl.exe`
+
+#### Scenario: Missing podman executable
+- **WHEN** `podman.exe` is not available on `PATH`
+- **THEN** setup, install, and ordinary launches exit with status 1 naming `podman.exe` before running WSL
 
 ### Requirement: Machine started by Podman
-Setup and ordinary launches SHALL run only in a distribution that Podman started. When the selected distribution is not running, the entry SHALL exit with status 1 without starting it and ask to start the machine with Podman Desktop or `podman machine start`. When the distribution runs without the user's runtime directory `/run/user/<uid>`, as after a start by `wsl.exe` alone, setup and the bootstrap SHALL exit with status 1 before any Podman command.
+Setup, install, and ordinary launches SHALL run only in a WSL distribution started by Podman and SHALL refuse to proceed when another Podman Machine (such as `podman-machine-default`) is already running. When the dedicated machine exists and is stopped, the entry SHALL acquire a session lock, start it with `podman.exe`, and stop it when the last active wrapper exits. When `/run/user/<uid>` is missing or unwritable, setup and bootstrap SHALL exit with status 1 before any Podman command inside WSL.
 
 #### Scenario: Stopped machine
-- **WHEN** the machine is stopped and its distribution is not running
-- **THEN** setup and the launch exit with status 1 naming `podman machine start`, and the distribution stays stopped
+- **WHEN** the dedicated machine exists and is stopped during an ordinary launch
+- **THEN** the entry acquires a session lock, starts the machine with `podman.exe`, runs the session, and stops the machine when no other wrapper session holds a lock
+
+#### Scenario: Another Podman Machine is running
+- **WHEN** another Podman Machine such as `podman-machine-default` is already running during setup, install, or an ordinary launch
+- **THEN** the entry exits with status 1 naming the running machine and asking the operator to stop it
+- **AND** it leaves the conflicting machine running and unchanged
 
 #### Scenario: Distribution started by WSL alone
 - **WHEN** the distribution was started by `wsl.exe` and `/run/user/<uid>` is missing or not writable
-- **THEN** setup and the launch exit with status 1 before any Podman command, asking to run `wsl --terminate <distro>` and then `podman machine start`
+- **THEN** setup and the launch exit with status 1 before any Podman command inside WSL, asking to run `wsl --terminate <distro>` and retry
 
 #### Scenario: Help with a stopped machine
-- **WHEN** `--container-help` runs while the distribution is not running
-- **THEN** the entry prints the Windows part and the machine guidance, exits with status 0 and leaves the distribution stopped
+- **WHEN** `--container-help` runs while the machine is absent or stopped
+- **THEN** the entry prints the Windows part and the machine guidance, exits with status 0, and neither initializes nor starts the machine
 
 ### Requirement: Installation location and missing installation
 The entry SHALL look for the installation at `.local/lib/<name>` under the selected user's home, or at the absolute distribution path in `<P>_WSL_INSTALLATION`. When the installation or its current release is missing, the entry SHALL exit with status 1 and a message naming `<name>.ps1 --container-setup`, without running setup.
@@ -73,30 +82,34 @@ The entry SHALL look for the installation at `.local/lib/<name>` under the selec
 - **THEN** the launch uses that installation
 
 ### Requirement: Setup from the Windows checkout
-`<name>.ps1 --container-setup` SHALL run the interactive setup of the folder the entry runs from, a checkout or the installed copy, inside the selected distribution, which installs the release, preferences, images and managed command there. Combined with any other argument, the entry SHALL refuse it with usage guidance before running WSL. After setup, the entry SHALL state that sessions start with `<name>.ps1` from a project directory.
+The Windows entry SHALL run basic or advanced setup interactively and alone inside the dedicated machine's WSL distribution from the invoked checkout or install. Before starting it SHALL verify `%USERPROFILE%\.config\sandboxes` NTFS ACLs, initialize the machine if absent, capture host CA trust for `--import-native-ca`, persist `machine.json`, forward the host sandbox root, and leave `.wslconfig` and WSL resources untouched. On exit it SHALL print session guidance and stop the machine when idle.
 
 #### Scenario: First setup on Windows
-- **WHEN** the user runs `<name>.ps1 --container-setup` in an interactive terminal
-- **THEN** setup prompts in that terminal and the installation is created in the distribution, outside the Windows checkout
+- **WHEN** the dedicated `sandboxes` machine does not exist and the user runs `opencode-container.ps1 --container-setup` in an interactive terminal
+- **THEN** the entry prepares `%USERPROFILE%\.config\sandboxes` with user-only NTFS ACLs, collects the host CA trust choice, initializes the rootless `sandboxes` machine (with `--import-native-ca` when opted in), saves `%USERPROFILE%\.config\sandboxes\machine.json`, starts the machine, forwards basic setup and the verified sandbox root into its WSL distribution, and stops the machine on exit if no other wrapper session is active
+
+#### Scenario: Advanced setup on Windows
+- **WHEN** the user runs `opencode-container.ps1 --container-advanced-setup` in an interactive terminal
+- **THEN** the entry verifies `%USERPROFILE%\.config\sandboxes`, applies any host CA import choice to the dedicated machine (refusing mutation while another wrapper session is active), leaves WSL VM CPU, memory, and volume mounts untouched, forwards advanced setup and the verified sandbox root, and identifies configurable machine paths as paths inside the distribution
 
 #### Scenario: Setup with other arguments
-- **WHEN** `--container-setup` is combined with `--container-shell`
-- **THEN** the entry exits with status 1 and usage guidance, and WSL runs nothing
+- **WHEN** either setup option is combined with the other setup option or a session argument without a help request
+- **THEN** the entry exits with status 1 and usage guidance without running `podman.exe` or WSL
 
 #### Scenario: Setup from the installed copy
-- **WHEN** the user runs `<name> --container-setup` through the `PATH` after an install
-- **THEN** setup copies its inputs from `%LOCALAPPDATA%\Programs\<name>`
+- **WHEN** the user runs either setup option through the installed command
+- **THEN** setup copies its inputs from `%LOCALAPPDATA%\Programs\opencode-container`
 
 ### Requirement: Windows entry help
-`--container-help` SHALL take precedence over every other argument. The entry SHALL print the Windows variables `<P>_WSL_DISTRO`, `<P>_WSL_USER` and `<P>_WSL_INSTALLATION`, the supported modes and the install and uninstall options, then the checkout's wrapper help from the distribution. Help SHALL create no state and query no engine. When the distribution cannot run, it SHALL print the Windows part and the machine guidance and exit with status 0.
+`--container-help` SHALL take precedence over every other argument and print `OPENCODE_CONTAINER_WINDOWS_MACHINE`, `OPENCODE_CONTAINER_WSL_DISTRO`, `OPENCODE_CONTAINER_WSL_USER`, `OPENCODE_CONTAINER_WSL_INSTALLATION`, supported modes, both setup options, and install/uninstall options, plus wrapper help when the distribution is already running. Help SHALL create no state, query no engine, and never initialize or start a machine, exiting with status 0 even when the machine is unavailable.
 
 #### Scenario: Help with a machine
-- **WHEN** the user runs `<name>.ps1 --container-help`
-- **THEN** the output contains the Windows variables, `--container-install` and `--container-uninstall`, followed by the wrapper help, and the status is 0
+- **WHEN** the user runs `opencode-container.ps1 --container-help` while the machine is already running
+- **THEN** the output contains the Windows variables (including `OPENCODE_CONTAINER_WINDOWS_MACHINE`), `--container-install` and `--container-uninstall`, followed by the wrapper help, and the status is 0
 
 #### Scenario: Help without a machine
-- **WHEN** the distribution is not registered
-- **THEN** the Windows part and the machine guidance are printed, and the status is 0
+- **WHEN** the dedicated machine is not initialized or `podman.exe` or `wsl.exe` is unavailable
+- **THEN** the Windows part, both setup options and the machine guidance are printed, no machine is initialized or started, and the status is 0
 
 ### Requirement: Arguments reach Bash unchanged
 Each argument given to the entry SHALL reach Bash in the session as the same string, in the same order, including empty values, spaces, quotes, backslashes and non-ASCII text. No argument value SHALL appear on the `wsl.exe` command line. Arguments whose encoded form exceeds 32766 characters, the largest value one Windows environment variable carries through WSL on both PowerShell versions, SHALL fail with status 1 before WSL runs. An argument that is a PowerShell array SHALL be refused.
@@ -118,41 +131,51 @@ Each argument given to the entry SHALL reach Bash in the session as the same str
 - **THEN** the entry exits with status 1 asking to quote the argument
 
 ### Requirement: Environment forwarded by name to the distribution
-The entry SHALL forward to the launcher in the distribution, with unchanged values: validly named `<P>_*` variables except `<P>_WSL_*`; the profile's configuration-directory variable holding a distribution path; its approval-bypass and credential variables; and the names in `<P>_ENV_VARS`. It SHALL forward no other Windows variable, ignore the user's `WSLENV`, never forward a name the distribution environment depends on, and leave the PowerShell session's environment as it was.
+
+The entry SHALL forward to the launcher in the distribution, with unchanged values: validly named `OPENCODE_CONTAINER_*` variables except `OPENCODE_CONTAINER_WSL_*` and `OPENCODE_CONTAINER_WINDOWS_*`; the profile's configuration-directory variable holding a distribution path; its approval-bypass and credential variables; and the names in `OPENCODE_CONTAINER_ENV_VARS`. It SHALL forward no other Windows variable, ignore the user's `WSLENV` and discard caller-supplied host sandbox markers, never forward a name the distribution environment depends on, and leave the PowerShell session's environment as it was.
 
 #### Scenario: Launch settings from PowerShell
-- **WHEN** `$env:<P>_MEMORY_LIMIT='2g'` is set in PowerShell
-- **THEN** the launcher in the distribution receives `<P>_MEMORY_LIMIT=2g`
+
+- **WHEN** `$env:OPENCODE_CONTAINER_MEMORY_LIMIT='2g'` is set in PowerShell
+- **THEN** the launcher in the distribution receives `OPENCODE_CONTAINER_MEMORY_LIMIT=2g`
 
 #### Scenario: Listed variable
-- **WHEN** `<P>_ENV_VARS` is `GH_TOKEN` and `GH_TOKEN` is set in PowerShell
+
+- **WHEN** `OPENCODE_CONTAINER_ENV_VARS` is `GH_TOKEN` and `GH_TOKEN` is set in PowerShell
 - **THEN** the session receives `GH_TOKEN` by name under the launcher's forwarding rules
 
 #### Scenario: Name reserved by the distribution
-- **WHEN** `<P>_ENV_VARS` lists `PATH`
+
+- **WHEN** `OPENCODE_CONTAINER_ENV_VARS` lists `PATH`
 - **THEN** the entry does not forward it and prints one notice naming it
 
 #### Scenario: Credential variable of an authentication method
+
 - **WHEN** the profile's API method declares `credential_env` `<KEY>`, `<KEY>` is set in PowerShell, and the user launches a provider session that uses that method
 - **THEN** the launcher in the distribution receives `<KEY>` with its value, and the session receives it as on Linux
 
 #### Scenario: Credential variable not set
+
 - **WHEN** `<KEY>` is unset or empty in PowerShell
 - **THEN** the entry does not forward it
 
 #### Scenario: Unrelated Windows variable
+
 - **WHEN** `USERPROFILE` is set and not listed
 - **THEN** the distribution does not receive it
 
 #### Scenario: Session environment restored
+
 - **WHEN** the launch ends, successfully or not
 - **THEN** `WSLENV` and every variable the entry set have their previous values in the PowerShell session
 
 #### Scenario: Name that would split WSLENV
-- **WHEN** a Windows variable named `<P>_X:BASH_ENV/u` is set
+
+- **WHEN** a Windows variable named `OPENCODE_CONTAINER_X:BASH_ENV/u` is set
 - **THEN** the entry does not forward it, prints a notice naming it, and `BASH_ENV` does not reach the distribution
 
 #### Scenario: Windows path in the configuration-directory variable
+
 - **WHEN** the profile's configuration-directory variable holds a Windows path, such as one set for the native agent
 - **THEN** the entry does not forward it and prints a notice, so the configuration directory saved by setup applies
 
@@ -187,7 +210,7 @@ The entry SHALL use PowerShell's current file system location as the launch dire
 - **THEN** the entry refuses it as not a file system path
 
 ### Requirement: Entry directory stays outside writable mounts
-A launch through the entry SHALL be refused with status 1, before any engine query, when the workspace mount, after worktree parent selection from the argument or the saved preference, or another writable mount contains the entry's directory or lies inside it. Paths on drive mounts SHALL be compared case-insensitively.
+A launch through the entry SHALL be refused with status 1 before any engine query when the effective workspace or worktree mount overlaps the entry's directory, `%USERPROFILE%\.config\sandboxes`, or `%LOCALAPPDATA%\sandboxes`, or when any writable state mount overlaps the entry's directory, `%LOCALAPPDATA%\sandboxes`, `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's subtree under `%USERPROFILE%\.config\sandboxes`. Drive paths SHALL be compared case-insensitively.
 
 #### Scenario: Launch from the checkout
 - **WHEN** the user launches the entry from its own checkout directory or a subdirectory
@@ -202,8 +225,16 @@ A launch through the entry SHALL be refused with status 1, before any engine que
 - **THEN** the launch proceeds
 
 #### Scenario: Different letter case
-- **WHEN** the location is `c:\WORK\Sandbox-Container` and the checkout is `C:\Work\sandbox-container`
+- **WHEN** the location is `c:\WORK\OpenCode-Container` and the checkout is `C:\Work\opencode-container`
 - **THEN** the launch is refused
+
+#### Scenario: Writable mount reaches shared machine configuration
+- **WHEN** the workspace or its worktree parent overlaps `%USERPROFILE%\.config\sandboxes` or `%LOCALAPPDATA%\sandboxes`
+- **THEN** the launch is refused before any engine query
+
+#### Scenario: Wrapper state mount reaches control or sibling paths under %USERPROFILE%\.config\sandboxes
+- **WHEN** a state mount targets `%USERPROFILE%\.config\sandboxes`, `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's directory (in any letter case)
+- **THEN** the launch is refused before any engine query
 
 ### Requirement: Exit status, terminal and interruption through the entry
 The entry SHALL return the launch's exit status. An interactive console SHALL give the session a terminal, and Ctrl+C SHALL reach the session as one interrupt followed by the bounded shutdown. Closing the console window SHALL also end the session with the bounded shutdown, which continues in the distribution after `wsl.exe` has ended.
@@ -270,8 +301,8 @@ Sessions and setup that the entry starts SHALL run as the selected user in the P
 - **AND** the session's podman and the service use one rootless user namespace
 
 #### Scenario: Setup probe
-- **WHEN** the machine that Podman started serves its rootless API at `/run/user/<uid>/podman/podman.sock` and the user runs `<name>.ps1 --container-setup`
-- **THEN** setup finds that service and offers every network mode that the profile allows
+- **WHEN** the machine that Podman started serves its rootless API at `/run/user/<uid>/podman/podman.sock` and the user runs either setup option
+- **THEN** both workflows find that service, basic setup selects its profile default, and advanced setup offers every mode that the profile allows
 
 #### Scenario: Socket of another distribution
 - **WHEN** another WSL distribution serves a Podman socket under `/mnt/wslg/runtime-dir/podman/`
@@ -280,34 +311,34 @@ Sessions and setup that the entry starts SHALL run as the selected user in the P
 #### Scenario: Password required
 - **WHEN** `sudo` in the distribution asks the user for a password
 - **THEN** setup and the launch exit with status 1 naming passwordless `sudo` as a machine requirement, before any Podman command
-- **AND** `<name>.ps1 --container-help`, which queries no engine, still prints the help without `sudo`
+- **AND** `opencode-container.ps1 --container-help`, which queries no engine, still prints the help without `sudo`
 
 #### Scenario: Environment kept
-- **WHEN** a launch forwards `<P>_NETWORK`, a configuration directory and a 30000-character argument
+- **WHEN** a launch forwards `OPENCODE_CONTAINER_NETWORK`, a configuration directory and a 30000-character argument
 - **THEN** the wrapper receives them unchanged inside the namespaces, and no file of the transport remains
 
 ### Requirement: Network modes from setup, without delegation
-On Windows the entry SHALL pass `<P>_NETWORK` unset, `unrestricted`, `offline`, `mirror` or, when the profile declares authentication methods, `provider` to the launcher, and SHALL accept `--container-qualify`. It SHALL exit with status 1, before running WSL, when `<P>_PODMAN` is exactly `1`, with the launcher's message that host Podman delegation was removed and image toolchains replace it. The launcher in the distribution SHALL apply its usual checks to restricted modes.
+On Windows the entry SHALL pass `OPENCODE_CONTAINER_NETWORK` unset, `unrestricted`, `offline`, `mirror` or `provider` to the launcher, and SHALL accept `--container-qualify`. It SHALL exit with status 1 before running WSL when `OPENCODE_CONTAINER_PODMAN` is `1`, stating that host Podman delegation was removed and image toolchains replace it. Restricted launches SHALL run the managed bootstrap and per-launch checks.
 
 #### Scenario: Offline session
 - **WHEN** setup prepared offline networking in the machine and the user launches the entry from a project directory
 - **THEN** the session starts with `network mode=offline` through the machine's launch service and has no network access
 
 #### Scenario: Provider session
-- **WHEN** an agent wrapper's setup prepared provider networking in the machine
-- **THEN** the session starts with `network mode=provider` and reaches approved provider hosts through CONNECT and active dependency repositories through the read-only mirror
+- **WHEN** OpenCode setup prepared provider networking in the machine
+- **THEN** the session starts with `network mode=provider` and reaches approved OpenAI hosts through CONNECT and active dependency repositories through the read-only mirror
 
 #### Scenario: Restricted mode without a prepared installation
-- **WHEN** `$env:<P>_NETWORK='offline'` is set but setup prepared only unrestricted networking
+- **WHEN** `$env:OPENCODE_CONTAINER_NETWORK='offline'` is set but setup prepared only unrestricted networking
 - **THEN** the launch exits with status 1 and the launcher's setup guidance, before any engine query
-- **AND** the guidance names `<name>.ps1 --container-setup` from Windows, not the wrapper path in the distribution
+- **AND** the guidance names `opencode-container.ps1 --container-setup` from Windows, not the wrapper path in the distribution
 
 #### Scenario: Qualification
-- **WHEN** the user runs `<name>.ps1 --container-qualify` after an offline setup
+- **WHEN** the user runs `opencode-container.ps1 --container-qualify` after an offline setup
 - **THEN** the fixed qualification runs in the machine and reports its status
 
 #### Scenario: Delegation requested
-- **WHEN** `$env:<P>_PODMAN='1'` is set
+- **WHEN** `$env:OPENCODE_CONTAINER_PODMAN='1'` is set
 - **THEN** the entry exits with status 1 stating that delegation was removed and pointing to image toolchains, and WSL runs nothing
 
 #### Scenario: Session with library images
@@ -320,8 +351,13 @@ On Windows the entry SHALL pass `<P>_NETWORK` unset, `unrestricted`, `offline`, 
 - **AND** `--container-mirror` arguments reach the host management command in the same machine
 
 #### Scenario: Mirror mode requested before preparation
-- **WHEN** a Windows invocation explicitly selects mirror mode without a compatible protected installation and qualification
-- **THEN** it returns the applicable setup or qualification guidance for the Windows entry before application execution
+- **WHEN** a Windows invocation explicitly selects mirror mode without a compatible protected installation
+- **THEN** it returns setup guidance for the Windows entry before application execution
+
+#### Scenario: Managed launch on a new WSL kernel boot
+- **WHEN** a managed Windows invocation starts a prepared machine whose current Linux boot has no matching evidence for the selected restricted mode
+- **THEN** the guest bootstrap runs the fixed qualification before launching OpenCode, under the same machine session lease
+- **AND** if the WSL kernel and all other identity fields still match a reusable report, the bootstrap reuses it
 
 ### Requirement: Saved delegation refused
 The bootstrap SHALL exit with status 1, before running the managed command, when the release's saved preferences enable Podman delegation, and SHALL ask to rerun setup from Windows, which removes the setting. Saved unrestricted, offline, mirror and provider networking SHALL be accepted.
@@ -333,3 +369,60 @@ The bootstrap SHALL exit with status 1, before running the managed command, when
 #### Scenario: Saved offline networking
 - **WHEN** setup from Windows saved offline networking
 - **THEN** the bootstrap runs the managed command
+
+### Requirement: Windows setup reports WSL machine capacity
+Both setup modes SHALL display the online logical CPUs and total memory visible inside the selected running WSL 2 machine. They SHALL explain where to configure `processors` and `memory` globally for WSL 2 and how to restart WSL for the changes to take effect. Setup SHALL read the values without changing WSL settings or invoking a WSL shutdown.
+
+#### Scenario: Either Windows setup reports machine resources
+- **WHEN** basic or advanced setup runs in the selected WSL 2 machine
+- **THEN** setup reports that machine's guest-visible CPU count and memory with units, separately from the per-sandbox budgets
+- **AND** it points to WSL Settings or `%USERPROFILE%\.wslconfig` and explains that the settings apply to all WSL 2 distributions
+- **AND** any restart guidance explains that `wsl --shutdown` stops all running WSL distributions
+
+#### Scenario: Resource readings are unavailable
+- **WHEN** setup cannot determine one or both guest resource values
+- **THEN** it identifies each unavailable value and still shows the WSL configuration guidance
+
+### Requirement: Shared Windows machine start and stop across sessions
+The Windows entry SHALL coordinate dedicated Podman Machine startup and shutdown across all sandbox wrappers using kernel-released exclusive per-session file locks under `%LOCALAPPDATA%\sandboxes`. The first active wrapper SHALL start the dedicated machine via `podman.exe`, concurrent sessions across any wrapper SHALL share it, and the last active wrapper to exit SHALL stop it via `podman.exe`. Host-side Podman Machine commands SHALL run without reading launcher stdin.
+
+#### Scenario: Terminal launch with a different default Podman connection
+- **WHEN** an operator invokes `--container-setup`, `--container-advanced-setup`, `--container-install` or an ordinary launch from a terminal with `sandboxes` stopped, no conflicting machine running and another Podman connection set as the default
+- **THEN** the entry starts `sandboxes` without waiting for a Podman connection-selection response
+- **AND** the existing default Podman connection stays selected and caller input is available to the setup questionnaire or WSL session
+
+#### Scenario: Concurrent sessions across wrappers share one running machine
+- **WHEN** two sandbox wrapper sessions run concurrently on Windows and the first session exits
+- **THEN** the second session shares the running dedicated machine without restarting it
+- **AND** the first exit releases its lock and leaves the machine running until the second session exits
+
+#### Scenario: Last exiting wrapper stops the dedicated machine
+- **WHEN** the last running sandbox wrapper session on Windows exits
+- **THEN** it releases its session lock, observes no remaining active locks, and stops the dedicated Podman Machine via `podman.exe`
+
+#### Scenario: Terminated console window releases its session lock
+- **WHEN** a wrapper's PowerShell process is terminated abruptly while another wrapper session is active
+- **THEN** Windows closes and releases the terminated process's exclusive lock handle automatically
+- **AND** when the remaining wrapper exits, it detects no active locks and stops the dedicated machine
+
+### Requirement: Host-verified Windows NTFS sandbox data directory
+Before setup or launch enters WSL, the Windows entry SHALL ensure `%USERPROFILE%\.config\sandboxes` has no reparse-point ancestors, is not a reparse point, is owned by the current user or `Administrators`, and uses an NTFS DACL with inheritance disabled granting access only to the current user SID, `SYSTEM`, and `Administrators`. Only after passing this check SHALL it forward the trusted host sandbox root into WSL for `drvfs` admission.
+
+#### Scenario: New Windows sandbox root created with user-only NTFS ACL
+- **WHEN** `%USERPROFILE%\.config\sandboxes` does not yet exist and the operator runs `--container-setup` or `--container-install` on Windows
+- **THEN** the Windows entry creates the directory with inheritance disabled and an explicit NTFS DACL permitting only the current user SID, `SYSTEM`, and `Administrators`
+- **AND** it forwards the trusted host sandbox root into WSL so OpenCode config, state, mirror profiles, preferences, and toolchain recipes persist on the Windows host
+
+#### Scenario: Existing Windows sandbox root with foreign principal or inherited ACL refused
+- **WHEN** `%USERPROFILE%\.config\sandboxes` already exists on Windows with inherited permissions or an access rule granting access to a principal outside the current user SID, `SYSTEM`, and `Administrators`
+- **THEN** the Windows entry exits with status 1 naming the directory and an explicit repair command before running WSL
+- **AND** it does not silently alter existing ACLs on an unsafe directory
+
+#### Scenario: Reparse point in Windows sandbox root path refused
+- **WHEN** `%USERPROFILE%\.config\sandboxes` or one of its existing ancestors is an NTFS junction or symbolic link (reparse point)
+- **THEN** the Windows entry exits with status 1 naming the link before running WSL
+
+#### Scenario: Trusted host sandbox root forwarded into WSL for setup and ordinary launches
+- **WHEN** the Windows sandbox root passes host NTFS ACL and reparse-point checks during setup, install, or ordinary launch
+- **THEN** the Windows entry forwards the reserved host-verified sandbox markers into WSL (stripping any caller-supplied `WRAPPER_WINDOWS_*` or `WRAPPER_HOST_*` variables)
+- **AND** the WSL side translates the path via `wslpath` and admits `drvfs` privacy only for paths strictly inside that root on a confirmed `drvfs`/`9p` mount

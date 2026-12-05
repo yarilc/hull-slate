@@ -1,12 +1,17 @@
 """Eligibility covers capabilities and stable releases, never a distribution matrix."""
 import copy
 import importlib.util
-from pathlib import Path
+import struct
 import unittest
+from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location('sandbox_platform', Path(__file__).resolve().parents[1] / 'network/platform_check.py')
+from sandbox_profile import ROOT
+
+spec = importlib.util.spec_from_file_location('sandbox_platform', ROOT / 'network/platform_check.py')
 platform = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(platform)
+from control import verify_guard_elf
+from policy import PolicyError
 
 
 class PlatformTests(unittest.TestCase):
@@ -31,9 +36,36 @@ class PlatformTests(unittest.TestCase):
                     security=dict(seccompEnabled=True, selinuxEnabled=False, apparmorEnabled=False))
 
     def validate(self, host, **changes):
+        native = changes.pop('native', 'x86_64')
         values = dict(version='4.9.3', backend='netavark', endpoint='unix:///run/podman/podman.sock',
                       engine='true linux true') | changes
-        return platform.validate(host, **values)
+        with patch.object(platform.os, 'uname') as uname:
+            uname.return_value.machine = native
+            return platform.validate(host, **values)
+
+    def test_native_architecture_aliases_and_cross_architecture_refusal(self):
+        for native, engine, expected in (('aarch64', 'arm64', 'aarch64'), ('arm64', 'aarch64', 'aarch64'),
+                                         ('x86_64', 'amd64', 'x86_64'), ('amd64', 'x86_64', 'x86_64')):
+            with self.subTest(native=native, engine=engine):
+                self.assertEqual(self.validate(self.host() | {'arch': engine}, native=native)['arch'], expected)
+        with self.assertRaises(platform.PlatformError):
+            self.validate(self.host(), native='aarch64')
+
+    def test_native_elf_identity_and_dynamic_segments(self):
+        image = bytearray(120)
+        image[:6] = bytes.fromhex('7f454c460201')
+        struct.pack_into('<Q', image, 32, 64)
+        struct.pack_into('<HH', image, 54, 56, 1)
+        for arch, machine, wrong_arch in (('aarch64', 183, 'x86_64'), ('x86_64', 62, 'aarch64')):
+            with self.subTest(arch=arch):
+                struct.pack_into('<H', image, 18, machine)
+                struct.pack_into('<I', image, 64, 1)
+                verify_guard_elf(image, arch)
+                with self.assertRaisesRegex(PolicyError, 'architecture mismatch'):
+                    verify_guard_elf(image, wrong_arch)
+                struct.pack_into('<I', image, 64, 3)
+                with self.assertRaisesRegex(PolicyError, 'dynamic loading or an interpreter'):
+                    verify_guard_elf(image, arch)
 
     def test_native_and_wsl_with_active_security_modules_are_eligible(self):
         for kernel in ('6.6.87.2-microsoft-standard-WSL2', '6.8.0-ubuntu', '6.12.1-fedora', '7.0.0'):
@@ -51,7 +83,7 @@ class PlatformTests(unittest.TestCase):
                        dict(endpoint='unix:///'), dict(endpoint='unix://relative'), dict(version='4.8.0')):
             with self.subTest(change=change), self.assertRaises(platform.PlatformError):
                 self.validate(self.host(), **change)
-        for mutate in (lambda h: h.update(arch='arm64'), lambda h: h.pop('kernel'),
+        for mutate in (lambda h: h.update(arch='arm64'), lambda h: h.update(arch='ppc64le'), lambda h: h.pop('kernel'),
                        lambda h: h.update(kernel='\n'), lambda h: h.update(security=None),
                        lambda h: h['security'].update(seccompEnabled=False),
                        lambda h: h['security'].update(rootless=False),

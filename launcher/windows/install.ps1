@@ -6,7 +6,7 @@
 # ASCII only: Windows PowerShell 5.1 reads files without a BOM as ANSI.
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Install', 'Uninstall')]
+    [ValidateSet('Install', 'Uninstall', 'Check')]
     [string]$Action,
     [Parameter(Mandatory = $true)]
     [string]$Source,
@@ -199,6 +199,34 @@ function Assert-ValidName([string]$Relative) {
     if (-not (Test-ValidName $Relative)) { Exit-Install ('invalid installation input name: ' + $Relative) }
 }
 
+function Invoke-InstallPreCheck {
+    if (Test-Inside $Source $Target) {
+        Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --container-install from a ' +
+            'checkout or a downloaded copy')
+    }
+    $parent = [IO.Path]::GetDirectoryName($Target)
+    if (Test-ReparsePoint $parent) {
+        Exit-Install ($parent + ' is a link (reparse point); the installer does not write through links')
+    }
+    if (Test-ReparsePoint $Target) {
+        Exit-Install ($Target + ' is a link (reparse point); the installer does not write through links')
+    }
+    if ([IO.Directory]::Exists($Target)) {
+        if ($onWindows) {
+            $owner = (Get-Acl -LiteralPath $Target).GetOwner([Security.Principal.SecurityIdentifier])
+            $administrators = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+            if ($owner -ne [Security.Principal.WindowsIdentity]::GetCurrent().User -and $owner -ne $administrators) {
+                Exit-Install ($Target + ' belongs to another account (' + $owner + '); remove it or ask its owner')
+            }
+        }
+        $previous = Read-InstallState
+        if ($null -eq $previous -and @([IO.Directory]::GetFileSystemEntries($Target)).Count -gt 0) {
+            Exit-Install ($Target + ' exists without install.json, so the installer did not create it; move ' +
+                'it away first')
+        }
+    }
+}
+
 function Invoke-Install([string[]]$List) {
     if (Test-Inside $Source $Target) {
         Exit-Install ('the install runs from ' + $Source + ', the installed copy; run --container-install from a ' +
@@ -367,7 +395,13 @@ function Invoke-Uninstall([string]$Note) {
 
 # An unexpected error becomes a message with the wrapper's prefix and status 1.
 try {
-    if ($Action -ceq 'Install') { Invoke-Install $Files } else { Invoke-Uninstall $MachineNote }
+    if ($Action -ceq 'Check') {
+        Invoke-InstallPreCheck
+    } elseif ($Action -ceq 'Install') {
+        Invoke-Install $Files
+    } else {
+        Invoke-Uninstall $MachineNote
+    }
 } catch {
     Exit-Install ('the ' + $Action.ToLowerInvariant() + ' stopped: ' + $_.Exception.Message + ' Run it again; ' +
         'an install that stopped while copying stays marked incomplete until one completes.')

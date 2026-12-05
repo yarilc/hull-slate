@@ -4,9 +4,11 @@ The helper runs as a separate process, exactly as wrappers call it. Engine,
 control and guard are synthetic fixtures; real enforcement acceptance lives in
 the runtime suites. Needs executable temporary storage (SANDBOX_TEST_TMPDIR).
 """
+import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import signal
 import socket
@@ -20,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import NETWORK, PROFILE, ROOT, SHELL_FIXTURE, fixture_root, test_setting
 import agent_profile
 from agent_profile import NO_METHODS
-from revisions import MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import GUARD_FILTERS, MUX_PROTOCOL, TLS_ENFORCEMENT
 
 DIGEST = 'c' * 64
 PROXY = 'b' * 64
@@ -58,14 +60,22 @@ if command == 'create':
     pathlib.Path(os.environ['FAKE_LOG'] + '.command').write_text(json.dumps([created[0], created[1:]]))
     print(os.environ.get('FAKE_CREATED', os.environ['FAKE_PROXY']))
 elif args[:2] == ['image', 'inspect']:
-    print(os.environ.get('FAKE_IMAGE_PROGRAM', '[["python3","/opt/sandbox-egress/proxy.py"],null]'))
+    if '{{.Os}} {{.Architecture}}' in args:
+        print(os.environ.get('FAKE_IMAGE_PLATFORM', 'linux ' + os.uname().machine))
+    else:
+        print(os.environ.get('FAKE_IMAGE_PROGRAM', '[["python3","/opt/sandbox-egress/proxy.py"],null]'))
 elif command == 'inspect':
+    if args[-2] == '{{.State.Status}} {{.State.ExitCode}}':
+        print(os.environ.get('FAKE_STATE', 'running 0'))
+        sys.exit(int(os.environ.get('FAKE_STATE_STATUS', '0')))
     if args[-2] == '{{json .HostConfig}}':
         print(os.environ.get('FAKE_CONFIG', '{"PidsLimit":128,"Memory":268435456}'))
     elif args[-2] == '[{{json .Path}},{{json .Args}}]':
         print(os.environ.get('FAKE_COMMAND', pathlib.Path(os.environ['FAKE_LOG'] + '.command').read_text()))
     else:
         print(os.environ.get('FAKE_OWNER', ''))
+elif command == 'logs':
+    sys.stdout.write(os.environ.get('FAKE_LOGS', ''))
 elif command == 'exec':
     print(os.environ.get('FAKE_EFFECTIVE',
           '{"pids":128,"memory":268435456,"capabilities":[0,0,0,0,0],"no_new_privs":1,"seccomp":2,'
@@ -159,8 +169,28 @@ class SessionHelper(unittest.TestCase):
         return ['--installation', str(self.install), '--writable', str(self.base / 'workspace'),
                 '--mount-target', str(self.base / 'workspace')]
 
-    def prepare(self, mode='offline', *extra, env=None):
-        return self.helper('prepare', *self.network(), *(self.provider if mode == 'provider' else []),
+    def offline_fixture(self, layout):
+        phase = self.base / f'.{PROFILE.name}-qualification-{TOKEN}-test' / layout
+        project = phase / 'project'
+        project.mkdir(mode=0o700, parents=True)
+        phase.chmod(0o700)
+        phase.parent.chmod(0o700)
+        input_path = phase / 'input.json'
+        input_path.write_text('{}')
+        input_path.chmod(0o600)
+        state = [phase / 'state'] if layout == 'isolated' else [
+            phase / 'home' / name for name in (PROFILE.config_home, *PROFILE.shared_dirs)]
+        for directory in state:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return ['--probe', '--qualification-input', str(input_path), '--workspace', str(project)], [project, *state]
+
+    def prepare(self, mode='offline', *extra, env=None, writable=None):
+        network = self.network()
+        if writable is not None:
+            network = ['--installation', str(self.install)]
+            for path in writable:
+                network += ['--writable', str(path)]
+        return self.helper('prepare', *network, *(self.provider if mode == 'provider' else []),
                            '--mode', mode, '--server-version', '4.9.3', '--backend', 'netavark',
                            '--endpoint', 'unix:///run/service.sock', '--engine', 'true linux true', *extra,
                            env=env, input=PLATFORM.encode())
@@ -173,15 +203,31 @@ class SessionHelper(unittest.TestCase):
         return self.helper('stop', '--session', str(self.session), '--deadline', str(deadline),
                            '--container', 'a' * 64, env=env, text=True)
 
-    def agent_args(self, mode, *extra, command=('/usr/local/bin/agent',)):
+    def guard_digest(self):
+        return hashlib.sha256((self.install / 'network/bin/sandbox-egress-guard').read_bytes()).hexdigest()
+
+    def stage(self):
+        """The launcher's release stage: a fresh private directory beside the installation."""
+        stage = self.base / f'.{PROFILE.name}-session.{secrets.token_hex(6)}'
+        stage.mkdir(mode=0o700)
+        return stage
+
+    def agent_args(self, mode, *extra, command=('/usr/local/bin/agent',), digest=None, stage=None):
+        self.last_stage = stage or self.stage()
         result = self.helper('agent-args', '--installation', str(self.install), '--mode', mode,
-                             '--session', str(self.session), '--guard-digest', DIGEST, *extra, '--', *command)
+                             '--session', str(self.session), '--stage', str(self.last_stage),
+                             '--guard-digest', digest or self.guard_digest(), *extra, '--', *command)
         self.assertEqual(result.returncode, 0, result.stderr)
         records = result.stdout.split(b'\0')
         self.assertEqual(records[-1], b'')
         records = [record.decode() for record in records[:-1]]
         count = int(records[0])
         return records[1:1 + count], records[1 + count:], result.stderr.decode()
+
+    def staged(self, options):
+        """Each privately labeled mount by target, with its source."""
+        mounts = [value.rsplit(':', 2) for value in options if value.endswith(':ro,Z')]
+        return {target: Path(source) for source, target, _ in mounts}
 
     # Interface -----------------------------------------------------------------
 
@@ -216,8 +262,8 @@ class SessionHelper(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--proxy-image', self.calls()[0])
         self.log.unlink()
-        result = self.prepare('offline', '--probe', '--qualification-input', str(self.base / 'input.json'),
-                              '--workspace', str(self.base / 'workspace'))
+        probe, writable = self.offline_fixture('isolated')
+        result = self.prepare('offline', *probe, writable=writable)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.decode(), f'{DIGEST} {TOKEN} 1\n')
         self.assertEqual([call[:2] for call in self.calls()],
@@ -268,7 +314,9 @@ class SessionHelper(unittest.TestCase):
     def ready_env(self, ready=None):
         if not unix_sockets_available():
             self.skipTest('AF_UNIX unavailable; run on the host')
-        return {'FAKE_READY': ready or f'{POLICY_IDENTITY} guard={DIGEST} mux={MUX_PROTOCOL} tls=' + TLS_ENFORCEMENT}
+        filter_id = GUARD_FILTERS[os.uname().machine]
+        return {'FAKE_READY': ready or
+                f'{POLICY_IDENTITY} guard={DIGEST} mux={MUX_PROTOCOL} tls={TLS_ENFORCEMENT} filter={filter_id}'}
 
     def test_start_creates_verifies_and_records_the_owned_proxy(self):
         result = self.start(env=self.ready_env(), text=True)
@@ -279,12 +327,12 @@ class SessionHelper(unittest.TestCase):
         self.assertEqual((self.session / 'proxy.id').read_text(), PROXY + '\n')
         self.assertFalse((self.session / 'proxy.pending').exists())
         calls = self.engine_calls()
-        self.assertEqual([call[0] for call in calls], ['info', 'info', 'info', 'create', 'start', 'inspect', 'exec'])
-        self.assertEqual(calls[0], ['info', '--format', '{{.Host.CgroupControllers}}'])
-        self.assertEqual(calls[1], ['info', '--format', '{{.Host.Kernel}}'])
-        self.assertEqual(calls[2], ['info', '--format', '{{.Host.CgroupManager}}'])
+        self.assertEqual([call[0] for call in calls], ['image', 'info', 'info', 'info', 'create', 'start', 'inspect', 'exec'])
+        self.assertEqual(calls[1], ['info', '--format', '{{.Host.CgroupControllers}}'])
+        self.assertEqual(calls[2], ['info', '--format', '{{.Host.Kernel}}'])
+        self.assertEqual(calls[3], ['info', '--format', '{{.Host.CgroupManager}}'])
         self.assertNotIn('budget not enforced', result.stderr)
-        create = calls[3]
+        create = calls[4]
         self.assertNotIn('--ulimit', create)
         self.assertEqual(create[create.index('--name') + 1], PROFILE.state_name + '-' + self.session.name)
         self.assertEqual(create[create.index('type=tmpfs,destination=/run/secrets,ro=true') - 1], '--mount')
@@ -293,6 +341,12 @@ class SessionHelper(unittest.TestCase):
                        'EGRESS_PROFILE=fixture', 'EGRESS_SESSION=' + self.session.name):
             self.assertIn(option, create)
         self.assertEqual(create[-1], 'd' * 64)
+
+    def test_start_rejects_non_native_proxy_before_creation(self):
+        result = self.start(env=self.ready_env() | {'FAKE_IMAGE_PLATFORM': 'linux s390x'}, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('verified native Linux architecture', result.stderr)
+        self.assertFalse(any(call[0] == 'create' for call in self.engine_calls()))
 
     def test_proxy_budgets_follow_delegated_controllers(self):
         # network-egress: Proxy process budget falls back to the process rlimit. The
@@ -375,7 +429,15 @@ class SessionHelper(unittest.TestCase):
         create = next(call for call in self.engine_calls() if call[0] == 'create')
         self.assertEqual(create.count('--entrypoint'), 1)
         self.assertEqual(create[create.index('d' * 64) + 1:], [*step[:3], '-I', '/qualification-proxy.py'])
-        self.assertFalse(any(call[:2] == ['image', 'inspect'] for call in self.engine_calls()))
+        # support-selinux-egress-sessions, design D3: the fixture program is a staged
+        # copy in the private session directory, never the installed file.
+        staged = [value.rsplit(':', 2)[0] for value in create if value.endswith(':/qualification-proxy.py:ro,Z')]
+        self.assertEqual(len(staged), 1)
+        self.assertEqual(Path(staged[0]).parent, self.session)
+        self.assertEqual(Path(staged[0]).read_bytes(), (self.install / 'network/qualification_proxy.py').read_bytes())
+        self.assertEqual(Path(staged[0]).stat().st_mode & 0o777, 0o400)
+        self.assertFalse([value for value in create if str(self.install) in value])
+        self.assertFalse(any('[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]' in call for call in self.engine_calls()))
         # The step executes what the proxy image runs by itself: its entrypoint and default command.
         for program, expected in (('[["python3","/test/upstream.py"],null]', ['python3', '/test/upstream.py']),
                                   ('[null,["/bin/sh"]]', ['/bin/sh']),
@@ -538,11 +600,54 @@ class SessionHelper(unittest.TestCase):
         self.assertEqual(result.stdout, '')
 
     def test_start_readiness_deadline_is_bounded(self):
+        # A running proxy, or one whose state cannot be read, keeps the deadline report.
+        for env in ({}, {'FAKE_STATE_STATUS': '125'}):
+            with self.subTest(env=env):
+                Path(str(self.log)).unlink(missing_ok=True)
+                shutil.rmtree(self.session); self.session.mkdir(mode=0o700)
+                started = time.monotonic()
+                result = self.start(env=env, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('readiness deadline expired', result.stderr)
+                self.assertNotIn('exited before readiness', result.stderr)
+                self.assertLess(time.monotonic() - started, 15)
+                states = [call for call in self.engine_calls()
+                          if call[0] == 'inspect' and '{{.State.Status}} {{.State.ExitCode}}' in call]
+                # At most one bounded state query every half second.
+                self.assertTrue(10 <= len(states) <= 21, len(states))
+
+    def test_start_reports_a_proxy_that_exits_before_readiness(self):
+        # support-selinux-egress-sessions, design D4.
+        output = ('\n'.join(f'line {n}' for n in range(30)) + '\n\x1b[31mPermissionError: [Errno 13] '
+                  "Permission denied: '/config/manifest.json'\x1b[0m\r\n" + 'x' * 1000 + '\n\x07')
         started = time.monotonic()
-        result = self.start(text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('readiness deadline expired', result.stderr)
-        self.assertLess(time.monotonic() - started, 15)
+        result = self.start(env={'FAKE_STATE': 'exited 1', 'FAKE_LOGS': output}, text=True)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertLess(elapsed, 3)
+        lines = [line for line in result.stderr.splitlines() if 'exited before readiness' in line]
+        self.assertEqual(len(lines), 1, result.stderr)
+        report = lines[0]
+        self.assertIn('egress proxy exited before readiness (status 1); last output: ', report)
+        self.assertIn("[31mPermissionError: [Errno 13] Permission denied: '/config/manifest.json'[0m", report)
+        self.assertNotIn('\x1b', report)
+        self.assertNotIn('\x07', report)
+        # The last 20 lines: line 13 to 29, the error, the long line and the bell line.
+        self.assertNotIn('line 12 |', report)
+        self.assertIn('last output: line 13 |', report)
+        self.assertIn(' | ' + 'x' * 300, report)
+        self.assertNotIn('x' * 301, report)
+        self.assertNotIn('readiness deadline expired', result.stderr)
+        self.assertEqual((self.session / 'proxy.id').read_text(), PROXY + '\n')
+        logs = [call for call in self.engine_calls() if call[0] == 'logs']
+        self.assertEqual(logs, [['logs', '--tail', '20', PROXY]])
+        # The record stays bounded however long the output is.
+        Path(str(self.log)).unlink(missing_ok=True)
+        shutil.rmtree(self.session); self.session.mkdir(mode=0o700)
+        result = self.start(env={'FAKE_STATE': 'dead 137', 'FAKE_LOGS': ('y' * 299 + '\n') * 40}, text=True)
+        report = next(line for line in result.stderr.splitlines() if 'exited before readiness' in line)
+        self.assertIn('(status 137)', report)
+        self.assertLessEqual(len(report.split('last output: ', 1)[1]), 2048)
 
     def test_interrupted_start_group_is_terminated_and_stop_recovers_ownership(self):
         process = subprocess.Popen([sys.executable, '-I', str(self.install / 'network/session.py'), 'start',
@@ -635,12 +740,11 @@ class SessionHelper(unittest.TestCase):
         command = ('/usr/local/bin/agent', '-p', 'hello world', '', 'line\nbreak', '--help', '--')
         options, args, stderr = self.agent_args('offline', command=command)
         self.assertEqual(args, ['--offline', '--', *command])
-        self.assertIn(f'guard={DIGEST} abi-min=3 filter=native-x86_64-v1 mux={MUX_PROTOCOL}', stderr)
+        self.assertIn(f'guard={self.guard_digest()} abi-min=3 filter=native-x86_64-v1 mux={MUX_PROTOCOL}', stderr)
         for option in ('--network=none', '--pid=private', '--ipc=private', '--cap-drop=all',
-                       '--security-opt=no-new-privileges',
-                       f'{self.install}/network/bin/sandbox-egress-guard:/opt/sandbox-egress/guard:ro',
-                       f'{self.install}/network/resolv.conf:/etc/resolv.conf:ro'):
+                       '--security-opt=no-new-privileges'):
             self.assertIn(option, options)
+        self.assertEqual(set(self.staged(options)), {'/opt/sandbox-egress/guard', '/etc/resolv.conf'})
         self.assertEqual(options[-2:], ['--entrypoint', '/opt/sandbox-egress/guard'])
         self.assertEqual([options[i + 1] for i, value in enumerate(options) if value == '--unsetenv'],
                          ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
@@ -667,16 +771,121 @@ class SessionHelper(unittest.TestCase):
         self.assertIn(f'{self.base}/input/cert.pem:/opt/sandbox-egress/qualification-cert.pem:ro', options)
         for target in ('/workspace', '/shared-state', '/isolated-home', '/worktree-parent'):
             self.assertIn(f'{self.base}/workspace:{target}:rw', options)
-        options, args, _ = self.agent_args('offline', *probe[:-1], command=())
+        probe, _ = self.offline_fixture('shared')
+        guard = self.install / 'network/bin/sandbox-egress-guard'
+        digest = hashlib.sha256(guard.read_bytes()).hexdigest()
+        options, args, _ = self.agent_args('offline', *probe, '--token', TOKEN, command=(), digest=digest)
         self.assertEqual(args, ['--offline', '--', '/usr/bin/python3', '-I',
                                 '/opt/sandbox-egress/qualification_probe.py', 'probe'])
         self.assertNotIn('--tls', options)
+        private_mounts = [value.rsplit(':', 2) for value in options if value.endswith(':ro,Z')]
+        phase = Path(probe[2]).parent
+        self.assertEqual({target for _, target, _ in private_mounts}, {
+            '/opt/sandbox-egress/qualification.json', '/opt/sandbox-egress/qualification_probe.py',
+            '/opt/sandbox-egress/qualification_runtime.py', '/opt/sandbox-egress/guard', '/etc/resolv.conf',
+        })
+        for source, target, _ in private_mounts:
+            source = Path(source)
+            self.assertEqual(source.parent.parent, phase)
+            if target == '/opt/sandbox-egress/guard':
+                self.assertEqual(source.read_bytes(), guard.read_bytes())
+                self.assertEqual(source.stat().st_mode & 0o777, 0o500)
+        # The offline probe keeps its own staging inside the fixture.
+        self.assertFalse(any(self.last_stage.iterdir()))
+        rejected = self.helper('agent-args', '--installation', str(self.install), '--mode', 'offline',
+                               '--session', str(self.session), '--stage', str(self.stage()),
+                               '--guard-digest', DIGEST, *probe, '--token', TOKEN, '--')
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn(b'guard digest changed after preflight', rejected.stderr)
+        self.assertEqual(rejected.stdout, b'')
+
+    def test_offline_probe_accepts_only_fresh_state_inside_current_fixture(self):
+        for layout in ('shared', 'isolated'):
+            with self.subTest(layout=layout):
+                probe, writable = self.offline_fixture(layout)
+                prepared = self.prepare('offline', *probe, writable=writable)
+                self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                unrelated = self.base / 'persistent-state'
+                unrelated.mkdir(mode=0o700, exist_ok=True)
+                rejected = self.prepare('offline', *probe, writable=[*writable[:-1], unrelated])
+                self.assertIn(b'state must belong to the current fixture', rejected.stderr)
+                (writable[-1] / 'alias').symlink_to(unrelated, target_is_directory=True)
+                rejected = self.prepare('offline', *probe, writable=writable)
+                self.assertIn(b'fresh private directories', rejected.stderr)
 
     def test_restricted_sessions_require_an_application(self):
         result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'offline',
-                             '--session', str(self.session), '--guard-digest', DIGEST, '--')
+                             '--session', str(self.session), '--stage', str(self.stage()),
+                             '--guard-digest', self.guard_digest(), '--')
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'restricted sessions require an application command', result.stderr)
         self.assertEqual(result.stdout, b'')
+
+    def test_release_files_are_staged_copies_in_every_mode(self):
+        # support-enforcing-selinux-sessions, design D1: no release file is mounted
+        # from the installation, whose labels confined containers may not map or read.
+        (self.session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+        common = {'/opt/sandbox-egress/guard': ('bin/sandbox-egress-guard', 0o500),
+                  '/etc/resolv.conf': ('resolv.conf', 0o400)}
+        relay = {f'/opt/sandbox-egress/{name}': (name, 0o400) for name in ('relay.py', 'mux.py', 'revisions.py')}
+        probe = {f'/opt/sandbox-egress/{name}': (name, 0o400)
+                 for name in ('qualification_probe.py', 'qualification_runtime.py')}
+        qualification = ['--probe', '--token', TOKEN, '--workspace', str(self.base / 'workspace'),
+                         '--qualification-input', str(self.base / 'input/input.json')]
+        for mode, extra, expected in (('offline', (), common), ('mirror', (), common | relay),
+                                      ('provider', (), common | relay),
+                                      ('mirror', qualification, common | relay | probe),
+                                      ('provider', qualification, common | relay | probe)):
+            with self.subTest(mode=mode, probe=bool(extra)):
+                options, _, _ = self.agent_args(mode, *extra)
+                staged = self.staged(options)
+                self.assertEqual(set(staged), set(expected))
+                for target, (name, mode_bits) in expected.items():
+                    source = staged[target]
+                    self.assertEqual(source.parent, self.last_stage)
+                    self.assertEqual(source.read_bytes(), (self.install / 'network' / name).read_bytes())
+                    self.assertEqual(source.stat().st_mode & 0o777, mode_bits)
+                self.assertEqual(sorted(path.name for path in self.last_stage.iterdir()),
+                                 sorted(source.name for source in staged.values()))
+                self.assertFalse([value for value in options if str(self.install) in value])
+                self.assertFalse(any(value.endswith((':ro,z', ':rw,z', ':rw,Z')) for value in options))
+        self.assertFalse(self.calls())
+
+    def test_sessions_refuse_a_guard_changed_after_preflight(self):
+        stage = self.stage()
+        result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'offline',
+                             '--session', str(self.session), '--stage', str(stage), '--guard-digest', DIGEST,
+                             '--', '/bin/bash')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'session guard digest changed after preflight', result.stderr)
+        self.assertEqual(result.stdout, b'')
+
+    def test_release_stage_must_be_fresh_private_and_beside_the_installation(self):
+        valid = self.stage()
+        outside = self.runtime / valid.name
+        outside.mkdir(mode=0o700)
+        misnamed = self.base / 'stage'
+        misnamed.mkdir(mode=0o700)
+        shared = self.stage()
+        shared.chmod(0o750)
+        used = self.stage()
+        (used / 'resolv.conf').write_text('nameserver 192.0.2.1\n')
+        alias = self.base / f'.{PROFILE.name}-session.{secrets.token_hex(6)}'
+        alias.symlink_to(valid)
+        for stage in (outside, misnamed, shared, used, alias, self.base / f'.{PROFILE.name}-session.missing00000'):
+            with self.subTest(stage=stage.name, parent=stage.parent.name):
+                before = sorted(path.name for path in stage.iterdir()) if stage.is_dir() else None
+                result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'offline',
+                                     '--session', str(self.session), '--stage', str(stage),
+                                     '--guard-digest', self.guard_digest(), '--', '/bin/bash')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b'')
+                self.assertEqual(sorted(path.name for path in stage.iterdir()) if stage.is_dir() else None, before)
+        self.assertFalse(any(valid.iterdir()))
+        missing = self.helper('agent-args', '--installation', str(self.install), '--mode', 'offline',
+                              '--session', str(self.session), '--guard-digest', self.guard_digest(), '--', '/bin/bash')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, b'')
 
 
 class ProfileWithoutMethodsTests(unittest.TestCase):
@@ -711,7 +920,8 @@ class ProfileWithoutMethodsTests(unittest.TestCase):
         self.assert_refused(self.run_module(helper, 'start', '--installation', self.root, '--session', 'a' * 32,
                                             '--guard-digest', 'b' * 64))
         self.assert_refused(self.run_module(helper, 'agent-args', '--installation', self.root, '--mode', 'provider',
-                                            '--session', 'a' * 32, '--guard-digest', 'b' * 64, '--', 'bash'))
+                                            '--session', 'a' * 32, '--stage', 'a' * 32, '--guard-digest', 'b' * 64,
+                                            '--', 'bash'))
 
     def test_qualification_refuses_provider(self):
         result = self.run_module(self.root / 'network/qualify.py', 'qualify', env={

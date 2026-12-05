@@ -17,7 +17,7 @@ from sandbox_profile import (GUARD, HOST, NARROW_PROFILE, NETWORK, POLICY_FILE, 
                              WIDE_METHOD, WIDE_PROFILE, test_setting)
 import policy
 import proxy
-from revisions import GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
 import mux
 
 
@@ -319,7 +319,7 @@ class TLSManifestTests(unittest.TestCase):
     def test_required_enforcement_identity(self):
         manifest = {'policy': 'fixture-policy', 'profile': NARROW_PROFILE, 'session': 'fixture',
                     'protocol': MUX_PROTOCOL, 'revision': GUARD_REVISION, 'required_abi': GUARD_REQUIRED_ABI,
-                    'filter': 'native-x86_64-v1', 'sha256': 'a' * 64,
+                    'filter': GUARD_FILTERS[os.uname().machine], 'sha256': 'a' * 64,
                     'tls_enforcement': TLS_ENFORCEMENT}
         proxy.validate_manifest(manifest, 'fixture-policy', NARROW_PROFILE, 'fixture')
         for value in (None, '', 'old', True, 'tls-clienthello-sni-v1'):
@@ -330,3 +330,10 @@ class TLSManifestTests(unittest.TestCase):
                 changed['tls_enforcement'] = value
             with self.subTest(value=value), self.assertRaises(ValueError):
                 proxy.validate_manifest(changed, 'fixture-policy', NARROW_PROFILE, 'fixture')
+
+        for arch, other in (('x86_64', 'aarch64'), ('aarch64', 'x86_64')):
+            with self.subTest(arch=arch), patch.object(proxy.os, 'uname') as uname:
+                uname.return_value.machine = arch
+                proxy.validate_manifest(manifest | {'filter': GUARD_FILTERS[arch]}, 'fixture-policy', NARROW_PROFILE, 'fixture')
+                with self.assertRaises(ValueError):
+                    proxy.validate_manifest(manifest | {'filter': GUARD_FILTERS[other]}, 'fixture-policy', NARROW_PROFILE, 'fixture')

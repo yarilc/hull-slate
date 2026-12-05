@@ -44,6 +44,40 @@ die() { printf '%s: %s\n' "$prefix" "$*" >&2; exit 1; }
 distro=${WSL_DISTRO_NAME:-<distro>}
 helper=$(readlink -f -- "${BASH_SOURCE[0]}")
 
+# Setup enters directly through enter.sh (bypassing bootstrap.sh), so translate
+# raw Windows sandbox paths here and promote the host-verified drvfs marker.
+if [[ "${WRAPPER_WINDOWS_SETUP:-}" == 1 ]]; then
+    translate_setup_path() {
+        local raw=$1 what=$2 lower=${1,,}
+        case "$lower" in
+            [a-z]:'\'* | [a-z]:/*) ;;
+            *) die "$what is not a Windows file system path: $raw" ;;
+        esac
+        command -v wslpath >/dev/null || die 'wslpath is required in the distribution'
+        translated=$(wslpath -a -u "$raw" 2>/dev/null) || translated=''
+        [[ "$translated" == /* ]] || die "$what could not be translated in this distribution: $raw"
+    }
+    if [[ -n "${WRAPPER_WINDOWS_SANDBOX_CONFIG:-}" ]]; then
+        if [[ "$WRAPPER_WINDOWS_SANDBOX_CONFIG" != /* ]]; then
+            translate_setup_path "$WRAPPER_WINDOWS_SANDBOX_CONFIG" 'the Windows sandbox configuration directory'
+            export WRAPPER_WINDOWS_SANDBOX_CONFIG="$translated"
+        fi
+        export WRAPPER_HOST_SANDBOX_DIR="$WRAPPER_WINDOWS_SANDBOX_CONFIG"
+        if [[ "${WRAPPER_WINDOWS_SANDBOX_TRUSTED:-}" == 1 ]]; then
+            export WRAPPER_HOST_SANDBOX_DRVFS=1
+        else
+            unset WRAPPER_HOST_SANDBOX_DRVFS
+        fi
+    else
+        unset WRAPPER_HOST_SANDBOX_DIR WRAPPER_HOST_SANDBOX_DRVFS
+    fi
+    if [[ -n "${WRAPPER_WINDOWS_SANDBOX_STATE:-}" && "$WRAPPER_WINDOWS_SANDBOX_STATE" != /* ]]; then
+        translate_setup_path "$WRAPPER_WINDOWS_SANDBOX_STATE" 'the Windows sandbox state directory'
+        export WRAPPER_WINDOWS_SANDBOX_STATE="$translated"
+    fi
+    unset WRAPPER_WINDOWS_SANDBOX_TRUSTED
+fi
+
 # A distribution whose PID 1 is systemd needs no namespace change.
 if [[ "$(cat "$proc/1/comm" 2>/dev/null)" == systemd ]]; then
     export XDG_RUNTIME_DIR=$runtime

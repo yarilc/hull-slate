@@ -126,8 +126,8 @@ if ($null -ne $authProperty -and $null -ne $authProperty.Value) {
         if ($null -ne $credential -and -not $credentialEnvs.Contains($credential)) { $credentialEnvs.Add($credential) }
     }
 }
-$guidance = 'Create a Podman machine with Podman Desktop, using the WSL provider, or set ' +
-    $P + '_WSL_DISTRO to the name of its WSL distribution.'
+$guidance = 'Run .\' + $entryName + ' --container-setup (or --container-install) to initialize the ' +
+    'dedicated Podman machine, or set ' + $P + '_WINDOWS_MACHINE / ' + $P + '_WSL_DISTRO.'
 
 # Per-user installation (launcher/windows/install.ps1). Windows always sets
 # LOCALAPPDATA; the tests point it at a temporary folder.
@@ -136,6 +136,8 @@ $localData = Get-Setting 'LOCALAPPDATA'
 if ($null -eq $localData) { $localData = [Environment]::GetFolderPath('LocalApplicationData') }
 $installFolder = $null
 if ($localData) { $installFolder = [IO.Path]::GetFullPath([IO.Path]::Combine($localData, 'Programs', $name)) }
+# Shared Podman Machine lifecycle helper.
+. ([IO.Path]::Combine($PSScriptRoot, 'machine.ps1'))
 # install.json marks this folder as an installed copy, complete or not.
 $installState = $null
 $markerPath = [IO.Path]::Combine($checkout, 'install.json')
@@ -169,22 +171,31 @@ foreach ($item in $Arguments) {
     $strings.Add($text)
 }
 
-# Distribution, user and installation.
-$distro = Get-Setting ($P + '_WSL_DISTRO')
-if ($null -eq $distro) { $distro = 'podman-machine-default' }
-$user = Get-Setting ($P + '_WSL_USER')
-if ($null -eq $user) { $user = 'user' }
+# Machine, distribution, user and installation.
+$machineOverride = Get-Setting ($P + '_WINDOWS_MACHINE')
+$distroOverride = Get-Setting ($P + '_WSL_DISTRO')
+$userOverride = Get-Setting ($P + '_WSL_USER')
 $selectionError = $null
-foreach ($pair in @(@(($P + '_WSL_DISTRO'), $distro), @(($P + '_WSL_USER'), $user))) {
-    if ($pair[1] -cnotmatch '^[A-Za-z0-9._-]+\z') {
-        $selectionError = $pair[0] + ' must contain only letters, digits, ''.'', ''_'' and ''-'''
+if ($null -ne $machineOverride -and $machineOverride -cnotmatch '^[A-Za-z0-9._-]+\z') {
+    $selectionError = $P + '_WINDOWS_MACHINE must contain only letters, digits, ''.'', ''_'' and ''-'''
+}
+foreach ($pair in @(@(($P + '_WSL_DISTRO'), $distroOverride), @(($P + '_WSL_USER'), $userOverride))) {
+    if ($null -ne $pair[1] -and $pair[1] -cnotmatch '^[A-Za-z0-9._-]+\z') {
+        if ($null -eq $selectionError) {
+            $selectionError = $pair[0] + ' must contain only letters, digits, ''.'', ''_'' and ''-'''
+        }
     }
 }
-$stoppedText = 'the Podman machine is stopped: the WSL distribution ''' + $distro + ''' is not running. ' +
-    'Start the machine with Podman Desktop or podman machine start, then retry.'
-$unstartedText = 'the WSL distribution ''' + $distro + ''' runs without the Podman machine: /run/user/<uid> ' +
-    'is missing for ''' + $user + ''', so podman cannot work. Run wsl --terminate ' + $distro + ', then start ' +
-    'the machine with Podman Desktop or podman machine start, and retry.'
+$machineName = Resolve-MachineName $machineOverride $distroOverride
+$script:distro = Resolve-MachineDistro $machineName $distroOverride $null @()
+$script:user = if ($null -ne $userOverride) { $userOverride } else { 'user' }
+$stoppedText = 'the Podman machine ''' + $machineName + ''' is stopped (WSL distribution ''' + $script:distro +
+    ''' is not running); setup and ordinary launches start it automatically.'
+function Get-UnstartedText {
+    return ('the WSL distribution ''' + $script:distro + ''' runs without the Podman machine: /run/user/<uid> ' +
+        'is missing for ''' + $script:user + ''', so podman cannot work. Run wsl --terminate ' + $script:distro +
+        ', then retry.')
+}
 $installation = Get-Setting ($P + '_WSL_INSTALLATION')
 if ($null -eq $installation) {
     $bootstrap = '.local/lib/' + $name + '/current/launcher/windows/bootstrap.sh'
@@ -201,13 +212,19 @@ if ($null -eq $installation) {
     }
 }
 $wslPresent = $null -ne (Get-Command -Name 'wsl.exe' -CommandType Application -ErrorAction SilentlyContinue)
+$podmanPresent = Test-PodmanExecutable
 
-function Test-Listed([string[]]$ListArguments) {
+function Get-WslDistroList([string[]]$ListArguments) {
     # WSL_UTF8=1 makes current WSL write UTF-8; older versions write UTF-16,
     # whose NUL characters are removed.
     $result = Invoke-WslProbe @{ WSL_UTF8 = '1'; WSLENV = $null } $ListArguments
     $names = @($result.Output | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
-    return ($names -contains $distro)
+    return , $names
+}
+
+function Test-Listed([string[]]$ListArguments) {
+    $names = Get-WslDistroList $ListArguments
+    return ($names -contains $script:distro)
 }
 
 # 'running', 'stopped' or 'missing'; neither listing starts the distribution.
@@ -220,33 +237,59 @@ function Get-DistributionState {
 # A distribution that wsl.exe started without the Podman machine lacks the
 # user's runtime directory, and no podman command works in it (design D6).
 function Test-MachineRuntime {
-    return Invoke-WslProbe @{ WSLENV = $null } @('-d', $distro, '-u', $user, '--exec', '/bin/sh', '-c',
+    return Invoke-WslProbe @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/sh', '-c',
         'test -d /run/user/$(id -u) -a -w /run/user/$(id -u)')
 }
 
 function Test-User {
-    $result = Invoke-WslProbe @{ WSLENV = $null } @('-d', $distro, '-u', $user, '--exec', '/bin/true')
+    $result = Invoke-WslProbe @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/true')
     return ($result.Code -eq 0)
 }
 
 function Test-Installation {
-    $result = Invoke-WslProbe @{ WSLENV = $null } @('-d', $distro, '-u', $user, '--exec', '/bin/sh', '-c',
+    $result = Invoke-WslProbe @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/sh', '-c',
         ('cd && test -f ' + $bootstrap))
     return ($result.Code -eq 0)
+}
+
+function Assert-HostTool {
+    if (-not $podmanPresent) {
+        Exit-Entry ('podman.exe was not found on PATH; install Podman and retry')
+    }
+    if (-not $wslPresent) {
+        Exit-Entry ('wsl.exe was not found; install WSL. ' + $guidance)
+    }
+}
+
+function Resolve-ActiveTarget {
+    $info = Get-PodmanMachineInspect $machineName
+    if ($null -ne $info) {
+        $rootfulProp = $info.PSObject.Properties['Rootful']
+        if ($null -ne $rootfulProp -and $rootfulProp.Value -ne $false) {
+            Exit-Entry ('Podman machine ''' + $machineName + ''' must use rootless Podman')
+        }
+    }
+    $registered = Get-WslDistroList @('-l', '-q')
+    $script:distro = Resolve-MachineDistro $machineName $distroOverride $info $registered
+    $script:user = Resolve-MachineUser $userOverride $info
 }
 
 function Assert-Machine {
     if (-not $wslPresent) { Exit-Entry ('wsl.exe was not found; install WSL. ' + $guidance) }
     $state = Get-DistributionState
     if ($state -eq 'missing') {
-        Exit-Entry ('the WSL distribution ''' + $distro + ''' is not registered. ' + $guidance)
+        Exit-Entry ('the WSL distribution ''' + $script:distro + ''' for Podman machine ''' + $machineName +
+            ''' is not registered. ' + $guidance)
     }
-    if ($state -eq 'stopped') { Exit-Entry $stoppedText }
+    if ($state -eq 'stopped') {
+        Exit-Entry ('the WSL distribution ''' + $script:distro + ''' is not running after starting Podman machine ''' +
+            $machineName + '''. ' + $guidance)
+    }
 }
 
 function Exit-MissingUser {
-    Exit-Entry ('the user ''' + $user + ''' does not exist in the WSL distribution ''' + $distro +
-        '''; set ' + $P + '_WSL_USER to the machine''s user (Podman Desktop machines use ''user'')')
+    Exit-Entry ('the user ''' + $script:user + ''' does not exist in the WSL distribution ''' + $script:distro +
+        '''; set ' + $P + '_WSL_USER to the machine''s user (Podman WSL machines use ''user'')')
 }
 
 # Setup and help run Bash from a folder on drvfs: the checkout, or the installed copy.
@@ -275,14 +318,20 @@ function Assert-Checkout([string]$Folder) {
 
 function Write-WindowsHelp {
     $lines = @(
-        ('Windows entry (' + $entryName + ', Podman machine):'),
-        ('  Sessions run in the Podman machine''s WSL distribution, through the'),
-        ('  installation that ' + $entryName + ' --container-setup creates there.'),
+        ('Windows entry (' + $entryName + ', dedicated Podman machine):'),
+        ('  Sessions run in the dedicated Podman machine''s WSL distribution'),
+        ('  (default machine: sandboxes), through the installation that'),
+        ('  ' + $entryName + ' --container-setup creates there. Setup initializes'),
+        ('  the machine automatically, and launches start and stop it across'),
+        ('  concurrent wrapper sessions. Stop other running machines (such as'),
+        ('  podman-machine-default) before running setup or launches.'),
+        ('  Use ' + $entryName + ' --container-advanced-setup for all installation choices.'),
         ('  ' + $entryName + ' --container-install copies this checkout to'),
         ('  %LOCALAPPDATA%\Programs\' + $name + ', adds that folder to your user PATH and runs'),
         ('  setup; then ' + $name + ' works from any project directory.'),
         ('  ' + $name + ' --container-uninstall removes that copy and its PATH entry.'),
-        ('  ' + $P + '_WSL_DISTRO        WSL distribution (default: podman-machine-default)'),
+        ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: sandboxes)'),
+        ('  ' + $P + '_WSL_DISTRO        WSL distribution override (default: resolved from machine)'),
         ('  ' + $P + '_WSL_USER          user in the distribution (default: user)'),
         ('  ' + $P + '_WSL_INSTALLATION  absolute installation path in the distribution'),
         ('                                (default: ~/.local/lib/' + $name + ')'),
@@ -299,7 +348,8 @@ function Write-WindowsHelp {
     foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
 }
 
-# Help: the Windows part, then the checkout's wrapper help from the distribution.
+# Help: the Windows part, then the checkout's wrapper help from the distribution
+# when it is already running. Help never initializes, starts or stops a machine.
 if ($help) {
     Write-WindowsHelp
     if ($null -ne $selectionError) {
@@ -307,13 +357,19 @@ if ($help) {
         [Console]::Out.WriteLine($guidance)
         exit 0
     }
-    if (-not $wslPresent) {
-        [Console]::Out.WriteLine('The WSL distribution ''' + $distro + ''' is not available. ' + $guidance)
+    if (-not $podmanPresent -or -not $wslPresent) {
+        [Console]::Out.WriteLine('podman.exe and wsl.exe are required. ' + $guidance)
         exit 0
+    }
+    $helpInfo = Get-PodmanMachineInspect $machineName
+    if ($null -ne $helpInfo) {
+        $script:distro = Resolve-MachineDistro $machineName $distroOverride $helpInfo (Get-WslDistroList @('-l', '-q'))
+        $script:user = Resolve-MachineUser $userOverride $helpInfo
     }
     $state = Get-DistributionState
     if ($state -eq 'missing') {
-        [Console]::Out.WriteLine('The WSL distribution ''' + $distro + ''' is not available. ' + $guidance)
+        [Console]::Out.WriteLine('The dedicated Podman machine ''' + $machineName + ''' (WSL distribution ''' +
+            $script:distro + ''') is not initialized. ' + $guidance)
         exit 0
     }
     if ($state -eq 'stopped') {
@@ -322,25 +378,26 @@ if ($help) {
     }
     Assert-DrivePath $EntryDirectory
     Assert-Checkout $checkout
-    Invoke-WslSession @{ WSLENV = $null } @('-d', $distro, '-u', $user, '--cd', $EntryDirectory, '--exec',
+    Invoke-WslSession @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--cd', $EntryDirectory, '--exec',
         '/bin/bash', $wrapperFile, '--container-help')
     if (($script:SessionCode -eq -1 -or $script:SessionCode -eq 255) -and -not (Test-User)) {
-        [Console]::Out.WriteLine('The user ''' + $user + ''' does not exist in the WSL distribution ''' + $distro +
-            '''. ' + $guidance)
+        [Console]::Out.WriteLine('The user ''' + $script:user + ''' does not exist in the WSL distribution ''' +
+            $script:distro + '''. ' + $guidance)
         exit 0
     }
     exit $script:SessionCode
 }
 
-# Uninstall needs no WSL: it works from the installed copy and from a checkout,
-# whatever the mode, the WSL settings or the input.
+# Uninstall needs no Podman or WSL: it works from the installed copy and from a
+# checkout without starting, stopping or modifying any Podman machine.
 if ($strings.Contains('--container-uninstall')) {
     if ($strings.Count -ne 1) {
         Exit-Entry ('--container-uninstall must be used alone: .\' + $entryName + ' --container-uninstall')
     }
     if ($null -eq $installFolder) { Exit-Entry 'LOCALAPPDATA is not set, so the installation cannot be found' }
-    $machineNote = 'the installation inside the Podman machine stays (' + $installationText + ' and its ' +
-        'managed command, for ''' + $user + ''' in ''' + $distro + '''); resetting the machine removes it'
+    $machineNote = 'the shared dedicated Podman machine ''' + $machineName + ''' and the installation inside it ' +
+        'stay (' + $installationText + ' and its managed command, for ''' + $script:user + ''' in ''' +
+        $script:distro + '''); resetting or removing the machine removes it'
     & ([IO.Path]::Combine($PSScriptRoot, 'install.ps1')) -Action Uninstall -Source $checkout -Target $installFolder `
         -Name $name -MachineNote $machineNote
     exit $LASTEXITCODE
@@ -375,9 +432,14 @@ if ($PipelineInput -and -not $redirectedInput) {
 }
 if ($null -ne $selectionError) { Exit-Entry $selectionError }
 
-$setup = $strings.Contains('--container-setup')
+$setupOption = if ($strings.Contains('--container-setup')) {
+    '--container-setup'
+} elseif ($strings.Contains('--container-advanced-setup')) {
+    '--container-advanced-setup'
+}
+$setup = $null -ne $setupOption
 if ($setup -and $strings.Count -ne 1) {
-    Exit-Entry ('--container-setup must be used alone: .\' + $entryName + ' --container-setup')
+    Exit-Entry ($setupOption + ' must be used alone: .\' + $entryName + ' ' + $setupOption)
 }
 if ($strings.Contains('--container-install') -and $strings.Count -ne 1) {
     Exit-Entry ('--container-install must be used alone: .\' + $entryName + ' --container-install')
@@ -400,7 +462,7 @@ if ($null -ne $installState -and $installState -cne 'complete') {
 # the launcher's migration message, before WSL runs.
 if ((Get-Setting ($P + '_PODMAN')) -ceq '1') {
     Exit-Entry ($P + '_PODMAN=1: host Podman delegation was removed; add the images your tests need with ' +
-        '--container-toolchain add, so that sessions get their own container engine (README: Container tests), ' +
+        '--container-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), ' +
         'then unset ' + $P + '_PODMAN')
 }
 
@@ -410,20 +472,43 @@ function Assert-MachineReady {
     $probe = Test-MachineRuntime
     if ($probe.Code -eq -1 -or $probe.Code -eq 255) {
         if (-not (Test-User)) { Exit-MissingUser }
-        Exit-Entry ('wsl.exe could not start a command in the WSL distribution ''' + $distro + ''' (exit code ' +
+        Exit-Entry ('wsl.exe could not start a command in the WSL distribution ''' + $script:distro + ''' (exit code ' +
             $probe.Code + '): ' + (($probe.Output | ForEach-Object { ($_ -replace "`0", '').Trim() }) -join ' '))
     }
-    if ($probe.Code -ne 0) { Exit-Entry $unstartedText }
+    if ($probe.Code -ne 0) { Exit-Entry (Get-UnstartedText) }
 }
 
 # Runs setup from a folder as a statement, so that it keeps the terminal, and
 # leaves its status in $script:SessionCode. WRAPPER_WINDOWS_SETUP=1 tells setup
 # that this entry prints the next step, so it leaves out Linux shell guidance.
+# WRAPPER_HOST_CA_TRUST forwards the host CA opt-in so guest setup does not prompt twice.
 # The folder's namespace helper runs it where the machine's service runs.
-function Invoke-Setup([string]$Directory) {
-    Invoke-WslSession @{ WSLENV = 'WRAPPER_WINDOWS_SETUP/u'; WRAPPER_WINDOWS_SETUP = '1' } @('-d', $distro,
-        '-u', $user, '--cd', $Directory, '--exec', '/bin/bash', 'launcher/windows/enter.sh', $name, '/bin/bash',
-        $wrapperFile, '--container-setup')
+function Invoke-Setup([string]$Directory, [string]$Option = '--container-setup', [bool]$ImportNativeCa = $false) {
+    $sandboxConfigWin = Confirm-PrivateSandboxConfigRoot -Create
+    $sandboxStateWin = Get-SandboxStateRoot
+    $setupEnv = @{
+        WSLENV = 'WRAPPER_WINDOWS_SETUP/u:WRAPPER_HOST_CA_TRUST/u'
+        WRAPPER_WINDOWS_SETUP = '1'
+        WRAPPER_HOST_CA_TRUST = if ($ImportNativeCa) { '1' } else { '0' }
+    }
+    if ($installation) {
+        $setupEnv.WSLENV += ':WRAPPER_WINDOWS_INSTALLATION/u'
+        $setupEnv.WRAPPER_WINDOWS_INSTALLATION = $installation
+    }
+    if ($null -ne $sandboxConfigWin -and $sandboxConfigWin -cmatch '^[A-Za-z]:\\') {
+        $setupEnv['WRAPPER_WINDOWS_SANDBOX_CONFIG'] = $sandboxConfigWin
+        $setupEnv.WSLENV += ':WRAPPER_WINDOWS_SANDBOX_CONFIG/u'
+        if ((-not $onWindows) -or [IO.Directory]::Exists($sandboxConfigWin)) {
+            $setupEnv['WRAPPER_WINDOWS_SANDBOX_TRUSTED'] = '1'
+            $setupEnv.WSLENV += ':WRAPPER_WINDOWS_SANDBOX_TRUSTED/u'
+        }
+    }
+    if ($null -ne $sandboxStateWin -and $sandboxStateWin -cmatch '^[A-Za-z]:\\') {
+        $setupEnv['WRAPPER_WINDOWS_SANDBOX_STATE'] = $sandboxStateWin
+        $setupEnv.WSLENV += ':WRAPPER_WINDOWS_SANDBOX_STATE/u'
+    }
+    Invoke-WslSession $setupEnv @('-d', $script:distro, '-u', $script:user, '--cd', $Directory, '--exec',
+        '/bin/bash', 'launcher/windows/enter.sh', $name, '/bin/bash', $wrapperFile, $Option)
     if (($script:SessionCode -eq -1 -or $script:SessionCode -eq 255) -and -not (Test-User)) { Exit-MissingUser }
 }
 
@@ -435,7 +520,7 @@ function Get-InstallManifest {
     $saved = [Environment]::GetEnvironmentVariable('WSLENV')
     Restore-Variable 'WSLENV' $null
     try {
-        $items = @(& wsl.exe -d $distro -u $user --cd $EntryDirectory --exec python3 -I -B setup/common.py --manifest 2>&1)
+        $items = @(& wsl.exe -d $script:distro -u $script:user --cd $EntryDirectory --exec python3 -I -B setup/common.py --manifest 2>&1)
         $code = $LASTEXITCODE
     } finally {
         Restore-Variable 'WSLENV' $saved
@@ -445,8 +530,8 @@ function Get-InstallManifest {
     if ($code -ne 0) {
         $errors = @($items | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } |
             ForEach-Object { ([string]$_ -replace "`0", '').Trim() })
-        Exit-Entry ('cannot read the installation inputs of ' + $checkout + ' in the WSL distribution ''' + $distro +
-            ''' (exit code ' + $code + '): ' + ($errors -join ' '))
+        Exit-Entry ('cannot read the installation inputs of ' + $checkout + ' in the WSL distribution ''' +
+            $script:distro + ''' (exit code ' + $code + '): ' + ($errors -join ' '))
     }
     $list = New-Object 'System.Collections.Generic.List[string]'
     foreach ($item in ($text -split "`0")) { if ($item) { $list.Add($item) } }
@@ -463,13 +548,21 @@ function Get-InstallManifest {
 if ($setup) {
     Assert-DrivePath $EntryDirectory
     Assert-Checkout $checkout
-    Assert-MachineReady
-    Invoke-Setup $EntryDirectory
-    $code = $script:SessionCode
-    if ($code -eq 0 -and $null -ne $installState) {
-        [Console]::Out.WriteLine($name + ': start sessions with ' + $name + ' from a project directory')
-    } elseif ($code -eq 0) {
-        [Console]::Out.WriteLine($name + ': start sessions with .\' + $entryName + ' from a project directory')
+    Assert-HostTool
+    $pre = Invoke-MachinePreSetup $machineName
+    $lease = Enter-MachineSession $machineName
+    try {
+        Resolve-ActiveTarget
+        Assert-MachineReady
+        Invoke-Setup $EntryDirectory $setupOption $pre.ImportNativeCa
+        $code = $script:SessionCode
+        if ($code -eq 0 -and $null -ne $installState) {
+            [Console]::Out.WriteLine($name + ': start sessions with ' + $name + ' from a project directory')
+        } elseif ($code -eq 0) {
+            [Console]::Out.WriteLine($name + ': start sessions with .\' + $entryName + ' from a project directory')
+        }
+    } finally {
+        Exit-MachineSession $lease
     }
     exit $code
 }
@@ -483,20 +576,31 @@ if ($install) {
             'folder on a drive such as C:')
     }
     Assert-Checkout $checkout
-    Assert-MachineReady
-    $files = Get-InstallManifest
-    & ([IO.Path]::Combine($PSScriptRoot, 'install.ps1')) -Action Install -Source $checkout -Target $installFolder `
-        -Name $name -Files $files
+    & ([IO.Path]::Combine($PSScriptRoot, 'install.ps1')) -Action Check -Source $checkout -Target $installFolder `
+        -Name $name
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    Assert-Checkout $installFolder
-    Invoke-Setup $installFolder
-    if ($script:SessionCode -ne 0) {
-        [Console]::Error.WriteLine($name + ': setup did not complete; the installed copy in ' + $installFolder +
-            ' and its PATH entry stay: run ' + $name + ' --container-setup to finish')
-        exit $script:SessionCode
+    Assert-HostTool
+    $pre = Invoke-MachinePreSetup $machineName
+    $lease = Enter-MachineSession $machineName
+    try {
+        Resolve-ActiveTarget
+        Assert-MachineReady
+        $files = Get-InstallManifest
+        & ([IO.Path]::Combine($PSScriptRoot, 'install.ps1')) -Action Install -Source $checkout -Target $installFolder `
+            -Name $name -Files $files
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Assert-Checkout $installFolder
+        Invoke-Setup $installFolder '--container-setup' $pre.ImportNativeCa
+        if ($script:SessionCode -ne 0) {
+            [Console]::Error.WriteLine($name + ': setup did not complete; the installed copy in ' + $installFolder +
+                ' and its PATH entry stay: run ' + $name + ' --container-setup to finish')
+            exit $script:SessionCode
+        }
+        [Console]::Out.WriteLine($name + ': installed in ' + $installFolder + '. Open a new PowerShell window or ' +
+            'Terminal tab and run ' + $name + ' from a project directory; this window may not find it yet.')
+    } finally {
+        Exit-MachineSession $lease
     }
-    [Console]::Out.WriteLine($name + ': installed in ' + $installFolder + '. Open a new PowerShell window or ' +
-        'Terminal tab and run ' + $name + ' from a project directory; this window may not find it yet.')
     exit 0
 }
 
@@ -506,16 +610,18 @@ if ($location.Provider.Name -ne 'FileSystem') {
     Exit-Entry ('the current location ' + $location.Path + ' is not a file system path; change to a project ' +
         'directory on a Windows drive')
 }
+Assert-ProtectedWindowsHostPath $location.ProviderPath ($strings.Contains('--container-git-worktree'))
 
 # Names forwarded to the distribution (design D4); empty values count as unset.
 $reservedNames = @('WSLENV', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'CDPATH', 'GLOBIGNORE', 'IFS', 'PS4',
     'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'TMPDIR')
-$reservedPrefixes = @('WRAPPER_WINDOWS_', 'LD_', 'PYTHON', 'XDG_', 'WSL_', 'CONTAINER_', 'CONTAINERS_')
+$reservedPrefixes = @('WRAPPER_WINDOWS_', 'WRAPPER_HOST_', 'LD_', 'PYTHON', 'XDG_', 'WSL_', 'CONTAINER_', 'CONTAINERS_')
 $forwarded = New-Object 'System.Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
 foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
     $variable = [string]$key
     if ($variable.StartsWith($P + '_', [StringComparison]::Ordinal) -and
-        -not $variable.StartsWith($P + '_WSL_', [StringComparison]::Ordinal)) {
+        -not $variable.StartsWith($P + '_WSL_', [StringComparison]::Ordinal) -and
+        -not $variable.StartsWith($P + '_WINDOWS_', [StringComparison]::Ordinal)) {
         # Windows names may contain ':' or '/', which would split WSLENV and
         # import other variables.
         if ($variable -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') {
@@ -580,6 +686,25 @@ if ($strings.Count -gt 0) {
 }
 $transport.Add('WRAPPER_WINDOWS_CWD/u')
 $transport.Add('WRAPPER_WINDOWS_ENTRY/u')
+$sandboxConfigWin = Confirm-PrivateSandboxConfigRoot
+$sandboxStateWin = Get-SandboxStateRoot
+$sessionEnv = @{
+    WRAPPER_WINDOWS_ARGS = $payload
+    WRAPPER_WINDOWS_CWD = $location.ProviderPath
+    WRAPPER_WINDOWS_ENTRY = $EntryDirectory
+}
+if ($null -ne $sandboxConfigWin -and $sandboxConfigWin -cmatch '^[A-Za-z]:\\') {
+    $sessionEnv['WRAPPER_WINDOWS_SANDBOX_CONFIG'] = $sandboxConfigWin
+    $transport.Add('WRAPPER_WINDOWS_SANDBOX_CONFIG/u')
+    if ((-not $onWindows) -or [IO.Directory]::Exists($sandboxConfigWin)) {
+        $sessionEnv['WRAPPER_WINDOWS_SANDBOX_TRUSTED'] = '1'
+        $transport.Add('WRAPPER_WINDOWS_SANDBOX_TRUSTED/u')
+    }
+}
+if ($null -ne $sandboxStateWin -and $sandboxStateWin -cmatch '^[A-Za-z]:\\') {
+    $sessionEnv['WRAPPER_WINDOWS_SANDBOX_STATE'] = $sandboxStateWin
+    $transport.Add('WRAPPER_WINDOWS_SANDBOX_STATE/u')
+}
 foreach ($variable in $forwarded) {
     $value = Get-Setting $variable
     if ($null -eq $value) { continue }
@@ -597,24 +722,28 @@ if ($wslenv.Length -gt $script:MaxValue) {
     Exit-Entry ('too many variables to forward: WSLENV would need ' + $wslenv.Length + ' characters, more than ' +
         $script:MaxValue)
 }
+$sessionEnv['WSLENV'] = $wslenv
 
-Assert-Machine
-Invoke-WslSession @{
-    WRAPPER_WINDOWS_ARGS = $payload
-    WRAPPER_WINDOWS_CWD = $location.ProviderPath
-    WRAPPER_WINDOWS_ENTRY = $EntryDirectory
-    WSLENV = $wslenv
-} @('-d', $distro, '-u', $user, '--exec', '/bin/sh', '-c', ('cd && exec /bin/bash ' + $bootstrap))
-$code = $script:SessionCode
-if ($code -eq -1 -or $code -eq 255) {
-    if (-not (Test-User)) { Exit-MissingUser }
-    if ($code -eq -1) {
-        Exit-Entry ('wsl.exe could not start the session in the WSL distribution ''' + $distro +
-            ''' (exit code -1); see its message above')
+Assert-HostTool
+$lease = Enter-MachineSession $machineName
+try {
+    Resolve-ActiveTarget
+    Assert-Machine
+    Invoke-WslSession $sessionEnv @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/sh', '-c',
+        ('cd && exec /bin/bash ' + $bootstrap))
+    $code = $script:SessionCode
+    if ($code -eq -1 -or $code -eq 255) {
+        if (-not (Test-User)) { Exit-MissingUser }
+        if ($code -eq -1) {
+            Exit-Entry ('wsl.exe could not start the session in the WSL distribution ''' + $script:distro +
+                ''' (exit code -1); see its message above')
+        }
     }
-}
-if ($code -eq 127 -and -not (Test-Installation)) {
-    Exit-Entry ('no installation was found in the WSL distribution ''' + $distro + ''' for user ''' + $user +
-        ''' (' + $installationText + '); run .\' + $entryName + ' --container-setup')
+    if ($code -eq 127 -and -not (Test-Installation)) {
+        Exit-Entry ('no installation was found in the WSL distribution ''' + $script:distro + ''' for user ''' +
+            $script:user + ''' (' + $installationText + '); run .\' + $entryName + ' --container-setup')
+    }
+} finally {
+    Exit-MachineSession $lease
 }
 exit $code

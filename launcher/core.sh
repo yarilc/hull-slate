@@ -67,8 +67,10 @@ configuration and shared directories are mounted read/write. Sessions default
 to @DEFAULT_MODE@ mode.
 
 Container options:
-  --container-setup      interactively prepare a complete user installation
-  --container-qualify    verify a prepared restricted installation with fixed local controls
+  --container-setup      prepare a user installation with a short questionnaire
+  --container-advanced-setup
+                         configure networking, paths and other installation options
+  --container-qualify    run fixed qualification controls for diagnostics or manual preparation
   --container-build      build or refresh the container image; without other
                          arguments it builds and exits
   --container-shell      start a Bash shell instead of @COMMAND@ (always Bash
@@ -76,10 +78,10 @@ Container options:
   --container-git-worktree mount the parent of the current directory read/write
                          for Git worktrees; the container starts in the current directory
   --container-toolchain  manage the shared read-only toolchain library; must be first:
-                         add <recipe.json|name> | list | remove <name> | verify [<name>];
+                         add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>];
                          add pulls pinned images and downloads pinned archives itself
   --container-mirror     manage dependency mirror profiles; must be first:
-                         add <profile.json|name> | list | remove <name> | verify [<name>]
+                         add <profile.json> | list | remove <name> | verify [<name>]
   --container-help       show this wrapper help
 
 All other arguments are passed to @COMMAND@ (or to Bash in shell mode) unchanged.
@@ -94,9 +96,9 @@ Environment:
   @P@_CA_BUNDLE      CA bundle file to trust (default: first of
                                    /etc/ssl/certs/ca-certificates.crt and
                                    /etc/pki/tls/certs/ca-bundle.crt)
-  @P@_MEMORY_LIMIT   shell memory, integer with k/m/g unit (default: 4g)
-  @P@_CPU_LIMIT      shell CPUs, up to 3 decimals (default: 2)
-  @P@_PIDS_LIMIT     shell process limit (default: 512)
+  @P@_MEMORY_LIMIT   shell memory, integer with k/m/g unit (default: 6g)
+  @P@_CPU_LIMIT      shell CPUs, up to 3 decimals (default: 4)
+  @P@_PIDS_LIMIT     shell process limit (default: 1024)
                                    Budgets cannot be disabled; managed launches use
                                    the values saved by setup unless exported
   @P@_RUN_TIMEOUT    container lifetime in whole seconds
@@ -140,15 +142,19 @@ Host GNU timeout is required. Shutdown is bounded to 20 seconds, with at most
 failures are reported without changing the session or first signal status.
 Engine verification replies must contain one record, with no terminator or a
 single final LF; extra blank or nonblank records stop startup before builds.
+The macOS entry reads @P@_MACOS_MACHINE for the local machine name (default:
+sandboxes) and @P@_MACOS_INSTALL_DIR for the absolute guest installation directory.
 Network restriction requires a protected
 installation outside writable workspace/state trees and host Python 3. Eligible
-Linux/WSL2 x86_64 installations require a same-host Unix rootless Netavark
-service, Podman >= 4.9, standard OCI seccomp and usable Landlock ABI >= 3.
+Linux/WSL2 x86_64 and Apple Silicon Podman Machine Linux aarch64 installations
+require a same-host Unix rootless Netavark service, Podman >= 4.9, standard OCI
+seccomp, a matching native guard and usable Landlock ABI >= 3.
 Unsupported setups fail closed. Image pulls/build RUN steps remain outside
 runtime filtering and require separate maintenance authorization.
 Restricted startup requires a protected static guard and SHA-256 manifest in
-network/bin plus a current protected local qualification report. Run setup or
---container-qualify alone after preparation or relevant updates. Kernel/server
+network/bin plus a current protected local qualification report. Managed launches
+qualify automatically when needed, including after a reboot. Direct use of a
+manually prepared installation requires --container-qualify. Kernel/server
 exact pins and upper bounds do not determine support. SELinux/AppArmor remains
 active when enabled; compatibility is not guaranteed and denials stop startup.
 The guard adds
@@ -240,11 +246,19 @@ core_arguments() {
     for arg in "$@"; do
         [[ "$arg" != --container-help ]] || { usage; exit 0; }
     done
+    for arg in "$@"; do
+        if [[ "$arg" == --container-setup || "$arg" == --container-advanced-setup ]]; then
+            [[ $# == 1 ]] || die "$arg must be used alone"
+            [[ -t 0 && -t 1 ]] || die "$arg requires an interactive terminal"
+            command -v python3 >/dev/null || die 'host Python 3 is required for interactive setup'
+            # shellcheck disable=SC2154 # wrapper_dir is set by the entry script.
+            exec python3 -I "$wrapper_dir/setup/setup.py" "$arg"
+        fi
+    done
     # Toolchain management runs on the host and never starts a session.
     if [[ "${1:-}" == --container-toolchain ]]; then
-        [[ "${2:-}" != launch-env ]] || die 'usage: --container-toolchain add <recipe.json|name> | list | remove <name> | verify [<name>]'
+        [[ "${2:-}" != launch-env ]] || die 'usage: --container-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
         command -v python3 >/dev/null || die 'host Python 3 is required for the toolchain library'
-        # shellcheck disable=SC2154 # wrapper_dir is set by the entry script.
         exec python3 -I "$wrapper_dir/setup/toolchains.py" "${@:2}"
     fi
     if [[ "${1:-}" == --container-mirror ]]; then
@@ -257,14 +271,6 @@ core_arguments() {
             [[ $# == 1 ]] || die '--container-qualify must be used alone'
             command -v python3 >/dev/null || die 'host Python 3 is required for qualification'
             exec python3 -I "$wrapper_dir/network/qualify.py" qualify
-        fi
-    done
-    for arg in "$@"; do
-        if [[ "$arg" == --container-setup ]]; then
-            [[ $# == 1 ]] || die '--container-setup must be used alone'
-            [[ -t 0 && -t 1 ]] || die '--container-setup requires an interactive terminal'
-            command -v python3 >/dev/null || die 'host Python 3 is required for interactive setup'
-            exec python3 -I "$wrapper_dir/setup/setup.py"
         fi
     done
 
@@ -317,9 +323,16 @@ core_settings() {
     script_path=$WRAPPER_PATH
     script_dir=${script_path%/*}
     # A launch from the Windows entry (WRAPPER_WINDOWS_ENTRY, set by the
-    # bootstrap) prepares the machine with setup from Windows.
+    # bootstrap) prepares the machine with setup from Windows; one from the
+    # macOS entry (WRAPPER_MACOS_INSTALLATION, set by launcher/macos/guest.py)
+    # with setup from the checkout on the Mac, whose host commands run in the
+    # machine.
+    label_step='label it with'
     if [[ -n "${WRAPPER_WINDOWS_ENTRY:-}" ]]; then
         setup_step="run $AGENT_NAME.ps1 --container-setup from Windows"
+    elif [[ -n "${WRAPPER_MACOS_INSTALLATION:-}" ]]; then
+        setup_step="run $AGENT_WRAPPER --container-setup from its checkout on the Mac"
+        label_step='label it inside the machine (podman machine ssh) with'
     else
         setup_wrapper=$WRAPPER_INVOKED
         [[ "$setup_wrapper" == /* ]] || setup_wrapper="$PWD/$setup_wrapper"
@@ -365,7 +378,7 @@ core_settings() {
     # Host Podman delegation was removed (session-container-engine): a leftover
     # exact opt-in stops every launch instead of silently starting without it.
     [[ "${cfg_PODMAN:-}" != 1 ]] \
-        || die "${P}_PODMAN=1: host Podman delegation was removed; add the images your tests need with --container-toolchain add, so that sessions get their own container engine (README: Container tests), then unset ${P}_PODMAN"
+        || die "${P}_PODMAN=1: host Podman delegation was removed; add the images your tests need with --container-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), then unset ${P}_PODMAN"
     trust_host_ca=$(boolean "${P}_TRUST_HOST_CA" "${cfg_TRUST_HOST_CA:-}")
     [[ -z "${cfg_STATE_DIR:-}" || -z "${cfg_CONFIG_DIR:-}" ]] \
         || die "${P}_STATE_DIR conflicts with $AGENT_CONFIG_DIR_ENV; unset $AGENT_CONFIG_DIR_ENV to isolate state"
@@ -399,9 +412,9 @@ core_settings() {
     # Agent budgets and lifetime. network/agent_budgets.py implements the same
     # rules for setup and qualification; unrestricted installs may lack host Python.
     # Only an unset budget selects its default; no value disables a budget.
-    memory_text=${cfg_MEMORY_LIMIT-4g}
-    cpu_text=${cfg_CPU_LIMIT-2}
-    pids_text=${cfg_PIDS_LIMIT-512}
+    memory_text=${cfg_MEMORY_LIMIT-6g}
+    cpu_text=${cfg_CPU_LIMIT-4}
+    pids_text=${cfg_PIDS_LIMIT-1024}
     timeout_text=${cfg_RUN_TIMEOUT:-0}
     memory_bytes=0
     if [[ "$memory_text" =~ ^([1-9][0-9]{0,15})([kmgKMG])$ ]]; then
@@ -509,6 +522,8 @@ core_engine() {
         die 'remote Podman contexts are not supported; set CONTAINER_HOST to a local Unix socket'
     fi
 
+    selinux_enabled=0
+    container_labels=0
     ((build_only)) || core_engine_session
     caller_uid=$(id -u)
     caller_gid=$(id -g)
@@ -581,6 +596,51 @@ core_process_step() {
     [[ "$network_mode" != unrestricted ]] || process_command=("$init_program" -- "${process_command[@]}")
 }
 
+core_selinux_state() {
+    # On an SELinux engine, confined sessions and builds can use only host paths
+    # with the shared container label (design D5 of support-enforcing-selinux-sessions).
+    capture_response selinux_state engine info --format '{{.Host.Security.SELinuxEnabled}}' \
+        || die 'cannot query the engine SELinux state'
+    single_record selinux_state 'invalid engine SELinux state response'
+    # shellcheck disable=SC2154 # set by capture_response
+    case "$selinux_state" in
+        true) selinux_enabled=1 ;;
+        false) selinux_enabled=0 ;;
+        *) die 'invalid engine SELinux state response' ;;
+    esac
+}
+
+container_budget_args() {
+    local -n options=$1
+    local description=$2 memory=$3 cpu=$4 pids=$5
+    options=()
+    if controller_delegated memory; then
+        options+=("--memory=$memory")
+    else
+        printf '%s: %s memory budget not enforced: %s\n' "$AGENT_NAME" "$description" "$(cgroup_reason memory)" >&2
+    fi
+    if controller_delegated cpu; then
+        options+=("--cpus=$cpu")
+    else
+        printf '%s: %s CPU budget not enforced: %s\n' "$AGENT_NAME" "$description" "$(cgroup_reason cpu)" >&2
+    fi
+    # Override the Podman default without a delegated pids controller. The
+    # rlimit fallback is set by the container's first process.
+    case "$process_budget" in
+        cgroup) options+=("--pids-limit=$pids") ;;
+        rlimit)
+            options+=(--pids-limit=-1)
+            printf '%s: %s process budget enforced through the process rlimit (%s tasks of the session user, threads included): %s\n' \
+                "$AGENT_NAME" "$description" "$pids" "$(cgroup_reason pids)" >&2
+            ;;
+        *)
+            options+=(--pids-limit=-1)
+            printf '%s: %s process budget not enforced: %s; %s\n' \
+                "$AGENT_NAME" "$description" "$(cgroup_reason pids)" "$process_reason" >&2
+            ;;
+    esac
+}
+
 core_engine_session() {
     # A budget is enforced only when the verified engine reports its cgroup v2
     # controller as delegated. Unenforced budgets are not requested, are announced,
@@ -611,45 +671,18 @@ core_engine_session() {
             printf 'the rootless engine uses the %s cgroup manager, which applies no cgroup limits' "$cgroup_manager"
         fi
     }
-    budget_args=()
-    expected_memory=0
-    expected_cpu=0
-    pids_enforced=0
-    if controller_delegated memory; then
-        budget_args+=("--memory=$memory_bytes")
-        expected_memory=$memory_bytes
-    else
-        printf '%s: agent memory budget not enforced: %s\n' "$AGENT_NAME" "$(cgroup_reason memory)" >&2
-    fi
-    if controller_delegated cpu; then
-        budget_args+=("--cpus=$cpu_text")
-        expected_cpu=$cpu_nano
-    else
-        printf '%s: agent CPU budget not enforced: %s\n' "$AGENT_NAME" "$(cgroup_reason cpu)" >&2
-    fi
     # The counting semantics of the process rlimit belong to the engine host's kernel.
     capture_response engine_kernel engine info --format '{{.Host.Kernel}}' \
         || die 'cannot query the engine kernel version'
     single_record engine_kernel 'invalid engine kernel version response'
     # shellcheck disable=SC2154 # set by capture_response
     process_budget_rule "$delegated_controllers" "$engine_kernel"
-    case "$process_budget" in
-        cgroup)
-            budget_args+=("--pids-limit=$pids_limit")
-            pids_enforced=1
-            ;;
-        rlimit)
-            # Override any containers.conf default that would request the missing
-            # controller. The limit itself is set inside the container
-            # (core_process_step), never with --ulimit.
-            budget_args+=(--pids-limit=-1)
-            printf '%s: agent process budget enforced through the process rlimit (%s tasks of the session user, threads included): %s\n' "$AGENT_NAME" "$pids_limit" "$(cgroup_reason pids)" >&2
-            ;;
-        *)
-            budget_args+=(--pids-limit=-1)
-            printf '%s: agent process budget not enforced: %s; %s\n' "$AGENT_NAME" "$(cgroup_reason pids)" "$process_reason" >&2
-            ;;
-    esac
+    container_budget_args budget_args agent "$memory_bytes" "$cpu_text" "$pids_limit"
+    core_selinux_state
+    # Launches label and check wrapper-owned directories; the qualification probe
+    # mounts the gate's own fresh scratch state, with private labels offline.
+    container_labels=$selinux_enabled
+    ((qualification_probe == 0)) || container_labels=0
     if [[ "$network_mode" != unrestricted ]]; then
         command -v python3 >/dev/null || die 'host Python 3 is required for restricted network policy validation'
         [[ "$remote" == true ]] || die 'restricted networking currently requires the tested same-host Unix service; local-engine enforcement is unverified'
@@ -668,14 +701,110 @@ core_engine_session() {
 }
 
 # Phase 3 (after the engine): state directories and CA bundle.
+
+# SELinux engines (design D3 and D5 of support-enforcing-selinux-sessions). A
+# host directory is usable by confined containers when it carries the shared
+# container label, type container_file_t at level s0, or lies on a filesystem
+# mounted with a fixed context= option (such as a Podman machine's host share).
+# Launches label only directories they create; setup labels the others.
+CONTAINER_FILE_TYPE=container_file_t
+container_accessible() {
+    local context options
+    context=$(stat -c '%C' -- "$1" 2>/dev/null) || context=''
+    [[ "$context" =~ ^[^:]+:[^:]+:$CONTAINER_FILE_TYPE:s0$ ]] && return 0
+    command -v findmnt >/dev/null || return 1
+    options=$(findmnt -n -o OPTIONS -T "$1" 2>/dev/null) || return 1
+    [[ "$options" != *$'\n'* && ",$options," == *,context=* ]]
+}
+
+# Give a directory this launch has just created, still empty, the shared label,
+# so the children it creates inherit it. A directory that inherited the label,
+# or lies on a fixed-context filesystem, is left as it is.
+label_new_directory() {
+    container_accessible "$1" && return 0
+    chcon -t "$CONTAINER_FILE_TYPE" -l s0 -- "$1" \
+        || die "cannot give the new directory the container label on this SELinux host: $1"
+}
+
+# Stop before container creation when a mounted wrapper-owned directory has no
+# usable label; the launch never relabels an existing directory.
+require_container_label() {
+    local path=$1 kind=$2 extra=${3:-} command
+    ((container_labels)) || return 0
+    container_accessible "$path" && return 0
+    printf -v command 'chcon -R -t %s -l s0 -- %q' "$CONTAINER_FILE_TYPE" "$path"
+    die "$kind has no container label on this SELinux host: $path; $setup_step, or $label_step: $command$extra"
+}
 core_state() {
     image="${cfg_IMAGE:-$AGENT_IMAGE:latest}"
     state_dir="${cfg_STATE_DIR:-}"
+    if [[ -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
+        [[ "$WRAPPER_HOST_SANDBOX_DIR" == /* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *:* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\n'* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\r'* ]] \
+            || die "invalid WRAPPER_HOST_SANDBOX_DIR: $WRAPPER_HOST_SANDBOX_DIR"
+    fi
+
+    path_fstype() {
+        local probe=$1
+        while [[ -n "$probe" && "$probe" != / && ! -e "$probe" ]]; do
+            probe=${probe%/*}
+            [[ -n "$probe" ]] || probe=/
+        done
+        command -v findmnt >/dev/null || return 1
+        findmnt -n -o FSTYPE -T "$probe" 2>/dev/null
+    }
+
+    # Admit Windows drvfs/9p paths ONLY when the Windows entry verified user-only
+    # NTFS ACLs and non-reparse-point safety (WRAPPER_HOST_SANDBOX_DRVFS=1), the
+    # path stays strictly inside WRAPPER_HOST_SANDBOX_DIR with no symlinks from
+    # that root downward, and findmnt confirms drvfs or 9p.
+    is_verified_drvfs_path() {
+        local raw=$1 root=${WRAPPER_HOST_SANDBOX_DIR:-} resolved_root resolved_path
+        local raw_root lower_raw lower_raw_root lower_root lower_path tail check part fstype
+        local -a parts=()
+        [[ "${WRAPPER_HOST_SANDBOX_DRVFS:-}" == 1 && "$root" == /* ]] || return 1
+        [[ ! -L "$root" && ! -L "$raw" ]] || return 1
+        raw_root=${root%/}
+        lower_raw=$raw
+        lower_raw_root=$raw_root
+        if [[ "$lower_raw_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_raw" =~ ^/mnt/[A-Za-z](/|$) ]]; then
+            lower_raw=${lower_raw,,}
+            lower_raw_root=${lower_raw_root,,}
+        fi
+        [[ "$lower_raw" == "$lower_raw_root" || "$lower_raw" == "$lower_raw_root/"* ]] || return 1
+        resolved_root=$(readlink -m -- "$root") || return 1
+        resolved_path=$(readlink -m -- "$raw") || return 1
+        lower_root=${resolved_root%/}
+        lower_path=$resolved_path
+        if [[ "$lower_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_path" =~ ^/mnt/[A-Za-z](/|$) ]]; then
+            lower_root=${lower_root,,}
+            lower_path=${lower_path,,}
+        fi
+        [[ "$lower_path" == "$lower_root" || "$lower_path" == "$lower_root/"* ]] || return 1
+        tail=${raw:${#raw_root}}
+        tail=${tail#/}
+        check=$raw_root
+        IFS='/' read -r -a parts <<< "$tail"
+        for part in "${parts[@]}"; do
+            [[ -n "$part" ]] || continue
+            check="$check/$part"
+            [[ ! -L "$check" ]] || return 1
+        done
+        fstype=$(path_fstype "$resolved_root") || return 1
+        [[ "$fstype" == drvfs || "$fstype" == 9p ]] || return 1
+        fstype=$(path_fstype "$resolved_path") || return 1
+        [[ "$fstype" == drvfs || "$fstype" == 9p ]]
+    }
 
     private_directory() {
-        local path=$1 mode
+        local path=$1 raw=${2:-$1} mode
         [[ -d "$path" && -r "$path" && -w "$path" && -x "$path" ]] \
             || die "state directory is not accessible: $path (grant your user access, or choose another directory)"
+        if is_verified_drvfs_path "$raw" && is_verified_drvfs_path "$path"; then
+            return 0
+        fi
         [[ $(stat -c '%u' -- "$path") == "$caller_uid" ]] \
             || die "state directory must belong to the calling user: $path"
         mode=$(stat -c '%a' -- "$path")
@@ -684,9 +813,14 @@ core_state() {
     }
 
     # The umask stays inside the subshell; the caller reports a failure.
+    # On an SELinux engine a directory the launch creates gets the shared
+    # container label before anything is created in it.
     create_private_directory() {
+        local created=0
+        [[ -e "$1" || -L "$1" ]] || created=1
         (umask 077; mkdir -p -- "$1") 2>/dev/null \
             || die "cannot create state directory: $1 (check its parent's permissions, or choose another directory)"
+        ((created == 0 || container_labels == 0)) || label_new_directory "$1"
     }
 
     # Resolve a state directory only after checking that the caller can enter
@@ -712,9 +846,12 @@ core_state_directories() {
         return
     fi
     if [[ -n "$state_dir" ]]; then
-        create_private_directory "$state_dir"
-        state_dir=$(resolve_state_directory "$state_dir")
-        private_directory "$state_dir"
+        local raw_state_dir=$state_dir
+        create_private_directory "$raw_state_dir"
+        state_dir=$(resolve_state_directory "$raw_state_dir")
+        private_directory "$state_dir" "$raw_state_dir"
+        # Checked before its children are created (labeled when this launch created it).
+        require_container_label "$state_dir" 'state directory'
         # Resolve before creating children so an existing parent symlink cannot
         # redirect configuration creation outside the dedicated application home;
         # every child, and the CA mount parent, stays inside it and private (M4).
@@ -725,21 +862,32 @@ core_state_directories() {
             [[ "$resolved" == "$state_dir/"* ]] \
                 || die "isolated configuration escapes state home: $state_dir/$relative"
             create_private_directory "$state_dir/$relative"
-            private_directory "$state_dir/$relative"
+            private_directory "$state_dir/$relative" "$raw_state_dir/$relative"
         done
         state_mounts+=(--volume "$state_dir:$AGENT_HOME:rw")
         writable_state+=("$state_dir")
     else
-        config_dir="${cfg_CONFIG_DIR:-$HOME/$AGENT_CONFIG_HOME}"
-        create_private_directory "$config_dir"
-        config_dir=$(resolve_state_directory "$config_dir")
-        private_directory "$config_dir"
+        local host_root=${WRAPPER_HOST_SANDBOX_DIR:-}
+        local raw_config_dir shared_root raw_shared
+        if [[ -n "$host_root" ]]; then
+            raw_config_dir="${cfg_CONFIG_DIR:-$host_root/$AGENT_NAME/config}"
+            shared_root="$host_root/shared"
+        else
+            raw_config_dir="${cfg_CONFIG_DIR:-$HOME/$AGENT_CONFIG_HOME}"
+            shared_root="$HOME"
+        fi
+        create_private_directory "$raw_config_dir"
+        config_dir=$(resolve_state_directory "$raw_config_dir")
+        private_directory "$config_dir" "$raw_config_dir"
+        require_container_label "$config_dir" 'state directory'
         state_mounts+=(--volume "$config_dir:$AGENT_HOME/$AGENT_CONFIG_HOME:rw")
         writable_state+=("$config_dir")
         for relative in "${AGENT_SHARED_DIRS[@]}"; do
-            create_private_directory "$HOME/$relative"
-            shared_path=$(resolve_state_directory "$HOME/$relative")
-            ((AGENT_PRIVATE_SHARED_DIRS == 0)) || private_directory "$shared_path"
+            raw_shared="$shared_root/$relative"
+            create_private_directory "$raw_shared"
+            shared_path=$(resolve_state_directory "$raw_shared")
+            ((AGENT_PRIVATE_SHARED_DIRS == 0)) || private_directory "$shared_path" "$raw_shared"
+            require_container_label "$shared_path" 'state directory'
             state_mounts+=(--volume "$shared_path:$AGENT_HOME/$relative:rw")
             writable_state+=("$shared_path")
         done
@@ -751,17 +899,23 @@ core_state_directories() {
 # isolated home itself is not mounted. Nothing is created, owner and privacy are
 # not checked, and none of them is a writable input of restricted preparation.
 core_readonly_state() {
-    local root=$HOME config relative source
-    config=${cfg_CONFIG_DIR:-$HOME/$AGENT_CONFIG_HOME}
+    local root config relative source
     if [[ -n "$state_dir" ]]; then
         root=$state_dir
         config=$state_dir/$AGENT_CONFIG_HOME
+    elif [[ -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
+        root="$WRAPPER_HOST_SANDBOX_DIR/shared"
+        config="${cfg_CONFIG_DIR:-$WRAPPER_HOST_SANDBOX_DIR/$AGENT_NAME/config}"
+    else
+        root=$HOME
+        config=${cfg_CONFIG_DIR:-$HOME/$AGENT_CONFIG_HOME}
     fi
     for relative in "$AGENT_CONFIG_HOME" "${AGENT_SHARED_DIRS[@]}"; do
         source=$root/$relative
         [[ "$relative" != "$AGENT_CONFIG_HOME" ]] || source=$config
         [[ -d "$source" ]] || die "read-only state needs an existing directory: $source"
         source=$(resolve_state_directory "$source")
+        require_container_label "$source" 'state directory'
         state_mounts+=(--volume "$source:$AGENT_HOME/$relative:ro")
     done
 }
@@ -809,13 +963,32 @@ core_build_inputs_hash() {
     build_hash=${sum%% *}
 }
 
+core_require_native_image() {
+    local platform image_platform expected
+    platform=$(uname -m) || die 'cannot determine native Linux architecture'
+    case "$platform" in
+        x86_64|amd64) expected='linux amd64' ;;
+        aarch64|arm64) expected='linux arm64' ;;
+        *) die "native Linux image architecture is unsupported: $platform" ;;
+    esac
+    capture_response image_platform engine image inspect --format '{{.Os}} {{.Architecture}}' "$1" \
+        || die "cannot inspect the native platform of image $1"
+    single_record image_platform "invalid image platform response: $1"
+    # shellcheck disable=SC2154 # set by capture_response
+    [[ "$image_platform" == "$expected" ]] \
+        || die "image $1 requires a native $expected variant; Podman reported: $image_platform"
+}
+
+build_ca_stage=''
+cleanup_build_ca() {
+    [[ -z "$build_ca_stage" ]] || rm -rf -- "$build_ca_stage"
+    build_ca_stage=''
+}
+
 core_build_image() {
     local keyword base stage stages=' ' build_args=()
     core_build_inputs_hash
     build_secret=()
-    if [[ -n "$ca_bundle" ]]; then
-        build_secret=(--secret "id=build-ca,src=$ca_bundle")
-    fi
     if ((build_image == 0)); then
         if engine image exists "$image"; then
             capture_response image_hash engine image inspect --format '{{index .Labels "build-inputs-hash"}}' "$image" \
@@ -824,6 +997,7 @@ core_build_image() {
             # shellcheck disable=SC2154 # set by capture_response
             [[ "$image_hash" == "$build_hash" ]] \
                 || die "image $image is stale for the current build inputs (image ${image_hash:-unlabeled}, inputs $build_hash); rebuild it with exact ${P}_MAINTENANCE=1 and --container-build"
+            core_require_native_image "$image"
             return
         else
             image_status=$?
@@ -836,22 +1010,48 @@ core_build_image() {
     # Pull each exact external base once; later stages may name earlier ones.
     while read -r keyword base _ stage _; do
         [[ "${keyword^^}" == FROM && -n "$base" ]] || continue
-        if [[ "$stages" != *" $base "* ]] && ! engine image exists "$base"; then
-            podman pull "$base" </dev/null || die "cannot pull build base: $base"
+        if [[ "$stages" != *" $base "* ]]; then
+            if engine image exists "$base"; then
+                :
+            else
+                image_status=$?
+                [[ "$image_status" == 1 ]] || die "cannot inspect build base: $base"
+                podman pull "$base" </dev/null || die "cannot pull build base $base for native Linux $(uname -m)"
+            fi
+            core_require_native_image "$base"
         fi
         [[ -z "$stage" ]] || stages+="$stage "
     done <"$script_dir/Containerfile"
     for keyword in "${agent_build_args[@]}"; do
         build_args+=(--build-arg "$keyword")
     done
+    if [[ -n "$ca_bundle" ]]; then
+        ((build_only == 0)) || core_selinux_state
+        build_ca_stage=$(umask 077; mktemp -d) \
+            || die 'cannot create a private build CA stage directory'
+        trap 'cleanup_build_ca' EXIT
+        trap 'cleanup_build_ca; exit 130' INT
+        trap 'cleanup_build_ca; exit 143' TERM
+        trap 'cleanup_build_ca; exit 129' HUP
+        ((selinux_enabled == 0)) || label_new_directory "$build_ca_stage"
+        (umask 077; cat -- "$ca_bundle" >"$build_ca_stage/build-ca.pem" \
+            && chmod 0400 -- "$build_ca_stage/build-ca.pem") \
+            || die "cannot stage the host CA bundle: $ca_bundle"
+        build_secret=(--secret "id=build-ca,src=$build_ca_stage/build-ca.pem")
+    fi
     build_status=0
     podman build --pull=never --format docker "${build_secret[@]}" "${build_args[@]}" \
         --label "build-inputs-hash=$build_hash" --tag "$image" --file "$script_dir/Containerfile" "$script_dir" \
         </dev/null || build_status=$?
+    cleanup_build_ca
+    if [[ -n "$ca_bundle" ]]; then
+        trap - EXIT INT TERM HUP
+    fi
     if ((build_status)); then
         printf '%s: image build failed: %s (status %s)\n' "$AGENT_NAME" "$image" "$build_status" >&2
         exit "$build_status"
     fi
+    core_require_native_image "$image"
 }
 
 # Agent mounts (agent_mounts): read-only binds of existing host paths and small
@@ -1054,6 +1254,8 @@ core_mounts_image() {
         for core_path in "${writable_state[@]}"; do
             toolchain_avoid+=(--avoid "$core_path")
         done
+        # On an SELinux engine a library created by this launch is labeled first.
+        ((container_labels == 0)) || toolchain_avoid+=(--selinux)
         toolchain_output=$(python3 -I "$script_dir/setup/toolchains.py" launch-env "${toolchain_avoid[@]}") \
             || die "toolchain library check failed; set ${P}_TOOLCHAINS=0 to start without it"
         while IFS=$'\t' read -r toolchain_kind toolchain_first toolchain_second; do
@@ -1067,6 +1269,7 @@ core_mounts_image() {
             esac
         done <<<"$toolchain_output"
         [[ "$toolchain_library" == /* ]] || die 'toolchain library check returned no library'
+        require_container_label "$toolchain_library" 'toolchain library' ", or set ${P}_TOOLCHAINS=0"
     fi
     # A library with images gives the session a private container engine
     # (session-container-engine); its image is named after the agent image.
@@ -1077,8 +1280,8 @@ core_mounts_image() {
         engine_image_name=${cfg_ENGINE_IMAGE:-$AGENT_IMAGE-engine:latest}
         engine image exists "$engine_image_name" \
             || die "the container engine image $engine_image_name is missing; rerun --container-setup to prepare it, or set ${P}_TOOLCHAINS=0"
+        core_require_native_image "$engine_image_name"
         engine_mounts=(--mount "$workspace_mount")
-        ((trust_host_ca == 0)) || engine_mounts+=(--ca-bundle "$ca_bundle")
     fi
 
     # Restricted sessions use the shared helper; this wrapper keeps only the
@@ -1118,6 +1321,13 @@ core_mounts_image() {
             qualification_inputs=(--probe --token "$qualification_token" --workspace "$workspace"
                 --qualification-input "${cfg_QUALIFICATION_INPUT:-}")
             [[ "$qualification_tls" != 1 ]] || qualification_inputs+=(--tls)
+            if [[ "$network_mode" == offline ]]; then
+                # prepare has verified these sources are the empty, gate-owned state directories.
+                local state_mount_index
+                for ((state_mount_index=1; state_mount_index<${#state_mounts[@]}; state_mount_index+=2)); do
+                    state_mounts[state_mount_index]+=,Z
+                done
+            fi
         fi
     fi
 
@@ -1195,7 +1405,6 @@ core_mounts_image() {
     fi
     ((run_timeout == 0)) || container_args+=(--timeout "$run_timeout")
     [[ ! -t 0 || ! -t 1 ]] || container_args+=(--tty)
-    ((trust_host_ca == 0)) || container_args+=(--volume "$ca_bundle:$AGENT_HOME/ca/bundle.pem:ro")
     # Unrestricted sessions run the image entrypoint, so --init reaps orphans;
     # the guard rejects its mount below /run, so restricted sessions cannot (U12).
     ((restricted)) || container_args+=(--init)
@@ -1227,6 +1436,7 @@ diagnostics_pid=''
 diagnostics_fd=''
 create_pid=''
 session_dir=''
+release_stage=''
 session_token=''
 cid_file=''
 create_output=''
@@ -1425,18 +1635,21 @@ shutdown() {
                 --container "${container_id:-unknown}" || true
         fi
         rm -rf -- "$session_dir"
+        [[ -z "$release_stage" ]] || rm -rf -- "$release_stage"
     fi
     exit "$primary_status"
 }
-# Whether a created container carries exactly the session budgets: every enforced
-# one and no unenforced one (the agent's, and the engine's, design D7). The
+# Whether a created container carries exactly its own enforced budgets. The
 # rlimits are listed by name in brackets, so the field is never empty. On the
 # process rlimit fallback, the remaining arguments are the start of the created
 # command, which must set the limit inside the container.
 budgets_applied() {
-    local id=$1 description=$2 configured_budgets configured_memory configured_cpu configured_pids
+    local id=$1 description=$2 expected_memory=$3 expected_cpu=$4 expected_pids=$5
+    local configured_budgets configured_memory configured_cpu configured_pids
     local configured_rlimits extra entry value
-    shift 2
+    shift 5
+    controller_delegated memory || expected_memory=0
+    controller_delegated cpu || expected_cpu=0
     capture_response configured_budgets engine inspect --type container \
         --format '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}} [{{range .HostConfig.Ulimits}}{{.Name}}={{.Soft}}:{{.Hard}},{{end}}]' "$id" \
         || die "cannot inspect $description resource budgets; agent not started"
@@ -1444,8 +1657,8 @@ budgets_applied() {
     read -r configured_memory configured_cpu configured_pids configured_rlimits extra <<< "${configured_budgets%$'\n'}"
     [[ -z "${extra:-}" && "$configured_memory" == "$expected_memory" && "$configured_cpu" == "$expected_cpu" \
         && "${configured_rlimits:-}" =~ ^\[([A-Z_]+=[0-9]+:[0-9]+,)*\]$ ]] || return 1
-    if ((pids_enforced)); then
-        [[ "$configured_pids" == "$pids_limit" ]]
+    if [[ "$process_budget" == cgroup ]]; then
+        [[ "$configured_pids" == "$expected_pids" ]]
         return
     fi
     [[ "$configured_pids" =~ ^(0|-1)$ ]] || return 1
@@ -1461,7 +1674,7 @@ budgets_applied() {
         entry=${entry#*=}
         for value in "${entry%:*}" "${entry#*:}"; do
             # More than 18 digits is above any budget (and outside Bash arithmetic).
-            ((${#value} > 18 || 10#$value > pids_limit)) || return 1
+            ((${#value} > 18 || 10#$value > expected_pids)) || return 1
         done
     done
     created_command_starts "$id" "$@"
@@ -1511,12 +1724,34 @@ engine_reconcile() {
     done <<<"$listing"
 }
 
+format_cpu_budget() {
+    local nano=$1 sign='' nanos_per_cpu=1000000000
+    if ((nano < 0)); then
+        sign=-
+        nano=$((-nano))
+    fi
+    local whole=$((nano / nanos_per_cpu)) millis=$((nano % nanos_per_cpu / 1000000))
+    if ((millis == 0)); then
+        printf '%s%d' "$sign" "$whole"
+    else
+        printf '%s%d.%03d' "$sign" "$whole" "$millis"
+    fi
+}
+
+warn_engine_budget() {
+    printf '%s: WARNING: container engine %s budget adjusted (sandbox %s, calculated %s, selected %s)\n' \
+        "$AGENT_NAME" "$1" "$2" "$3" "$4" >&2
+}
+
 # The session's private container engine (session-container-engine). It is
 # created first with the session's network options, and the session joins its
 # network namespace (design D1). Shutdown removes it with its storage.
 core_engine_start() {
     local seccomp="$script_dir/launcher/engine/seccomp.json" default_profile index ready='' attempt owner
     local engine_limit engine_soft engine_hard engine_cgroup network_args=() engine_args=() engine_command=()
+    local derived_cpu=$((cpu_nano - 2000000000)) derived_memory=$((memory_bytes - (2 << 30)))
+    local derived_pids=$((pids_limit * 9 / 10)) engine_budget_args=()
+    local engine_cpu=$derived_cpu engine_memory=$derived_memory engine_pids=$derived_pids
     engine_reconcile
     if [[ ! -f "$seccomp" ]]; then
         # A checkout has no prepared profile: derive one from the engine host's default.
@@ -1541,17 +1776,33 @@ core_engine_start() {
         --label "sandbox-engine.owner=$owner" >"$session_dir/engine.args" || die 'invalid container engine options'
     mapfile -d '' -t engine_args <"$session_dir/engine.args"
     ((${#engine_args[@]})) || die 'invalid container engine options'
+    if ((engine_cpu < 1000000000)); then
+        engine_cpu=$((cpu_nano < 1000000000 ? cpu_nano : 1000000000))
+        warn_engine_budget CPU "$cpu_text" "$(format_cpu_budget "$derived_cpu")" "$(format_cpu_budget "$engine_cpu")"
+    fi
+    if ((engine_memory < (512 << 20))); then
+        engine_memory=$((memory_bytes < (512 << 20) ? memory_bytes : (512 << 20)))
+        warn_engine_budget memory "$memory_bytes bytes" "$derived_memory bytes" "$engine_memory bytes"
+    fi
+    if ((engine_pids < 128)); then
+        engine_pids=128
+        warn_engine_budget PID "$pids_limit" "$derived_pids" "$engine_pids"
+    fi
+    local engine_cpu_text
+    engine_cpu_text=$(format_cpu_budget "$engine_cpu")
+    container_budget_args engine_budget_args 'container engine' "$engine_memory" "$engine_cpu_text" "$engine_pids"
     # The engine's first process is its startup program (no --init): it sets the
     # process limit given after the port, delegates the engine's cgroup subtree
     # when eligible, and hands over to the services as the engine user.
     engine_command=(/usr/local/bin/sandbox-engine-start 2375)
-    [[ "$process_budget" != rlimit ]] || engine_command+=("$pids_limit")
-    engine_id=$(podman run --detach "${engine_args[@]}" "${network_args[@]}" "${budget_args[@]}" \
+    [[ "$process_budget" != rlimit ]] || engine_command+=("$engine_pids")
+    engine_id=$(podman run --detach "${engine_args[@]}" "${network_args[@]}" "${engine_budget_args[@]}" \
         "$engine_image_name" "${engine_command[@]:1}" </dev/null) || die "cannot start the container engine $engine_name"
     [[ "$engine_id" =~ ^[a-f0-9]{64}$ ]] || die 'invalid container engine ID returned by Podman'
-    budgets_applied "$engine_id" 'container engine' "${engine_command[@]}" \
+    budgets_applied "$engine_id" 'container engine' "$engine_memory" "$engine_cpu" "$engine_pids" "${engine_command[@]}" \
         || die "container engine resource budgets were not applied as expected; engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; agent not started"
-    printf '%s: container engine %s: the session budgets apply to it as well\n' "$AGENT_NAME" "$engine_name" >&2
+    printf '%s: container engine %s: selected budgets are %s CPUs, %s bytes of memory and %s tasks\n' \
+        "$AGENT_NAME" "$engine_name" "$engine_cpu_text" "$engine_memory" "$engine_pids" >&2
     for ((attempt = 0; attempt < 30; attempt++)); do
         # Commands in the engine run as its user, never as its startup root.
         ready=$(engine exec --user podman "$engine_id" podman --remote --url tcp://127.0.0.1:2375 info \
@@ -1585,8 +1836,8 @@ core_engine_start() {
             || die "cannot read the process rlimit of the container engine $engine_name; agent not started"
         # shellcheck disable=SC2154 # set by capture_response
         read -r _ _ engine_soft engine_hard _ <<<"${engine_limit%$'\n'}"
-        [[ "${engine_soft:-}" == "$pids_limit" && "${engine_hard:-}" == "$pids_limit" ]] \
-            || die "the container engine $engine_name does not run with the process rlimit fallback (soft and hard $pids_limit); agent not started"
+        [[ "${engine_soft:-}" == "$engine_pids" && "${engine_hard:-}" == "$engine_pids" ]] \
+            || die "the container engine $engine_name does not run with the process rlimit fallback (soft and hard $engine_pids); agent not started"
     fi
     : >"$session_dir/hosts"
     container_args+=(--network "container:$engine_id" --volume "$session_dir/hosts:/etc/hosts:ro")
@@ -1605,13 +1856,31 @@ core_create_start() {
     else
         session_dir=$(umask 077; mktemp -d)
     fi
+    # On an SELinux engine the session files mounted into the proxy, the agent
+    # and the session engine need the shared label (design D1 of
+    # support-selinux-egress-sessions). The directory belongs to this launch,
+    # qualification probes included, and is still empty here.
+    ((selinux_enabled == 0)) || label_new_directory "$session_dir"
+    staged_ca_bundle=''
+    if ((trust_host_ca)); then
+        staged_ca_bundle=$session_dir/ca-bundle.pem
+        (umask 077; cat -- "$ca_bundle" >"$staged_ca_bundle" && chmod 0400 -- "$staged_ca_bundle") \
+            || die "cannot stage the host CA bundle: $ca_bundle"
+        container_args+=(--volume "$staged_ca_bundle:$AGENT_HOME/ca/bundle.pem:ro")
+        [[ -z "$engine_store" ]] || engine_mounts+=(--ca-bundle "$staged_ca_bundle")
+    fi
     session_token=${session_dir##*/}
     printf '%s: network mode=%s\n' "$AGENT_NAME" "$network_mode" >&2
     if [[ "$network_mode" != unrestricted ]] && ((qualification_probe == 0)); then
         # A session with a container engine also needs the engine's qualification.
         qualification_check=(check)
+        # setup/launch.py sets this as a non-exported readonly shell variable
+        # after validating the installed release and effective mounts.
+        if [[ ${managed_qualification:-} == 1 && ${managed_qualification@a} == r ]]; then
+            qualification_check=(bootstrap)
+        fi
         [[ -z "$engine_store" ]] || qualification_check+=(--engine)
-        env "${P}_IMAGE=$image" python3 -I "$script_dir/network/qualify.py" "${qualification_check[@]}" &
+        env "${P}_IMAGE=$image" python3 -I "$script_dir/network/qualify.py" "${qualification_check[@]}" </dev/null &
         qualification_check_pid=$!
         if wait "$qualification_check_pid"; then
             qualification_check_pid=''
@@ -1646,9 +1915,15 @@ core_create_start() {
                 application=("$AGENT_EXEC" "${args[@]}")
             fi
         fi
+        # The session mounts staged copies of the release files (design D1 of
+        # support-enforcing-selinux-sessions). They live beside the release, on
+        # the filesystem the guard probe ran from: a rootless bind mount keeps
+        # its source's noexec, and the offline session directory is in TMPDIR.
+        release_stage=$(umask 077; mktemp -d -- "${script_dir%/*}/.$AGENT_NAME-session.XXXXXXXXXXXX") \
+            || die "cannot create a private release stage beside $script_dir"
         "${session_helper[@]}" agent-args --installation "$script_dir" --mode "$network_mode" \
-            --session "$session_dir" --guard-digest "$guard_digest" "${qualification_inputs[@]}" \
-            -- "${application[@]}" >"$session_dir/agent.args"
+            --session "$session_dir" --stage "$release_stage" --guard-digest "$guard_digest" \
+            "${qualification_inputs[@]}" -- "${application[@]}" >"$session_dir/agent.args"
         mapfile -d '' -t restricted <"$session_dir/agent.args"
         [[ "${restricted[0]:-}" =~ ^[0-9]+$ ]] || die 'invalid restricted session arguments'
         container_args+=("${restricted[@]:1:${restricted[0]}}")
@@ -1670,6 +1945,9 @@ core_create_start() {
         printf '%s' "$((10#$now - ${1:-0}))"
     }
     started_at=$(elapsed_centiseconds)
+    # released: the current name already had its one extra create after the
+    # engine reported it absent behind a failed create.
+    local name_status=0 released=0
     for ((attempt=0; attempt<20; attempt++)); do
         name="$prefix-$next_index"
         cid_file=$session_dir/$attempt.cid
@@ -1695,22 +1973,42 @@ core_create_start() {
         else
             create_status=$?
             create_pid=''
-            if [[ ! -s "$cid_file" && ! -s "$create_output" ]] && creation_lookup container exists "$name" \
-                && creation_lookup inspect --type container --format "{{index .Config.Labels \"$ownership_label\"}}" "$name"; then
-                if [[ $(<"$session_dir/lookup") != "$session_token" ]]; then
+            if [[ ! -s "$cid_file" && ! -s "$create_output" ]]; then
+                # No ID was published: the name's state tells a collision from an
+                # unrelated failure. Only exit status 1 confirms an absent name; a
+                # timeout (124) or an engine error leaves it unconfirmed.
+                name_status=0
+                creation_lookup container exists "$name" || name_status=$?
+                if ((name_status == 0)); then
+                    if creation_lookup inspect --type container \
+                        --format "{{index .Config.Labels \"$ownership_label\"}}" "$name"; then
+                        if [[ $(<"$session_dir/lookup") != "$session_token" ]]; then
+                            creation_pending=0
+                            next_index=$((next_index + 1))
+                            released=0
+                            continue
+                        fi
+                        # This session's own container behind a failed create is never a
+                        # collision: shutdown removes it, or reports it unresolved.
+                        owned_collision=1
+                        cat -- "$create_error" >&2
+                        exit "$create_status"
+                    fi
+                    # The ownership lookup failed: the name may have gone in between.
+                    name_status=0
+                    creation_lookup container exists "$name" || name_status=$?
+                fi
+                if ((name_status == 1 && released == 0)); then
+                    # Another session's container held the name and was removed
+                    # before the lookup: create the same name once more. A second
+                    # failure with the name absent is not about the name.
+                    released=1
                     creation_pending=0
-                    next_index=$((next_index + 1))
                     continue
                 fi
-                # This session's own container behind a failed create is never a
-                # collision: shutdown removes it, or reports it unresolved.
-                owned_collision=1
-                cat -- "$create_error" >&2
-                exit "$create_status"
-            else
-                cat -- "$create_error" >&2
-                exit "$create_status"
             fi
+            cat -- "$create_error" >&2
+            exit "$create_status"
         fi
     done
     [[ -n "$container_id" ]] || die 'could not reserve a container name after 20 attempts'
@@ -1725,10 +2023,13 @@ core_create_start() {
     # carry every enforced budget and no unenforced one, and on the process
     # rlimit fallback the step that sets it. Setup smoke and qualification
     # measure the effective limits.
-    if ! budgets_applied "$container_id" agent "${process_command[@]}"; then
+    if ! budgets_applied "$container_id" agent "$memory_bytes" "$cpu_nano" "$pids_limit" "${process_command[@]}"; then
+        local expected_memory=0 expected_cpu=0
+        controller_delegated memory && expected_memory=$memory_bytes
+        controller_delegated cpu && expected_cpu=$cpu_nano
         [[ "$process_budget" != rlimit ]] \
             || die "agent resource budgets were not applied as expected (memory=$expected_memory nano_cpus=$expected_cpu process rlimit fallback: the container must start with the step that sets the process rlimit to $pids_limit, and no engine process rlimit at or below it); engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; check the process rlimit fallback and rootless cgroup v2 controller delegation; agent not started"
-        die "agent resource budgets were not applied as expected (memory=$expected_memory nano_cpus=$expected_cpu pids=$( ((pids_enforced)) && printf '%s' "$pids_limit" || printf 'unenforced')); engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; check rootless cgroup v2 controller delegation; agent not started"
+        die "agent resource budgets were not applied as expected (memory=$expected_memory nano_cpus=$expected_cpu pids=$( [[ "$process_budget" == cgroup ]] && printf '%s' "$pids_limit" || printf 'unenforced')); engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; check rootless cgroup v2 controller delegation; agent not started"
     fi
 
     # Explicit stdin redirection prevents Bash from replacing stdin with /dev/null

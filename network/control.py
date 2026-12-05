@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import ipaddress
 
@@ -15,9 +16,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from policy import PolicyError, canonical, load, overlaps, revision, selected, trusted_path
 import agent_profile
 import mirror_policy
-from revisions import GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import (ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL,
+                       TLS_ENFORCEMENT, linux_architecture)
 
 GUARD = 'sandbox-egress-guard'
+
+
+def verify_guard_elf(data, arch):
+    if len(data) < 64 or data[:6] != b'\x7fELF\x02\x01':
+        raise PolicyError('native bootstrap must be an executable static 64-bit ELF')
+    if arch not in ELF_MACHINES or struct.unpack_from('<H', data, 18)[0] != ELF_MACHINES[arch]:
+        raise PolicyError('native bootstrap architecture mismatch')
+    offset = struct.unpack_from('<Q', data, 32)[0]
+    size, count = struct.unpack_from('<HH', data, 54)
+    if size != 56 or offset + size * count > len(data):
+        raise PolicyError('native bootstrap ELF layout invalid')
+    if any(struct.unpack_from('<I', data, offset + i * size)[0] in (2, 3) for i in range(count)):
+        raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
 
 
 def fixed_qualification_input(value, command, mode, workspace):
@@ -94,24 +109,16 @@ def main():
             raise PolicyError('host bind overlaps a reserved private IPC hierarchy')
     guard = trusted_path(installation / 'network/bin' / GUARD, args.writable)
     manifest = trusted_path(installation / 'network/bin' / (GUARD + '.sha256'), args.writable)
-    identity = hashlib.sha256(guard.read_bytes()).hexdigest()
+    data = guard.read_bytes()
+    identity = hashlib.sha256(data).hexdigest()
     if manifest.read_text() != identity + '  ' + GUARD + '\n':
         raise PolicyError('native bootstrap digest mismatch')
-    if not guard.stat().st_mode & stat.S_IXUSR or guard.read_bytes()[:6] != b'\x7fELF\x02\x01':
-        raise PolicyError('native bootstrap must be an executable static x86_64 ELF')
-    # ELF64 little-endian native x86_64, no interpreter or dynamic segment.
-    import struct
-    data = guard.read_bytes()
-    if len(data) < 64 or struct.unpack_from('<H', data, 18)[0] != 62:
-        raise PolicyError('native bootstrap architecture mismatch')
-    offset = struct.unpack_from('<Q', data, 32)[0]
-    size, count = struct.unpack_from('<HH', data, 54)
-    if size != 56 or offset + size * count > len(data):
-        raise PolicyError('native bootstrap ELF layout invalid')
-    if any(struct.unpack_from('<I', data, offset + i * size)[0] in (2, 3) for i in range(count)):
-        raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
+    if not guard.stat().st_mode & stat.S_IXUSR:
+        raise PolicyError('native bootstrap must be executable')
+    arch = linux_architecture(os.uname().machine)
+    verify_guard_elf(data, arch)
     guard_identity = {'sha256': identity, 'revision': GUARD_REVISION,
-                      'required_abi': GUARD_REQUIRED_ABI, 'filter': 'native-x86_64-v1', 'protocol': MUX_PROTOCOL,
+                      'required_abi': GUARD_REQUIRED_ABI, 'filter': GUARD_FILTERS[arch], 'protocol': MUX_PROTOCOL,
                       'tls_enforcement': TLS_ENFORCEMENT}
     for name in ('platform_check.py', 'qualify.py', 'qualification_records.py', 'qualification_probe.py',
                  'qualification_runtime.py', 'qualification_peer.py', 'qualification_proxy.py'):

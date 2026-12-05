@@ -1,10 +1,12 @@
 """Strict protected qualification records and immutable enforcement identities."""
+from contextlib import contextmanager
 import hashlib
 import inspect
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from datetime import datetime, timezone
 
@@ -35,7 +37,7 @@ SHARED_CODE = ('network/control.py', 'network/platform_check.py', 'network/agent
                'network/mirror.py', 'network/mirror_policy.py', 'network/mirror_cache.py', 'network/mirror_metadata.py',
                'network/mirror_settings.py', 'setup/mirrors.py',
                'network/resolv.conf', 'network/bin/' + GUARD, 'network/bin/' + GUARD + '.sha256',
-               'setup/toolchains.py', 'setup/engine.py', 'launcher/core.sh',
+               'setup/toolchains.py', 'setup/engine.py', 'launcher/core.sh', 'launcher/macos/guest.py',
                'launcher/engine/Containerfile', 'launcher/engine/.containerignore', 'launcher/engine/cgroup.sh',
                'launcher/engine/containers.conf', 'launcher/engine/entrypoint.sh', 'launcher/engine/resolv.conf',
                'launcher/engine/start.sh', 'launcher/engine/storage.conf', agent_profile.PROFILE,
@@ -63,6 +65,10 @@ def decode(data):
 
 STALE = ('missing or stale qualification for the current host, engine, code, policy '
          'or agent budgets/lifetime; rerun --container-qualify or --container-setup')
+
+
+class MissingReport(PolicyError):
+    """No report exists for this identity in the protected store."""
 
 
 def expected_checks(provider, engine=False, *, mirror=False):
@@ -111,6 +117,22 @@ def security_probe_args(profile, token, profile_path, ca_mount, candidate, runti
             '--volume', profile_path + ':/qualification-seccomp:ro', *ca_mount,
             '--mount', 'type=bind,src=' + candidate + ',dst=/qualification-netavark,ro=true',
             '--entrypoint', 'python3', runtime, '-I', '-c', script]
+
+
+@contextmanager
+def security_probe_ca(root, path, selinux, run):
+    """Provide one read-only probe mount for the selected CA bundle."""
+    if not path or not selinux:
+        yield ['--volume', path + ':/qualification-ca:ro'] if path else []
+        return
+    with tempfile.TemporaryDirectory(prefix='.qualification-ca-', dir=root.parent) as directory:
+        stage = Path(directory)
+        run(['chcon', '-t', 'container_file_t', '-l', 's0', '--', stage], timeout=10)
+        bundle = stage / 'ca-bundle.pem'
+        with Path(path).open('rb') as source, bundle.open('xb') as copy:
+            os.fchmod(copy.fileno(), 0o400)
+            shutil.copyfileobj(source, copy)
+        yield ['--volume', str(bundle) + ':/qualification-ca:ro']
 
 
 def evidence_status(value, identity):
@@ -218,7 +240,6 @@ print(json.dumps({'boot':Path('/proc/sys/kernel/random/boot_id').read_text().str
 'netavark':hashlib.sha256(Path('/qualification-netavark').read_bytes()).hexdigest(),
 'ca':hashlib.sha256(Path('/qualification-ca').read_bytes()).hexdigest() if Path('/qualification-ca').exists() else ''}))
 """
-    ca_mount = ['--volume', ca_path + ':/qualification-ca:ro'] if ca_path else []
     backend_info = host.get('networkBackendInfo')
     if not isinstance(backend_info,dict) or backend_info.get('backend')!='netavark':
         raise PolicyError('unverifiable server Netavark identity')
@@ -226,7 +247,8 @@ print(json.dumps({'boot':Path('/proc/sys/kernel/random/boot_id').read_text().str
     if not isinstance(candidate,str) or not candidate.startswith('/') or any(c in candidate for c in ':,\n\r'):
         raise PolicyError('unverifiable server Netavark path')
     engine_configuration['networkBackendInfo'] = backend_info
-    raw = run(security_probe_args(profile, token, profile_path, ca_mount, candidate, runtime, security_probe))
+    with security_probe_ca(root, ca_path, value['selinux'], run) as ca_mount:
+        raw = run(security_probe_args(profile, token, profile_path, ca_mount, candidate, runtime, security_probe))
     # The IPv6 state is bound into the identity: a host that later boots with the
     # other state needs requalification.
     security = validate_security(decode(raw.encode()), ca_path)
@@ -279,21 +301,28 @@ def validate_report(value, identity):
     return value
 
 
-def report_path(root, identity, writable, missing=None):
-    directory = Path(root) / 'qualification'
+def report_directory(root, writable, *, create=False):
+    directory = trusted_path(root, writable, directory=True) / 'qualification'
     if directory.is_symlink():
         raise PolicyError('qualification directory cannot be a symlink')
+    if create:
+        directory.mkdir(mode=0o700, exist_ok=True)
+    elif not directory.exists():
+        raise MissingReport(STALE)
     directory = trusted_path(directory, writable, directory=True)
-    path = directory / (digest(canonical(identity)) + '.json')
-    if path.is_symlink():
-        raise PolicyError('qualification report cannot be a symlink')
-    if missing and not path.exists():
-        raise PolicyError(missing)
-    return trusted_path(path, writable)
+    if directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.getuid():
+        raise PolicyError('qualification directory must be private and caller-owned')
+    return directory
 
 
 def read(root, identity, writable):
-    path = report_path(root, identity, writable, missing=STALE)
+    directory = report_directory(root, writable)
+    path = directory / (digest(canonical(identity)) + '.json')
+    if path.is_symlink():
+        raise PolicyError('qualification report cannot be a symlink')
+    if not path.exists():
+        raise MissingReport(STALE)
+    path = trusted_path(path, writable)
     if path.stat().st_mode & 0o077 or path.stat().st_uid != os.getuid():
         raise PolicyError('qualification report must be private and caller-owned')
     with path.open('rb') as source:
@@ -301,15 +330,7 @@ def read(root, identity, writable):
 
 
 def publish(root, identity, reusable, writable, engine_cgroup=None):
-    root = trusted_path(root, writable, directory=True)
-    directory = Path(root) / 'qualification'
-    if directory.is_symlink():
-        raise PolicyError('qualification directory cannot be a symlink')
-    if not directory.exists() and not directory.is_symlink():
-        directory.mkdir(mode=0o700, exist_ok=True)
-    trusted_path(directory, writable, directory=True)
-    if directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.getuid():
-        raise PolicyError('qualification directory must be private and caller-owned')
+    directory = report_directory(root, writable, create=True)
     value = dict(schema=1, identity=identity, fingerprint=digest(canonical(identity)),
                  measured_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                  checks={name: 'passed' for name in expected_checks(identity['mode'] == 'provider',

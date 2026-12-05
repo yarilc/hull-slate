@@ -277,7 +277,12 @@ class RestrictedTests(WrapperTests):
         self.runtime.mkdir(mode=0o700)
         self.keys = {name: 'host-' + name for name in KEYS.values()}
         self.restricted = {'FAKE_NETWORK': '1', 'FAKE_INFO': 'true linux true',
-                           'CONTAINER_HOST': 'unix:///run/service.sock', **self.keys}
+                           'CONTAINER_HOST': 'unix:///run/service.sock',
+                           'FAKE_PLATFORM': json.dumps({
+                               'arch': os.uname().machine, 'kernel': '6.6.87.2',
+                               'security': {'seccompEnabled': True, 'selinuxEnabled': False,
+                                            'apparmorEnabled': False},
+                           }), **self.keys}
 
     def run_offline(self, *args, **env):
         return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='offline',
@@ -377,7 +382,19 @@ class RestrictedTests(WrapperTests):
                 result = run('run', 'x', OPENCODE_CONTAINER_YOLO='1')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(BYPASS, self.agent_create())
-        result = self.run_offline('--container-qualify-probe', OPENCODE_CONTAINER_YOLO='1')
+        for filename in ('qualification_probe.py', 'qualification_runtime.py'):
+            shutil.copyfile(ROOT / 'network' / filename, self.wrapper.parent / 'network' / filename)
+        phase = self.base / ('.opencode-container-qualification-' + 'e' * 32 + '-test') / 'isolated'
+        project, home = phase / 'project', phase / 'home'
+        for directory in (phase.parent, phase, project, home):
+            directory.mkdir(mode=0o700)
+        request = phase / 'input.json'
+        request.write_text('{}')
+        request.chmod(0o600)
+        self.project = project
+        result = self.run_offline('--container-qualify-probe', OPENCODE_CONTAINER_YOLO='1',
+                                  OPENCODE_CONTAINER_STATE_DIR=str(phase / 'state'),
+                                  OPENCODE_CONTAINER_QUALIFICATION_INPUT=str(request), HOME=str(home))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tail(self.agent_create()), ['/usr/bin/python3', '-I',
                                                           '/opt/sandbox-egress/qualification_probe.py', 'probe'])

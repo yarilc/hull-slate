@@ -44,7 +44,8 @@ terminal, regular file, pipe or `/dev/null` (for example a journald socket).
 its output; a failed probe reports `sandbox egress guard probe failed (status N)`.
 The guard revision and required ABI are defined once for Python code in
 `network/revisions.py`; `tests/test_guard.py` checks that the C defines match.
-Native Linux and WSL2 x86_64 are eligible with usable ABI >= 3, standard OCI
+Native Linux and WSL2 x86_64, and Linux aarch64 on Apple Silicon Podman Machine,
+are eligible with a matching guard, usable ABI >= 3, standard OCI
 seccomp and rootless same-host Unix Netavark/Podman >= 4.9. Kernel releases are
 not pinned and stable server versions have no upper bound. SELinux/AppArmor
 enabled status alone is not rejection; compatibility is not guaranteed and
@@ -67,14 +68,28 @@ operations, in this order:
 | Operation | Does | Output |
 | --- | --- | --- |
 | `prepare --mode M --installation I --writable … --mount-target … [provider inputs] --server-version … --backend … --endpoint … --engine …` (platform JSON on stdin) | control preflight, platform check, guard `--probe`; with `--probe --qualification-input F --workspace W`, validates the fixed qualification input | one line: `guard_digest` or `guard_digest token tls` |
-| `start [network inputs] [probe inputs] --session S --guard-digest D` | snapshot, proxy create and start, readiness identity, bounded inspect/exec hardening checks; runs in its own process group | `policy_identity` |
-| `agent-args --installation I --mode M --session S --guard-digest D [probe inputs] -- command…` | restricted options, provider relay mounts and proxy variables, guard entrypoint | NUL-terminated records: option count, options, entrypoint arguments |
+| `start [network inputs] [probe inputs] --session S --guard-digest D` | snapshot, proxy create and start, readiness identity, bounded inspect/exec hardening checks; runs in its own process group. A proxy that exits before readiness stops it at once with the proxy's exit status and the last 20 lines of its output, without control characters | `policy_identity` |
+| `agent-args --installation I --mode M --session S --stage T --guard-digest D [probe inputs] -- command…` | restricted options; staged copies of the guard, resolver configuration and relay modules, mounted `ro,Z`; provider proxy variables; guard entrypoint | NUL-terminated records: option count, options, entrypoint arguments |
 | `stop --session S --deadline SECONDS [--container ID]` | ownership-confirmed proxy recovery (`proxy.id`, or `proxy.pending` with cid, stdout or label) and removal within the remaining shutdown budget; sanitized diagnostics tail | none; warnings on stderr |
 
 The wrapper keeps everything agent-specific and adds it itself:
 - the agent command and approval-bypass arguments;
 - optional-traffic variables and credential forwarding;
 - the state layout and the agent container lifecycle.
+
+`T` is a fresh private directory `.<name>-session.XXXXXXXXXXXX` that the
+wrapper creates beside the release for each restricted launch and removes at
+shutdown. `agent-args` copies into it every release file the session binds,
+checking the guard against the preflight digest, and mounts the copies with a
+private label. The release keeps its own labels, so a release that confined
+containers cannot map or read still runs on SELinux hosts. The copies stay on
+the release's filesystem, where the guard probe has just run, because a
+rootless bind mount keeps its source's `noexec`. The offline qualification
+probe stages its own inputs inside the gate's scratch directory, and the TLS
+fixture proxy runs a staged copy of `qualification_proxy.py` from the session
+directory. On SELinux engines the wrapper labels each new session directory, and
+the gate its scratch directory, with the shared container label, so the proxy
+can read its configuration and write its transport and logs.
 
 On shutdown it terminates an in-flight `start` by process group, removes the agent
 container and then calls `stop` with the seconds left of its 20-second budget.
@@ -109,8 +124,8 @@ disable host policy. Proxy exhaustion never creates an unbounded replacement.
 The static single-threaded bootstrap validates terminal/pipe/file stdio (rejecting
 namespace/process/anonymous-inode handles and O_PATH capabilities) and closes
 all unrelated descriptors, queries ABI, validates private tmpfs roots, sets/checks
-no_new_privs, installs MAKE_SOCK/REFER filesystem rules and an additional native
-x86_64 seccomp filter, then runs the absolute application as its child. It does
+no_new_privs, installs MAKE_SOCK/REFER filesystem rules and an additional seccomp
+filter for the verified x86_64 or aarch64 ABI, then runs the absolute application as its child. It does
 not load shell, interpreter, NSS or dynamic library hooks before confinement.
 Failure exits 78; usage errors exit 64. Diagnostics go to stderr and
 arguments/stdin remain intact.
@@ -165,12 +180,11 @@ an independently audited filter. Keep mandatory per-session refusal on failed en
 
 ## Local installation qualification
 
-After preparing protected code, guard, images and provider inputs, run the
-installed wrapper's `--container-qualify` alone. Guided setup does this before
-activating its candidate. No credential, public provider endpoint, image pull or
-build is required by the gate; necessary images must already be prepared under
-separate maintenance authorization. Direct environment-based invocation remains
-supported after a matching qualification report exists.
+Guided setup qualifies the candidate before activation. A managed restricted
+launch runs the same gate before opening the session if it lacks current
+matching evidence. For diagnostics or a manually prepared installation, invoke
+`--container-qualify` alone. The fixed gate uses protected fixtures and locally
+prepared images. Image pulls and builds require separate maintenance authorization.
 
 The gate uses bounded disposable resources and fixed protected programs. An
 isolated dual-stack bridge hosts controlled TCP/UDP peers; unconfined positive
@@ -179,6 +193,18 @@ and late Unix endpoints, aliases, pair retargeting/publication, descendants,
 alternate families, compat/x32 and asynchronous syscalls are checked alongside
 working loopback, connected pairs and ordinary persistence in both state modes.
 No missing peer, skipped check or unrelated connection error counts as denial.
+
+Offline qualification uses private native scratch storage for its fixed
+container inputs. In every mode, a disposable Unix fixture container running the
+fixed peer program serves the connected stream, seqpacket and datagram
+endpoints in the synthetic workspace. SELinux denies confined containers the
+gate's own host sockets. The fixture therefore runs confined at the shared
+level `s0`, which every container's level dominates. It is the only container
+that relabels the workspace (`rw,z`); the control client and guarded probe
+mount it as relabeled. The gate adds the aliases and the late socket from the
+host. On SELinux hosts Podman labels each fixture container's other disposable
+inputs privately. A peer or Unix fixture startup failure includes bounded
+diagnostics from that fixture when available.
 
 The engine host's IPv6 state is part of the qualification identity. On a kernel
 booted without IPv6 (`ipv6.disable=1`: no `/proc/sys/net/ipv6`, and `AF_INET6`
@@ -212,9 +238,11 @@ Report paths cannot escape via
 symlinks, become application-writable or be repaired recursively.
 
 Ordinary launches require matching evidence and still run all engine/path,
-bootstrap and readiness checks. Reboots and relevant updates require another
-gate; unidentifiable active LSM policy forces one each launch. Failures stay
-closed with `ineligible` or `qualification-required` status. A local pass reports
+bootstrap and readiness checks. The boot ID is part of the fingerprint, so the
+first managed launch after a reboot qualifies the new boot. Concurrent managed
+launches with the same identity share the first reusable report. Unidentifiable
+active LSM policy requires a gate at each launch. Failures stay closed with
+`ineligible` or `qualification-required` status. A local pass reports
 `locally-qualified`, with a visible notice that the combination is not
 release-measured. Only an exact protected entry in `release_acceptance.json`
 permits `release-measured`; the shipped inventory is empty and the gate cannot
@@ -275,7 +303,7 @@ then run `<PREFIX>_MAINTENANCE=1 bash network/build-guard.sh /absolute/installed
 prints the exact name).
 The script uses the prepared immutable toolchain without network, atomically
 installs the static executable and writes its SHA-256 manifest. Startup validates
-trusted ownership/ancestors, digest, executable mode and static x86_64 ELF layout.
+trusted ownership/ancestors, digest, executable mode and static ELF layout for the verified native architecture.
 Builds remain operator maintenance; no compiler or socket is delegated to the agent.
 
 ## Component tests and enforcement evidence

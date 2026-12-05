@@ -349,7 +349,8 @@ static void supervise(char **command, int provider)
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        puts("sandbox-egress-guard " GUARD_REVISION " required-abi=3 uapi=linux-v6.6 seccomp=native-x86_64 mux=2");
+        puts("sandbox-egress-guard " GUARD_REVISION " required-abi=3 uapi=linux-v6.6 seccomp=native-"
+             GUARD_NATIVE_ARCH " mux=2");
         return 0;
     }
     int probe = argc == 2 && strcmp(argv[1], "--probe") == 0;

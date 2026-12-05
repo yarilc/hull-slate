@@ -85,21 +85,19 @@ def module_prefixes(value):
     return list(dict.fromkeys(value))
 
 
-def prefix_config(value, *, catalog):
+def prefix_config(value):
     result = {'base_url': base_url(value['base_url'])}
     if 'addresses' in value:
-        if catalog:
-            raise PolicyError('public catalog profiles cannot declare LAN exceptions')
         result['addresses'] = lan_addresses(value['addresses'])
     return result
 
 
-def upstream(value, *, catalog=False):
+def upstream(value):
     fields(value, ('id', 'ecosystem', 'base_url'), ('addresses', 'module_prefixes', 'artifact_bases', 'layout', 'probe_path', 'sumdb'))
     ecosystem = value['ecosystem']
     if not is_name(value['id']) or not isinstance(ecosystem, str) or ecosystem not in ECOSYSTEMS:
         raise PolicyError('invalid mirror upstream ID or unsupported ecosystem')
-    result = {'id': value['id'], 'ecosystem': ecosystem, **prefix_config(value, catalog=catalog)}
+    result = {'id': value['id'], 'ecosystem': ecosystem, **prefix_config(value)}
     if 'probe_path' in value:
         probe = value['probe_path']
         if not isinstance(probe, str) or not probe or len(probe) > 4096 or probe.startswith('/'):
@@ -111,7 +109,7 @@ def upstream(value, *, catalog=False):
             raise PolicyError('artifact bases must be a bounded list of approved prefixes')
         for entry in records:
             fields(entry, ('base_url',), ('addresses',))
-        artifacts = [prefix_config(entry, catalog=catalog) for entry in records]
+        artifacts = [prefix_config(entry) for entry in records]
         urls = [item['base_url'] for item in artifacts]
         if len(set(urls)) != len(urls) or result['base_url'] in urls:
             raise PolicyError('duplicate artifact prefix')
@@ -137,11 +135,11 @@ def upstream(value, *, catalog=False):
         if ecosystem != 'go':
             raise PolicyError('sumdb requires a Go upstream')
         fields(value['sumdb'], ('base_url',), ('addresses',))
-        result['sumdb'] = prefix_config(value['sumdb'], catalog=catalog)
+        result['sumdb'] = prefix_config(value['sumdb'])
     return result
 
 
-def profile(value, *, catalog=False):
+def profile(value):
     fields(value, ('schema', 'name', 'revision', 'default', 'upstreams'))
     if type(value['schema']) is not int or value['schema'] != 1:
         raise PolicyError('unsupported mirror profile schema')
@@ -151,7 +149,7 @@ def profile(value, *, catalog=False):
     if type(value['default']) is not bool or not isinstance(value['upstreams'], list) or not (
             1 <= len(value['upstreams']) <= MAX_NAMES):
         raise PolicyError('invalid default flag or upstream list')
-    upstreams = [upstream(item, catalog=catalog) for item in value['upstreams']]
+    upstreams = [upstream(item) for item in value['upstreams']]
     if len({item['id'] for item in upstreams}) != len(upstreams):
         raise PolicyError('duplicate mirror upstream ID')
     return {**value, 'upstreams': upstreams}

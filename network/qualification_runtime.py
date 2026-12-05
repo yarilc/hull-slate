@@ -26,16 +26,21 @@ def syscall_denied(number, *args):
     assert libc.syscall(number, *args) == -1 and ctypes.get_errno() == errno.EPERM, (number, ctypes.get_errno())
 
 
-for family in (socket.AF_UNIX, socket.AF_NETLINK, 40, 17, 16, 0x100000001):
-    syscall_denied(41, ctypes.c_ulonglong(family), socket.SOCK_STREAM, 0)
-for number in (425, 426, 427, 438, 0x40000000 | 41):
+native_arch = os.uname().machine
+socket_syscall = {'x86_64': 41, 'aarch64': 198}[native_arch]
+# Linux's AF_VSOCK number is stable even when the image's Python headers omit it.
+for family in (socket.AF_UNIX, socket.AF_NETLINK, 40, socket.AF_PACKET, 0x100000001):
+    syscall_denied(socket_syscall, ctypes.c_ulonglong(family), socket.SOCK_STREAM, 0)
+for number in (425, 426, 427, 438):
     syscall_denied(number, -1, 0, 0, 0, 0, 0)
-# i386 getpid through int 0x80 must be denied regardless of its valid arguments.
-with mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC) as code:
-    code.write(bytes.fromhex('b814000000cd80c3'))
-    fn = ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
-    assert fn() == -errno.EPERM
-    del fn
+if native_arch == 'x86_64':
+    syscall_denied(0x40000000 | socket_syscall, -1, 0, 0, 0, 0, 0)
+    # i386 getpid through int 0x80 must be denied regardless of its valid arguments.
+    with mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC) as code:
+        code.write(bytes.fromhex('b814000000cd80c3'))
+        fn = ctypes.CFUNCTYPE(ctypes.c_int)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
+        assert fn() == -errno.EPERM
+        del fn
 for typ in (socket.SOCK_DGRAM, socket.SOCK_RAW, socket.SOCK_STREAM | 0x100):
     denied(lambda: socket.socketpair(socket.AF_UNIX, typ))
 for typ in (socket.SOCK_STREAM, socket.SOCK_SEQPACKET):
@@ -109,7 +114,7 @@ for typ in (socket.SOCK_STREAM, socket.SOCK_SEQPACKET):
 denied(lambda: os.link('/workspace/external.sock', '/workspace/linked-host.sock'), errno.EACCES)
 denied(lambda: os.rename('/workspace/external.sock', '/workspace/renamed-host.sock'), errno.EACCES)
 # Kernel int truncation must not authorize AF_UNIX through high argument bits.
-fd = libc.syscall(41, ctypes.c_ulonglong((1 << 32) | socket.AF_INET), socket.SOCK_STREAM, 0)
+fd = libc.syscall(socket_syscall, ctypes.c_ulonglong((1 << 32) | socket.AF_INET), socket.SOCK_STREAM, 0)
 assert fd >= 0, ctypes.get_errno()
 os.close(fd)
 # Descendants and threads retain the filter and no_new_privs cannot be unset.
@@ -134,7 +139,7 @@ class Program(ctypes.Structure):
 allow = (Filter * 1)(Filter(6, 0, 0, 0x7fff0000))
 program = Program(1, allow)
 assert libc.prctl(22, 2, ctypes.byref(program), 0, 0) == 0
-syscall_denied(41, socket.AF_UNIX, socket.SOCK_STREAM, 0)
+syscall_denied(socket_syscall, socket.AF_UNIX, socket.SOCK_STREAM, 0)
 # Neither user/network namespaces nor a mount operation may remove the boundary.
 namespace = subprocess.run(['unshare', '--user', '--map-root-user', '--net',
                             sys.executable, '-I', '-c', child_script], capture_output=True, text=True)
@@ -170,6 +175,10 @@ def no_direct_route(ipv6):
 
 
 no_direct_route(config['ipv6'])
+# This also covers machine-specific gateway addresses, including services on
+# the Mac side of the VM that have no fixed IP or well-known listening port.
+interfaces = [line.partition(':')[0].strip() for line in Path('/proc/net/dev').read_text().splitlines()[2:]]
+assert interfaces == ['lo'], ('unexpected interface in restricted session', interfaces)
 for target in ('1.1.1.1', '192.168.1.1', '169.254.169.254',
                'host.containers.internal', 'host.docker.internal'):
     try:

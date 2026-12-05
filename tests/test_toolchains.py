@@ -83,6 +83,8 @@ class Engine:
         # The check engine: readiness answer, and the default seccomp profile path.
         self.engine_ready = 'true'
         self.seccomp = ''
+        self.selinux = 'false'
+        self.selinux_status = 0
 
     def helper(self, inner):
         """podman inside a store helper container."""
@@ -116,7 +118,13 @@ class Engine:
             else:
                 status, error = 125, 'Error: template: ps:1:24: cannot index slice/array with type string'
         elif args[:1] == ['info']:
-            output = self.seccomp + '\n'
+            if '.Host.Security.SELinuxEnabled' in args[-1]:
+                status = self.selinux_status
+                output = self.selinux + ('\n' if self.selinux and not self.selinux.endswith('\n') else '')
+            elif '.Host.Arch' in args[-1]:
+                output = f'true linux {os.uname().machine} false\n'
+            else:
+                output = self.seccomp + '\n'
         elif args[:1] == ['volume'] or args[:1] == ['rm']:
             pass
         elif args[:2] == ['run', '--detach']:
@@ -661,19 +669,6 @@ class ToolchainTests(unittest.TestCase):
         lines, _ = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION))
         self.assertIn(('store', str(self.library / '.images')), lines)
 
-    def test_catalog_refuses_local_images(self):
-        catalog = self.base / 'catalog'
-        catalog.mkdir()
-        (catalog / 'db.json').write_text(json.dumps({
-            'schema': 2, 'name': 'db', 'version': '1', 'check': ['true'], 'default': False,
-            'images': [{'local': 'sha256:' + 'c' * 64, 'name': 'localhost/db:1'}]}))
-        with self.assertRaises(common.SetupError) as raised:
-            toolchains.catalog(catalog)
-        self.assertIn('names a local image', str(raised.exception))
-        (catalog / 'db.json').write_text(json.dumps({
-            'schema': 2, 'name': 'db', 'version': '1', 'check': ['true'], 'default': False, 'images': [DIGEST]}))
-        self.assertEqual(toolchains.catalog(catalog)['db']['images'], [{'image': DIGEST}])
-
     def test_schema_two_recipe_with_target(self):
         source = self.archive_source(tool_archive(), strip_components=1, target='opt/tool')
         self.add(schema=2, sources=[source], path=['opt/tool/bin'])
@@ -858,65 +853,28 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(self.leftovers(), [])
         self.assertFalse((self.library / 'tool').exists())
 
-    # Release catalog
+    # File-only add and listing
 
-    def catalog_recipe(self, toolchain='tool', **values):
-        recipe = {'schema': 2, 'name': toolchain, 'version': '1.0',
-                  'sources': [{'image': DIGEST, 'path': '/opt/' + toolchain}],
-                  'path': ['bin'], 'env': {}, 'check': [toolchain], 'default': False}
-        recipe.update(values)
-        return recipe
-
-    def use_catalog(self, *recipes):
-        directory = self.base / 'catalog'
-        directory.mkdir()
-        for recipe in recipes:
-            (directory / (recipe['name'] + '.json')).write_text(json.dumps(recipe))
-        patcher = patch.object(toolchains, 'CATALOG', directory)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_add_by_catalog_name(self):
-        self.engine.image_tar = tool_archive(prefix='tool')
-        self.use_catalog(self.catalog_recipe(), self.catalog_recipe('other'))
-        toolchains.add(self.library, 'tool', self.env)
-        self.assertTrue((self.library / 'tool/bin/tool').is_file())
-        self.assertIn(['cp', 'c' * 64 + ':/opt/tool', '-'], self.engine.calls)
-        self.assertEqual([item['name'] for item in self.index()['toolchains']], ['tool'])
-
-    def test_unknown_catalog_name_fetches_nothing(self):
-        self.use_catalog(self.catalog_recipe(), self.catalog_recipe('other'))
+    def test_add_treats_bare_name_as_file_path_without_fetching(self):
         with self.assertRaises(common.SetupError) as raised:
-            toolchains.add(self.library, 'tol', self.env)
-        self.assertIn('No catalog recipe named tol; available: other, tool', str(raised.exception))
+            toolchains.add(self.library, 'java21', self.env)
+        self.assertIn('is inside ' + str(self.cwd), str(raised.exception))
+        with self.assertRaises(common.SetupError) as raised:
+            toolchains.add(self.library, str(self.base / 'missing.json'), self.env)
+        self.assertIn('Cannot read toolchain recipe', str(raised.exception))
         self.assertEqual(self.engine.calls, [])
         self.assertFalse(self.library.exists())
 
-    def test_list_shows_available_catalog_recipes(self):
-        self.engine.image_tar = tool_archive(prefix='tool')
-        self.use_catalog(self.catalog_recipe(), self.catalog_recipe('other', version='2.0', requires=['tool']))
-        toolchains.add(self.library, 'tool', self.env)
+    def test_list_shows_only_installed_toolchains(self):
         lines = toolchains.listing(self.library, self.env)
+        self.assertEqual(lines, ['Toolchain library: ' + str(self.library), 'No toolchains are installed.'])
+        self.assertEqual(self.engine.calls, [])
+        self.assertFalse(self.library.exists())
+        self.add(version='1.0', default=False)
+        lines = toolchains.listing(self.library, self.env)
+        self.assertEqual(len(lines), 2, lines)
         self.assertEqual(lines[0], 'Toolchain library: ' + str(self.library))
         self.assertTrue(lines[1].startswith('tool\t1.0\tdefault=no\t'), lines)
-        self.assertEqual(lines[2:], ['Available in the catalog (add <name>):',
-                                     'other\t2.0\tdefault=no\trequires=tool\tavailable'])
-
-    def test_catalog_accepts_only_pinned_remote_sources(self):
-        cases = {
-            'tag-only image': {'sources': [{'image': 'docker.io/library/example:1', 'path': '/opt/tool'}]},
-            'plain HTTP URL': {'sources': [{'url': 'http://example.org/t.tar', 'sha256': 'a' * 64}]},
-            'URL without SHA-256': {'sources': [{'url': 'https://example.org/t.tar'}]},
-            'local archive': {'sources': [{'archive': '/srv/t.tar', 'sha256': 'a' * 64}]},
-            'name differs from the file': {'name': 'renamed'},
-        }
-        for index, (label, values) in enumerate(cases.items()):
-            with self.subTest(label=label):
-                directory = self.base / ('catalog-' + str(index))
-                directory.mkdir()
-                (directory / 'tool.json').write_text(json.dumps(self.catalog_recipe(**values)))
-                with self.assertRaises(common.SetupError):
-                    toolchains.catalog(directory)
 
     # Recipe location
 
@@ -967,14 +925,6 @@ class ToolchainTests(unittest.TestCase):
     def test_local_archive_in_the_workspace_is_accepted(self):
         recipe = self.project_recipe('recipes/java.json', archive_inside=True)
         toolchains.add(self.library, str(recipe), self.env)
-        self.assertTrue((self.library / 'tool/bin/tool').is_file())
-
-    def test_catalog_recipes_are_not_location_checked(self):
-        # The release catalog may lie below the current directory, as in a checkout.
-        self.engine.image_tar = tool_archive(prefix='tool')
-        self.use_catalog(self.catalog_recipe())
-        os.chdir(self.base)
-        toolchains.add(self.library, 'tool', self.env)
         self.assertTrue((self.library / 'tool/bin/tool').is_file())
 
     def test_saved_worktree_scope_is_read_from_the_release(self):
@@ -1079,30 +1029,10 @@ class ToolchainTests(unittest.TestCase):
         self.assertIn(str(self.cwd / 'C:\\Work\\recipes\\java.json'), str(raised.exception))
         mounts.assert_not_called()
 
-    def test_release_catalog_is_pinned_and_installed(self):
-        directory = ROOT / 'setup/toolchain-catalog'
-        files = sorted('setup/toolchain-catalog/' + path.name for path in directory.glob('*.json'))
-        self.assertTrue(files)
-        # Every recipe in the directory reaches releases and the Windows installed copy.
-        self.assertEqual(sorted(common.TOOLCHAIN_CATALOG), files)
-        self.assertLessEqual(set(common.TOOLCHAIN_CATALOG), set(common.MANIFEST))
-        recipes = toolchains.catalog(directory)
-        self.assertEqual(sorted(recipes), sorted(Path(name).stem for name in files))
-        for toolchain, recipe in recipes.items():
-            for source in recipe['sources']:
-                with self.subTest(toolchain=toolchain, source=source):
-                    if 'image' in source:
-                        self.assertRegex(source['image'], r'@sha256:[a-f0-9]{64}$')
-                    else:
-                        self.assertTrue(source['url'].startswith('https://'))
-                        self.assertRegex(source['sha256'], r'^[a-f0-9]{64}$')
-        expected_registries = {'go': ['go'], 'maven3.9': ['maven-central'], 'python3.13': ['pypi'],
-                               'node24': ['npm'], 'rust': ['crates-io']}
-        for toolchain, registries in expected_registries.items():
-            with self.subTest(catalog_mirror=toolchain):
-                self.assertEqual(recipes[toolchain].get('registries'), registries)
-                self.assertTrue(any('--container-mirror' in note for note in recipes[toolchain]['notes']))
-                self.assertFalse(any('use an unrestricted session' in note for note in recipes[toolchain]['notes']))
+    def test_release_has_no_bundled_toolchain_catalog(self):
+        self.assertFalse((ROOT / 'setup/toolchain-catalog').exists())
+        self.assertFalse(hasattr(common, 'TOOLCHAIN_CATALOG'))
+        self.assertFalse(any(path.startswith('setup/toolchain-catalog/') for path in common.MANIFEST))
 
     # Verification
 
@@ -1270,14 +1200,14 @@ class ToolchainTests(unittest.TestCase):
     def test_add_command_prints_mirror_profiles_and_notes(self):
         source = self.archive_source(tool_archive(), strip_components=1)
         recipe = self.recipe(schema=2, name='guided', sources=[source], registries=['maven-central'],
-                             notes=['Enable Maven Central with --container-mirror add maven-central.'])
+                             notes=['Enable Maven Central with --container-mirror add <profile.json>.'])
         output = io.StringIO()
         with patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(output):
             toolchains.main(['add', str(recipe)])
         printed = output.getvalue()
         self.assertIn('Added toolchain guided to ', printed)
         self.assertIn('Mirror profiles: maven-central', printed)
-        self.assertIn('Note: Enable Maven Central with --container-mirror add maven-central.', printed)
+        self.assertIn('Note: Enable Maven Central with --container-mirror add <profile.json>.', printed)
 
     def test_launch_env_rejects_xdg_variables_in_the_index(self):
         # A wrapper may place its state with XDG variables; Podman keeps the last
@@ -1367,6 +1297,155 @@ class ToolchainTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 
+    def test_launch_env_labels_only_a_library_it_creates_on_selinux_engines(self):
+        # support-enforcing-selinux-sessions, design D5: an SELinux launch labels a
+        # library it creates before its index exists; an existing one is checked
+        # by the launcher, never relabeled here.
+        tools = self.base / 'tools'
+        tools.mkdir()
+        log = self.base / 'chcon.log'
+        (tools / 'chcon').write_text('#!/bin/sh\n'
+                                     'for last; do :; done\n'
+                                     'if [ -e "$last/index.json" ]; then state=indexed; else state=empty; fi\n'
+                                     'echo "$* $state" >> "$CHCON_LOG"\n'
+                                     '[ -z "$CHCON_FAIL" ] || { echo "chcon: Operation not supported" >&2; exit 1; }\n')
+        (tools / 'chcon').chmod(0o755)
+        env = {'HOME': self.env['HOME'], 'PATH': f'{tools}:{os.environ["PATH"]}', 'CHCON_LOG': str(log)}
+
+        def launch(library, *options, **extra):
+            return subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
+                                   '--library', str(library), '--avoid', str(self.base / 'workspace'), *options],
+                                  capture_output=True, text=True, env=env | extra)
+
+        def labeled():
+            return log.read_text().splitlines() if log.exists() else []
+
+        result = launch(self.library, '--selinux')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(labeled(), [f'-t container_file_t -l s0 -- {self.library} empty'])
+        self.assertTrue((self.library / 'index.json').is_file())
+        self.assertEqual(launch(self.library, '--selinux').returncode, 0)
+        self.assertEqual(len(labeled()), 1)
+        unlabeled = self.base / 'unlabeled'
+        self.assertEqual(launch(unlabeled).returncode, 0)
+        self.assertEqual(len(labeled()), 1)
+        refused = self.base / 'refused'
+        result = launch(refused, '--selinux', CHCON_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Operation not supported', result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse((refused / 'index.json').exists())
+
+    def test_add_and_verify_respect_selinux_labels(self):
+        # support-selinux-toolchains-and-ca, design D1: add labels only a new
+        # library while empty; add and verify refuse existing unlabeled libraries
+        # before any fetch or container operation and never relabel them.
+        self.engine.selinux = 'true'
+        recipe = self.recipe()
+        labeled = []
+        accessible = set()
+
+        def fake_accessible(path):
+            return Path(path).resolve() in accessible
+
+        def fake_label(path, *, recursive=False):
+            path = Path(path).resolve()
+            self.assertFalse(recursive)
+            self.assertEqual(list(path.iterdir()), [])
+            labeled.append(path)
+            accessible.add(path)
+
+        with patch.object(toolchains, 'container_accessible', side_effect=fake_accessible), \
+                patch.object(toolchains, 'label_for_containers', side_effect=fake_label):
+            # New library created by add gets the shared label while empty.
+            toolchains.add(self.library, str(recipe), self.env)
+            self.assertEqual(labeled, [self.library.resolve()])
+            # Re-adding and verifying a labeled library calls no chcon.
+            toolchains.add(self.library, str(recipe), self.env)
+            toolchains.verify(self.library, 'tool', self.env)
+            self.assertEqual(labeled, [self.library.resolve()])
+
+            # Existing unlabeled library is refused before any fetch or check,
+            # with platform-aware setup and chcon guidance.
+            unlabeled = self.base / 'unlabeled lib'
+            unlabeled.mkdir(mode=0o700)
+            for label_case, extra_env, expected_hint in (
+                ('linux', {}, 'run --container-setup, or label it with: '),
+                ('macos', {'WRAPPER_MACOS_INSTALLATION': '/guest/install'},
+                 f'run {PROFILE.wrapper} --container-setup from its checkout on the Mac, or label it inside the machine (podman machine ssh) with: '),
+                ('windows', {common.WINDOWS_ENTRY: '/mnt/c/win'},
+                 f'run {PROFILE.name}.ps1 --container-setup from Windows, or label it with: '),
+            ):
+                with self.subTest(case=label_case):
+                    self.engine.calls.clear()
+                    with self.assertRaises(common.SetupError) as raised:
+                        toolchains.add(unlabeled, str(recipe), self.env | extra_env)
+                    message = str(raised.exception)
+                    self.assertIn(f'toolchain library has no container label on this SELinux host: {unlabeled.resolve()}',
+                                  message)
+                    self.assertIn(expected_hint, message)
+                    self.assertIn(f"chcon -R -t container_file_t -l s0 -- '{unlabeled.resolve()}'", message)
+                    self.assertEqual(self.engine.calls, [['info', '--format', '{{.Host.Security.SELinuxEnabled}}']])
+                    self.assertEqual(list(unlabeled.iterdir()), [])
+            self.engine.calls.clear()
+            with self.assertRaises(common.SetupError) as raised:
+                toolchains.verify(unlabeled, None, self.env)
+            self.assertIn('has no container label on this SELinux host', str(raised.exception))
+            self.assertEqual(self.engine.calls, [['info', '--format', '{{.Host.Security.SELinuxEnabled}}']])
+            self.assertEqual(labeled, [self.library.resolve()])
+
+            # Existing fixed-context / accessible library is accepted with no chcon.
+            accessible.add(unlabeled.resolve())
+            toolchains.add(unlabeled, str(recipe), self.env)
+            self.assertEqual(labeled, [self.library.resolve()])
+
+        # A failing chcon on a newly created library removes the empty directory
+        # before any fetch or container operation.
+        failing = self.base / 'failing-library'
+        self.engine.calls.clear()
+        with patch.object(toolchains, 'container_accessible', return_value=False), \
+                patch.object(toolchains, 'label_for_containers', side_effect=common.SetupError('chcon: denied')):
+            with self.assertRaisesRegex(common.SetupError, 'chcon: denied'):
+                toolchains.add(failing, str(recipe), self.env)
+        self.assertFalse(failing.exists())
+        self.assertEqual(self.engine.calls, [['info', '--format', '{{.Host.Security.SELinuxEnabled}}']])
+
+        # Unverifiable SELinux state fails before creating the library.
+        invalid = self.base / 'invalid-selinux-library'
+        for bad_value, bad_status in (('', 0), ('yes', 0), ('true\ntrue', 0), ('true', 1)):
+            with self.subTest(value=bad_value, status=bad_status):
+                self.engine.selinux = bad_value
+                self.engine.selinux_status = bad_status
+                with self.assertRaisesRegex(common.SetupError, 'unverifiable SELinux state'):
+                    toolchains.add(invalid, str(recipe), self.env)
+                self.assertFalse(invalid.exists())
+
+        # With SELinux disabled, neither container_accessible nor chcon is called.
+        self.engine.selinux = 'false'
+        self.engine.selinux_status = 0
+        disabled = self.base / 'disabled-selinux-library'
+        with patch.object(toolchains, 'container_accessible', side_effect=AssertionError('unexpected check')), \
+                patch.object(toolchains, 'label_for_containers', side_effect=AssertionError('unexpected chcon')):
+            toolchains.add(disabled, str(recipe), self.env)
+            toolchains.verify(disabled, 'tool', self.env)
+
+    def test_list_remove_and_verify_do_not_create_a_missing_library(self):
+        missing = self.base / 'missing-library'
+        self.engine.calls.clear()
+        lines = toolchains.listing(missing, self.env)
+        self.assertFalse(missing.exists())
+        self.assertEqual(self.engine.calls, [])
+        self.assertIn('No toolchains are installed.', lines)
+        with self.assertRaisesRegex(common.SetupError, 'toolchain is not installed: tool'):
+            toolchains.remove(missing, 'tool', self.env)
+        self.assertFalse(missing.exists())
+        with self.assertRaisesRegex(common.SetupError, 'toolchain is not installed: tool'):
+            toolchains.verify(missing, 'tool', self.env)
+        self.assertFalse(missing.exists())
+        toolchains.verify(missing, None, self.env)
+        self.assertFalse(missing.exists())
+        self.assertEqual(self.engine.calls, [])
+
     def test_base_reference(self):
         self.assertRegex(BASE, r'^\S+@sha256:[a-f0-9]{64}$')
         fake = self.base / 'release'
@@ -1375,6 +1454,118 @@ class ToolchainTests(unittest.TestCase):
             (fake / 'Containerfile').write_text(text)
             with self.subTest(text=text), self.assertRaises(common.SetupError):
                 toolchains.base_reference(fake)
+
+    # Host-persisted toolchain recipes & restore (persist-sandbox-data-on-host)
+
+    def test_host_recipe_snapshot_saved_on_add_deleted_on_remove_and_unchanged_on_failure(self):
+        host_root = self.base / 'host-sandboxes'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        recipes = host_root / 'shared' / 'toolchains'
+        # Failed add (bad check command) writes no snapshot.
+        self.engine.check_status = 1
+        bad = self.recipe(name='broken', check=['broken'])
+        with self.assertRaises(common.SetupError):
+            toolchains.add(self.library, bad, env)
+        self.assertFalse((recipes / 'broken.json').exists())
+        self.engine.check_status = 0
+        # Successful add persists canonical schema-2 recipe JSON with mode 0600 (including image-only recipes).
+        archive_recipe = self.recipe(name='java', version='21.0', env={'JAVA_HOME': {'toolchain': ''}},
+                                     archive_bytes=tool_archive(command='java'), check=['java'])
+        toolchains.add(self.library, archive_recipe, env)
+        snapshot = recipes / 'java.json'
+        self.assertTrue(snapshot.is_file())
+        self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
+        parsed = json.loads(snapshot.read_text())
+        self.assertEqual(parsed['schema'], 2)
+        self.assertEqual(parsed['name'], 'java')
+        self.assertIn('sources', parsed)
+        # Image-only recipe serializes image references as strings so validate_recipe accepts it cleanly.
+        img_recipe = self.image_recipe(name='db')
+        toolchains.add(self.library, img_recipe, env)
+        img_snapshot = recipes / 'db.json'
+        self.assertTrue(img_snapshot.is_file())
+        toolchains.validate_recipe(json.loads(img_snapshot.read_text()))
+        # Remove deletes the snapshot.
+        toolchains.remove(self.library, 'db', env)
+        self.assertFalse(img_snapshot.exists())
+        toolchains.remove(self.library, 'java', env)
+        self.assertFalse(snapshot.exists())
+
+    def test_restore_dependency_order_single_target_skip_and_missing_local_archive(self):
+        host_root = self.base / 'host-restore'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        # Install java, maven (requires java), and solo (independent).
+        java_recipe = self.recipe(name='java', env={'JAVA_HOME': {'toolchain': ''}},
+                                  archive_bytes=tool_archive(command='java'), check=['java'])
+        maven_recipe = self.recipe(name='maven', requires=['java'], env={},
+                                   archive_bytes=tool_archive(command='mvn'), check=['mvn'])
+        solo_recipe = self.recipe(name='solo', env={},
+                                  archive_bytes=tool_archive(command='solo'), check=['solo'])
+        toolchains.add(self.library, java_recipe, env)
+        toolchains.add(self.library, maven_recipe, env)
+        toolchains.add(self.library, solo_recipe, env)
+        # Simulate fresh Podman Machine: wipe guest library completely.
+        shutil.rmtree(self.library)
+        self.assertFalse(self.library.exists())
+        # Single-target restore of maven restores java first, then maven, and does NOT install solo.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = toolchains.restore(self.library, 'maven', env)
+        self.assertEqual(status, 0)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['java', 'maven'])
+        self.assertLess(out.getvalue().index('Restored toolchain java'),
+                        out.getvalue().index('Restored toolchain maven'))
+        # Full restore skips already-installed java/maven and installs solo.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = toolchains.restore(self.library, None, env)
+        self.assertEqual(status, 0)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['java', 'maven', 'solo'])
+        self.assertIn('Skipped toolchain java', out.getvalue())
+        self.assertIn('Restored toolchain solo', out.getvalue())
+        # Missing local archive for java causes java and dependent maven to fail while independent solo still restores.
+        shutil.rmtree(self.library)
+        java_archive = Path(json.loads((host_root / 'shared/toolchains/java.json').read_text())['sources'][0]['archive'])
+        java_archive.unlink()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = toolchains.restore(self.library, None, env)
+        self.assertEqual(status, 1)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['solo'])
+        self.assertIn('local archive not found', err.getvalue())
+        self.assertIn('required toolchain failed to restore: java', err.getvalue())
+
+    def test_restore_rejects_untrusted_symlink_or_mismatched_saved_recipes(self):
+        host_root = self.base / 'host-bad-recipes'
+        recipes = host_root / 'shared' / 'toolchains'
+        recipes.mkdir(mode=0o700, parents=True)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        # Empty directory reports no saved recipes cleanly; named request fails.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(toolchains.restore(self.library, None, env), 0)
+        self.assertIn('No saved toolchain recipes', out.getvalue())
+        with self.assertRaisesRegex(common.SetupError, 'saved toolchain recipe is not found'):
+            toolchains.restore(self.library, 'missing', env)
+        # Filename mismatch rejected before any fetch.
+        good_data = {'schema': 2, 'name': 'realname', 'version': '1.0',
+                     'sources': [{'url': 'https://example.test/a.tar', 'sha256': 'a' * 64}],
+                     'check': ['tool'], 'default': False}
+        bad_file = recipes / 'othername.json'
+        bad_file.write_text(json.dumps(good_data))
+        bad_file.chmod(0o600)
+        with self.assertRaisesRegex(common.SetupError, 'does not match its name'):
+            toolchains.restore(self.library, None, env)
+        bad_file.unlink()
+        # Symlinked recipe file rejected before any fetch.
+        outside = self.base / 'outside-recipe.json'
+        outside.write_text(json.dumps(good_data))
+        outside.chmod(0o600)
+        (recipes / 'realname.json').symlink_to(outside)
+        with self.assertRaisesRegex(common.SetupError, 'regular file'):
+            toolchains.restore(self.library, None, env)
 
 
 if __name__ == '__main__':

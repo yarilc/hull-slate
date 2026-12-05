@@ -1,28 +1,35 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `sandbox-container` at tag `sandbox-ref-38`
+It is copied unchanged from `sandbox-container` at tag `sandbox-ref-59`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
 
 Setup is the mandatory first step for new users. Run
 `bash ./opencode-container.sh --container-setup` from a reviewed checkout,
-as the non-root Linux/WSL user who will use the sandbox. Podman and its rootless
-dependencies must already be installed. Host Python 3, Bash and GNU coreutils
+as the non-root Linux/WSL user who will use the sandbox. On desktop, follow
+the [macOS guide](macos.md) or the [Windows guide](windows.md). Podman and its
+rootless dependencies must already be installed. Host Python 3, Bash and GNU coreutils
 are also required. Setup needs terminal stdin/stdout; redirected answers and
 combinations with launch flags or OpenCode arguments are rejected. Help is always
 available through `--container-help` without loading preferences or using Podman.
 
 ## Choices and preparation
 
-The prompts cover network access (`provider`, `mirror`, `offline`, or
+Basic setup uses provider networking and asks you to choose `anthropic`,
+`openai`, `openrouter` or `opencode-zen`. The first run requires an explicit
+choice. On rerun or after desktop recovery, Enter keeps a compatible saved
+method. Setup records it when the release activates and prints credential
+guidance for that provider.
+
+Advanced setup prompts cover network access (`provider`, `mirror`, `offline`, or
 `unrestricted`), the API-key authentication method for online
 use, shared/fresh isolated state, permission bypass, worktree scope,
 host CA trust, installation/command paths and the Podman endpoint. The methods
 `anthropic`, `openai`, `openrouter` and `opencode-zen` select the protected
 profiles `anthropic-api`, `openai-api`, `openrouter-api` and `opencode-zen`
-from the packaged policy. Setup never asks for the key itself. First-run setup
+from the packaged policy. Setup never asks for the key itself. First-run advanced setup
 defaults to provider mode with the `anthropic` method, shared state,
 ordinary OpenCode permissions, current workspace only and CA trust off.
 Accept defaults with Enter; invalid choices are requested again. Existing saved
@@ -36,8 +43,7 @@ selects `provider`, never the saved mode; remove the override to use the saved
 choice. Offline and mirror modes cannot reach any model provider.
 
 Offline, mirror and provider networking need a same-host Unix
-Podman service. Before the network question, setup checks, without changing
-anything, whether a service answers at `CONTAINER_HOST`, at the saved endpoint
+Podman service. Before the advanced network question, setup checks whether a service answers at `CONTAINER_HOST`, at the saved endpoint
 or at the default endpoint. It also checks whether a usable systemd user manager
 (`systemctl --user show-environment`) could start the user `podman.socket`.
 
@@ -45,7 +51,7 @@ In a Podman machine distribution on WSL both checks succeed only inside the
 PID and mount namespaces of the machine's systemd, where the Windows entry runs
 setup ([Windows with Podman machine](#windows-with-podman-machine)). In a plain
 `wsl.exe` shell of that distribution neither succeeds. When neither check
-succeeds, setup offers only unrestricted networking:
+succeeds, advanced setup offers only unrestricted networking:
 
 - it explains why, and asks `Continue with unrestricted networking?`, which
   defaults to no;
@@ -61,9 +67,9 @@ then rerun setup:
 - or set `CONTAINER_HOST` to the `unix://` endpoint of an existing same-host
   service.
 
-After the worktree question, setup asks for the agent budgets and lifetime:
-`Agent memory limit` (default `4g`), `Agent CPU limit` (default `2`),
-`Agent process limit` (default `512`) and `Session lifetime in seconds, 0
+Both setup modes ask for the agent budgets. Advanced setup also asks for the session lifetime:
+`Agent memory limit` (default `6g`), `Agent CPU limit` (default `4`),
+`Agent process limit` (default `1024`) and `Session lifetime in seconds, 0
 disables` (default `0`). Invalid answers are explained and asked again; `0`,
 `-1`, `max` and unitless memory are rejected, so a budget cannot be disabled.
 The setup plan lists the values. They are saved in schema 3 preferences and
@@ -139,9 +145,10 @@ this guarantee; use offline mode if the stronger boundary is required until a
 compatible candidate passes. Existing maintenance consent and rollback remain
 in force.
 
-Restricted modes admit native Linux and WSL2 x86_64 with usable Landlock ABI >= 3,
-rootless same-host Unix Netavark/Podman >= 4.9 and standard OCI seccomp, followed
-by mandatory local qualification. There are no exact kernel pins or server upper
+Restricted modes require a native x86_64 or aarch64 Linux engine, including
+WSL2 and the Apple Silicon Podman Machine guest, usable Landlock ABI >= 3,
+rootless same-host Unix Netavark/Podman >= 4.9 and standard OCI seccomp.
+Setup verifies platform support and runs local qualification. There are no exact kernel pins or server upper
 bounds. Enabled SELinux/AppArmor is permitted without guaranteeing compatibility;
 denials stop preparation while policies stay active. Setup diagnoses missing
 Podman, UID/GID mappings/helpers, runtime directories and unsupported engines.
@@ -165,7 +172,7 @@ launch name it, and setup continues without asking. Without `pids`, the process
 budget falls back to a per-session process rlimit at the saved value, set by
 the session's first process, when the engine kernel
 (`podman info --format '{{.Host.Kernel}}'`) is Linux 5.14 or later. The plan then prints
-`agent process budget enforced through the process rlimit (512 tasks of the session user, threads included)`,
+`agent process budget enforced through the process rlimit (1024 tasks of the session user, threads included)`,
 and the smoke compares the effective `Max processes` with the saved budget. On
 older or unrecognized kernels the plan line names the reason the fallback was
 not applied. Enforced budgets are still verified exactly, unenforced ones must
@@ -189,16 +196,12 @@ can invoke `--container-qualify` alone with their existing explicit environment
 configuration; this command never starts an ordinary OpenCode session or grants
 maintenance. Help and unrestricted launches do not require a report.
 
-The toolchain library (`adopt-sandbox-ref-16`, updated in `adopt-sandbox-ref-36`)
-changes the wrapper and adds `setup/toolchains.py`, `setup/engine.py` and
-`setup/toolchain-catalog/` to the installed and qualified code, so rerun
-`--container-setup` after upgrading. Setup does not manage toolchains: the
-operator adds them with `--container-toolchain` (by catalog name or operator
-recipe path), and every session mounts the library read-only at `/toolchains`
-(see the README "Toolchains" section). `--container-toolchain add` pulls
-digest-pinned images and downloads SHA-256-pinned HTTPS archives without
-maintenance consent, because it runs no code while fetching; it never builds an
-image, and image builds keep requiring `OPENCODE_CONTAINER_MAINTENANCE=1`.
+Operator toolchains are mounted read-only at `/toolchains`. Install one with
+`--container-toolchain add <recipe.json>` from a
+[standalone toolchain repository](toolchains.md#standalone-toolchain-repositories)
+or an operator-owned location. The command pulls digest-pinned images and
+downloads SHA-256-pinned HTTPS archives. Building images requires
+`OPENCODE_CONTAINER_MAINTENANCE=1`.
 After it selects a new release, setup reruns the check of each installed
 toolchain verified on another base image, with the new runtime image, and
 prints `Re-verifying toolchains checked on another base image`; a failed check
@@ -293,20 +296,20 @@ argument):
 
 ```bash
 opencode-container --container-mirror list
-opencode-container --container-mirror add rocky9
 opencode-container --container-mirror add ~/mirrors/company.json
-opencode-container --container-mirror verify rocky9
-opencode-container --container-mirror remove rocky9
+opencode-container --container-mirror verify company
+opencode-container --container-mirror remove company
 ```
 
-The profile library is shared by all wrappers at
-`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors`. On Windows the managed
-launcher uses that directory inside Podman Machine. A catalog name refers to a
-profile under the protected release's `setup/mirror-catalog/`.
+The shared profile library is
+`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors` on native Linux and
+`shared/mirrors` under the verified desktop host sandbox root. Supply an
+explicit profile JSON path from a protected location. Reviewed profiles live
+in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `sandbox-ref-38` with
-`opencode-container --container-setup` on Linux or WSL, or
-`opencode-container.ps1 --container-setup` on Windows. To refresh the managed
+Refresh installations adopting `sandbox-ref-59` with
+`opencode-container --container-advanced-setup` on Linux, WSL or macOS, or
+`opencode-container.ps1 --container-advanced-setup` on Windows. To refresh the managed
 Windows command from a checkout, run `.\opencode-container.ps1 --container-install`.
 Approve the prepared image refresh so the installed release and proxy image
 use the new mirror code and setup qualifies them together. Older releases
@@ -325,8 +328,8 @@ standalone WSL, keep these files in native protected storage outside the
 workspace and state mounts, including the parent workspace when worktree scope
 is selected. Through the Windows entry, operator profile files may also live on
 a local Windows drive outside the workspace, widened worktree, state and
-Windows entry directories; the installed library itself always stays in
-protected native storage inside the Podman machine. A profile contains only
+Windows entry directories. The desktop entry stores the installed library
+under the verified host sandbox root. A profile contains only
 routing information.
 
 In a mirror-enabled session (`mirror` or `provider` mode), installed profiles
@@ -350,18 +353,12 @@ registered images with `--pull=never`; `--network=none` blocks mirror access.
 For a split RPM repository, append the entire upstream base path to the mirror
 URL so relative RPM paths remain inside the approved local upstream route.
 
-The catalog ships Rocky Linux 9 x86_64 BaseOS, AppStream and Extras under
-`rocky9`, and Amazon Linux `2023.12.20261120` on x86_64 under `al2023` (use the
-`core` local route with the `/al2023/core/guids/<guid>/x86_64/` path from its
-catalog `base_url`).
-
-The public language profiles `maven-central`, `pypi`, `npm` and `crates-io`
-are opt-in. Install the desired profiles with `--container-mirror add <name>`
-and probe them with `--container-mirror verify <name>`. The corresponding
-language toolchain recipes suggest their mirror names in `registries`.
-Re-add an installed catalog recipe with `--container-toolchain add <name>`
-to refresh its suggestions and notes. The add command prints both, and the
-generated `/toolchains/toolchains.md` includes the client guidance.
+The standalone toolchain repositories include profiles for Rocky Linux,
+Amazon Linux, Maven Central, PyPI, npm and crates.io. Install each desired
+profile by path with `--container-mirror add <profile.json>` and verify by name
+with `--container-mirror verify <name>`. Re-add a toolchain using its explicit
+recipe path to refresh its `registries` and notes. The generated
+`/toolchains/toolchains.md` includes the client guidance.
 
 The launcher generates client settings for active ecosystems.
 
@@ -537,102 +534,37 @@ If rolling back across a command-path or dispatcher-protocol change, restore
 the matching command/configuration as well; changing only `current` does not
 recreate a retired command or adapt an older launch helper's interface.
 
-## Windows with Podman machine
+## Desktop Podman Machine setup
 
-On Windows, setup runs from the checkout through the PowerShell entry, in an
-interactive window:
+The [Apple Silicon guide](macos.md) and the [Windows guide](windows.md) cover
+host prerequisites and lifecycle. Both desktop entries use the dedicated
+`sandboxes` Podman Machine by default. On Windows,
+`.\opencode-container.ps1 --container-install` installs the entry on the
+user PATH and runs setup. Use `--container-advanced-setup` to choose another
+network mode, isolated state or other installation settings.
 
-```powershell
-.\opencode-container.ps1 --container-setup
-```
+Both setup modes ask for the machine's CPU and memory on macOS, with
+defaults of 4 CPUs and 8 GiB subject to host capacity. Choosing different
+values for an existing machine ends setup with instructions for manual
+replacement. On Windows both modes display WSL's online CPU count and
+total memory. The [WSL capacity instructions](windows.md#dedicated-podman-machine-sandboxes)
+show how to adjust them. The agent's limits are configured separately.
 
-The entry first checks these things, and stops with status 1 when one fails:
+The active installation remains on native guest storage. The verified host
+sandbox root holds `opencode-container/config`, `opencode-container/state`,
+`opencode-container/preferences.json`, and the shared mirror profiles and
+toolchain recipe snapshots. A recreated machine can recover these defaults
+and offer to restore the missing toolchains. OpenCode credentials are
+stored with the application data or supplied by the operator at launch.
+On Windows the selected API-key methods are forwarded by name. Add native
+OpenCode variables and unrestricted provider variables to
+`OPENCODE_CONTAINER_ENV_VARS` when you need to forward them through the
+Windows entry.
 
-- `opencode-container.sh`, `launcher/core.sh`, `agent/launcher.sh` and
-  `launcher/windows/enter.sh` have LF line endings; the message names the
-  first file with CRLF and the command above;
-- the WSL distribution is registered: `podman-machine-default`, or
-  `OPENCODE_CONTAINER_WSL_DISTRO`;
-- the distribution is running: start the machine with Podman Desktop or
-  `podman machine start`. The entry never starts it with `wsl.exe`;
-- the user's runtime directory `/run/user/<uid>` exists and is writable in the
-  distribution. Podman creates it when it starts the machine. A distribution
-  that `wsl.exe` alone started lacks it, and no `podman` command works there
-  (status 125). Run `wsl --terminate podman-machine-default`, then start the
-  machine with Podman.
-
-It then runs `bash opencode-container.sh --container-setup` inside that
-distribution as its user (`user`, or `OPENCODE_CONTAINER_WSL_USER`), starting in
-the checkout's drive mount, for example `/mnt/c/Work/opencode-container`.
-
-Setup runs through the checkout's `launcher/windows/enter.sh`. The machine runs
-systemd, its user manager and the Podman service in PID and mount namespaces
-of their own; its login shells enter them with `/usr/local/bin/enterns`.
-The helper enters them the same way:
-
-- `sudo -n nsenter --target <systemd> --mount --pid`, then `sudo -n -u <user>`
-  back to the user;
-- the environment crosses `sudo` in a private file under `/run/user/<uid>`,
-  which the inner part reads and removes;
-- the working directory, the terminal and the exit status stay;
-- `XDG_RUNTIME_DIR` becomes `/run/user/<uid>`.
-
-The machine's user needs `sudo` without a password, which Podman machines
-provide; otherwise setup stops with status 1 and says so. Inside those
-namespaces setup and the machine's service share one rootless user namespace,
-and the service check and the user manager work as on Linux.
-
-No Windows variable is forwarded to setup, except `WRAPPER_WINDOWS_SETUP=1`.
-That marker makes setup leave out the Linux `PATH` guidance and the
-managed-command lines, and print that the Windows entry starts sessions; the
-entry then prints the exact command. The pending authentication step is for
-PowerShell too: setup asks to set the saved method's key, for example
-`$env:ANTHROPIC_API_KEY = '...'`, in PowerShell before
-`opencode-container.ps1`. The entry forwards the four method keys by name. A
-key stored with `opencode-container.ps1 auth login` stays in OpenCode's data
-directory in the machine (`~/.local/share/opencode` in shared state mode),
-separate from OpenCode on Windows. OpenCode's native variables and the
-variables of `OPENCODE_CONTAINER_PROVIDER` need `OPENCODE_CONTAINER_ENV_VARS`
-from Windows; see
-[Windows with Podman machine](../README.md#windows-with-podman-machine).
-
-`.\opencode-container.ps1 --container-install` runs the same checks, copies
-the checkout's setup inputs and Windows scripts into
-`%LOCALAPPDATA%\Programs\opencode-container`, adds that folder to the user
-`PATH`, and then runs setup from that copy. Later, `opencode-container
---container-setup` also runs from the installed copy, so the checkout can be
-deleted.
-
-Setup then works as on Linux:
-
-- the checkout on drvfs is only the source; the installation, the command and
-  the state go to the distribution's native storage, at the default paths
-  above;
-- setup finds the machine's own service at
-  `/run/user/<uid>/podman/podman.sock`, so it offers provider, mirror, offline and
-  unrestricted networking, with provider and the `anthropic` method as the
-  default (see [Choices and preparation](#choices-and-preparation));
-- host CA trust offers the machine's system bundle. On a network that
-  intercepts TLS, that bundle contains the interception CA only after
-  `podman machine set --import-native-ca` (Podman 6.0 or later), which fails
-  while the machine runs: stop it first. Podman then imports the CAs that
-  Windows trusts at every machine start and runs `update-ca-trust`. Run it
-  before setup, then answer yes to host CA trust and keep the proposed bundle;
-  otherwise pulls, builds and sessions fail certificate verification. The
-  README section
-  [Trusting a host CA on Windows](../README.md#trusting-a-host-ca-on-windows)
-  gives the commands;
-- the engine uses the `cgroupfs` manager: the memory and CPU budgets are not
-  enforced, and the process budget uses the process rlimit, as the launch
-  notices state;
-- the images are built by the machine's engine.
-
-After a successful setup the entry says to start sessions with
-`opencode-container.ps1` from a project directory. A launch looks for the
-installation at `~/.local/lib/opencode-container` in the distribution. When
-setup installed it elsewhere, set `OPENCODE_CONTAINER_WSL_INSTALLATION` to that
-absolute path. When the machine is recreated, the installation is gone, and a
-launch asks to rerun setup.
+Host CA import and the Linux guest trust bundle are covered in the
+[macOS guide](macos.md) and [Windows guide](windows.md). On SELinux, the
+qualification probe stages a private labeled read-only CA copy and records
+the digest it reads. Setup removes the staged copy when the check finishes.
 
 ## Readiness and authentication
 

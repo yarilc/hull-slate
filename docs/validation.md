@@ -1,5 +1,48 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `sandbox-ref-59` (2026-12-05)
+
+Adopted `sandbox-ref-38` through `sandbox-ref-59`, commit `413bca58abcb01c87d5c9d28a5608884f1cbec02`.
+The propagation tool applied 45 updates, five additions and 12 catalog removals in shared files. Both thin entries match the
+reference. The README and six platform and operator guides match the tag's
+rendered output.
+
+The historical `sandbox-ref-38` alias was reconstructed at `8f5495a6a12b4698e106ebdf0103dafed30811a4` in a disposable reference clone named `sandbox-container`. The primary reference refs retain their original tag history.
+
+OpenCode’s runner now selects its own wrapper tests, and its network fixture copies the qualified file inventory from `SHARED_CODE`. The production TLS, OpenCode tool and OpenTUI cases remain available in the network suite. Native scratch keeps CA stage paths visible to Podman, and run-specific workspace names scope resource checks.
+
+The adoption checklist used map SHA-256
+`f124dcd8048337ee3be59f9bd09a2c22206f56bb2c7fb809929868ab1091155b`. The [reference release evidence](../../sandbox-container/docs/validation.md#release-sandbox-ref-59-2026-12-05)
+records the shared fixture suites and tag-tier runner attempts. The
+wrapper used independent `gpt-6-luna` host checks on the session's Linux
+aarch64 environment with private workspace scratch. The real runner attempts
+below shared the rootless Podman engine and ran sequentially.
+
+| Check | Result |
+| --- | --- |
+| `python3 -B -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | 48 tests passed, 0 failed; shared files and Bash/PowerShell entries match sandbox-ref-59 (413bca58abcb01c87d5c9d28a5608884f1cbec02). |
+| Host synthetic wrapper, setup, profile, image pin and fixture checks | 82 cases with 13 restricted socket subcase failures, no errors or skips. OpenCode main reproduced the same 13 socket subcase failures. The offline qualification probe passed with its updated scratch fixture. Restricted fixture failures occur when the fake control process tries to open an `AF_UNIX` socket in the session. |
+| Restricted wrapper cases on Rocky Linux 9 | All six wrapper cases passed in an offline, disposable container using Python 3.9.25. |
+| Provider and desktop preferences | Basic setup required an explicit initial choice, preserved the saved OpenCode Zen choice on recovery and left the selected release and preferences intact after a failed candidate smoke check. The four authentication names selected their existing protected profiles and printed the corresponding key guidance with synthetic state. |
+| `podman build --pull=never --tag localhost/opencode-cli-engine:latest launcher/engine` | Unavailable (125). The pinned Podman 6.2.0 base was absent. Image identity and capability label remain unverified. |
+| `podman build --pull=never --tag localhost/opencode-cli:latest .` | Unavailable (125). The pinned Node base was absent and the Docker Hub registry was unreachable in this session. |
+| `bash tests/run-runtime.sh --setup-runtime` | Unavailable (125). The runner needs a same-host rootless Unix Podman service. The working engine used loopback TCP, and opening the runner's Unix socket was denied. |
+| `bash tests/run-runtime.sh --qualification` | Unavailable (125). The runner needs a same-host rootless Unix Podman service. The working engine used loopback TCP, and opening the runner's Unix socket was denied. |
+| `bash tests/run-runtime.sh --wrapper` | Unavailable (125). The runner needs a same-host rootless Unix Podman service. The working engine used loopback TCP, and opening the runner's Unix socket was denied. |
+| `bash tests/run-runtime.sh` | Unavailable (125). The runner needs a same-host rootless Unix Podman service. The working engine used loopback TCP, and opening the runner's Unix socket was denied. |
+| `bash tests/run-runtime.sh --network` | Unavailable (125). The runner needs a same-host rootless Unix Podman service. The working engine used loopback TCP, and opening the runner's Unix socket was denied. |
+| Static checks | Bash syntax, tagged render check, `git diff --check` and strict OpenSpec change validation passed. |
+
+### Follow-up after closure
+
+- Run `bash tools/adoption-run.sh ../opencode-container sandbox-ref-38 sandbox-ref-59`
+  from the reference checkout on native Linux or WSL with the prepared images.
+- Verify both setup modes and CPU and memory replacement guidance on Apple
+  Silicon. With a registered image toolchain and delegated controllers,
+  measure the default engine's 2 CPUs, 4 GiB and 921 tasks.
+- On Windows PowerShell 5.1, verify the live WSL CPU and memory display,
+  portable OpenCode preferences and `tools/windows-validate.ps1`.
+
 Change: `align-sandboxing-contracts` (2026-11-03).
 
 ## Environment and isolation

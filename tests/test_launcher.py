@@ -7,11 +7,11 @@ paths use the fixture agent profile. The engine is the shared fake
 (tests/fake_podman.py).
 """
 import atexit
+import hashlib
 import json
 import itertools
 import os
 from pathlib import Path
-import socket
 import stat
 import sys
 import subprocess
@@ -33,6 +33,85 @@ WRAPPER = ROOT / 'fixture-shell.sh'
 OWNED_ID = 'a' * 64
 FAKE = (TESTS / 'fake_podman.py').read_text()
 
+# SELinux host tools for an engine that reports SELinux enabled. Contexts live in
+# the FAKE_CONTEXTS JSON file (realpath -> context; unlisted paths are default_t);
+# chcon updates it; findmnt reports a fixed context below FAKE_FIXED_CONTEXT.
+# Every query and label change is logged to FAKE_LOG.selinux; other stat formats
+# run the real stat.
+SELINUX_TOOL = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+name = os.path.basename(sys.argv[0])
+store = os.environ.get('FAKE_CONTEXTS', '')
+
+def log(entry):
+    with open(os.environ['FAKE_LOG'] + '.selinux', 'a') as handle:
+        handle.write(json.dumps(entry) + '\n')
+
+def contexts():
+    return json.loads(open(store).read()) if store and os.path.exists(store) else {}
+
+if name == 'stat' and args[:2] == ['-c', '%C']:
+    path = os.path.realpath(args[-1])
+    log(['stat', path])
+    # A file created in a labeled directory inherits its label.
+    values, ancestor = contexts(), path
+    while ancestor not in values and ancestor != '/':
+        ancestor = os.path.dirname(ancestor)
+    print(values.get(ancestor, 'unconfined_u:object_r:default_t:s0'))
+elif name == 'stat':
+    own = os.path.realpath(sys.argv[0])
+    for directory in os.environ['PATH'].split(':'):
+        candidate = os.path.join(directory, 'stat')
+        if os.path.realpath(candidate) != own and os.access(candidate, os.X_OK):
+            os.execv(candidate, ['stat', *args])
+    sys.exit(127)
+elif name == 'findmnt':
+    path = os.path.realpath(args[-1])
+    log(['findmnt', path])
+    fixed = os.environ.get('FAKE_FIXED_CONTEXT', '')
+    print('rw,relatime,context="system_u:object_r:nfs_t:s0"' if fixed and (path + '/').startswith(fixed + '/')
+          else 'rw,relatime,seclabel')
+elif name == 'chcon':
+    path = os.path.realpath(args[-1])
+    log(['chcon', *args[:-1], path, not any(os.scandir(path)) if os.path.isdir(path) else None])
+    if os.environ.get('FAKE_CHCON_STATUS', '0') != '0':
+        print('chcon: failed to change context of ' + repr(args[-1]) + ': Permission denied', file=sys.stderr)
+        sys.exit(int(os.environ['FAKE_CHCON_STATUS']))
+    values = contexts()
+    values[path] = 'unconfined_u:object_r:' + args[args.index('-t') + 1] + ':' + args[args.index('-l') + 1]
+    with open(store, 'w') as handle:
+        handle.write(json.dumps(values))
+'''
+SHARED_LABEL = 'system_u:object_r:container_file_t:s0'
+
+# The test timeout(1) (design D2 of speed-up-launcher-tests): it logs the nominal
+# bound of every call to FAKE_LOG.timeout and shortens it, by FAKE_TIMEOUT_SCALE,
+# only for the podman subcommands listed in FAKE_STALL, so a test asserts the
+# bound instead of waiting it out. Other calls keep their bounds. --version runs
+# the real GNU timeout; any other argument form fails like an unknown engine call.
+TIMEOUT_SHIM = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+own = os.path.realpath(sys.argv[0])
+real = next(candidate for candidate in (os.path.join(d, 'timeout') for d in os.environ['PATH'].split(':'))
+            if os.path.realpath(candidate) != own and os.access(candidate, os.X_OK))
+if args == ['--version']:
+    os.execv(real, [real, *args])
+if (len(args) < 3 or not args[0].startswith('--kill-after=') or not args[0].endswith('s')
+        or not args[1].endswith('s') or args[2] != 'podman'):
+    print('test timeout: unsupported arguments: ' + ' '.join(args), file=sys.stderr)
+    sys.exit(99)
+kill_after, duration, command = args[0][len('--kill-after='):], args[1], args[2:]
+with open(os.environ['FAKE_LOG'] + '.timeout', 'a') as log:
+    log.write(json.dumps([kill_after, duration, command]) + '\n')
+kill_seconds, seconds = float(kill_after[:-1]), float(duration[:-1])
+if command[1:2] and command[1] in os.environ.get('FAKE_STALL', '').split(','):
+    scale = float(os.environ.get('FAKE_TIMEOUT_SCALE', '10'))
+    kill_seconds, seconds = kill_seconds / scale, seconds / scale
+os.execv(real, [real, '--kill-after=%gs' % kill_seconds, '%gs' % seconds, *command])
+'''
+
 
 # Shared accept/reject table for the Bash wrapper and network/agent_budgets.py.
 BUDGET_REJECTIONS = {
@@ -48,10 +127,15 @@ BUDGET_ACCEPTED = {
     'RUN_TIMEOUT': ('0', '1', '2147483647'),
 }
 
+# Kernel versions for the process-budget mechanism (cgroup, rlimit from Linux 5.14, none).
+BUDGET_KERNELS = ('6.6.87.2-microsoft-standard-WSL2', '5.14', '5.14.0-427.13.1.el9_4.x86_64',
+                  '5.15.0-91-generic', '6.8.9+deb13', '10.0', '5.140', '5.13.19', '5.10.0-28-amd64',
+                  '4.18.0-553.el8_10.x86_64', '5.9', '', '5', '5.', 'x5.14', ' 5.14', '5.14 x',
+                  '5.14-\x1b[0m', '5.14/x', '5.x', '12345.1', '5.14.0-\xe9')
+
 
 def build_inputs_hash(root, extra=()):
     """The launcher's build-inputs-hash rule (docs/launcher-contract.md, Build hash)."""
-    import hashlib
     lines, seen = '', set()
     for relative in ('Containerfile', '.containerignore', 'network/relay.py', 'network/mux.py', *extra):
         if relative in seen:
@@ -73,7 +157,9 @@ def synthetic_install(base, root, wrapper_name):
     guard = install / 'network/bin/sandbox-egress-guard'
     guard.write_text('#!/bin/sh\nexit 0\n')
     guard.chmod(0o700)
-    (guard.parent / 'sandbox-egress-guard.sha256').write_text('c' * 64 + '  sandbox-egress-guard\n')
+    # Sessions mount a staged copy only when it matches the preflight digest.
+    digest = hashlib.sha256(guard.read_bytes()).hexdigest()
+    (guard.parent / 'sandbox-egress-guard.sha256').write_text(digest + '  sandbox-egress-guard\n')
     shutil.copyfile(root / 'network/proxy_hardening.py', install / 'network/proxy_hardening.py')
     shutil.copyfile(root / 'network/platform_check.py', install / 'network/platform_check.py')
     for name in ('network/session.py', 'network/agent_profile.py', 'network/agent_budgets.py', 'network/policy.py',
@@ -81,13 +167,13 @@ def synthetic_install(base, root, wrapper_name):
                  'network/mirror_metadata.py', 'agent/profile.json', 'setup/common.py',
                  'setup/toolchains.py', 'setup/mirrors.py', 'setup/engine.py',
                  'Containerfile', '.containerignore', 'network/relay.py', 'network/mux.py',
-                 'launcher/core.sh', 'agent/launcher.sh'):
+                 'network/resolv.conf', 'launcher/core.sh', 'agent/launcher.sh'):
         (install / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, install / name)
     (install / 'network/qualify.py').write_text('# Synthetic argument fixture only.\n')
     (install / 'network/control.py').write_text('''import pathlib,socket,sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from revisions import MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import GUARD_FILTERS, MUX_PROTOCOL, TLS_ENFORCEMENT
 args=sys.argv[1:]
 import json,os
 with open(os.environ['FAKE_LOG']+'.control','a') as log: log.write(json.dumps(args)+'\\n')
@@ -95,11 +181,12 @@ if args[0]=='snapshot':
  p=pathlib.Path(args[args.index('--session')+1]); (p/'transport').mkdir()
  (p/'config').mkdir(); (p/'logs').mkdir()
  s=socket.socket(socket.AF_UNIX); s.bind(str(p/'transport/proxy.sock')); s.close()
- (p/'transport/ready').write_text('fixture-policy guard='+ 'c'*64 +f' mux={MUX_PROTOCOL} tls=' + TLS_ENFORCEMENT + '\\n')
+ (p/'transport/ready').write_text('fixture-policy guard='+ '@DIGEST@' +f' mux={MUX_PROTOCOL} tls=' + TLS_ENFORCEMENT +
+                                  ' filter='+GUARD_FILTERS[os.uname().machine]+'\\n')
  print('fixture-policy')
 elif args[0]=='qualification-input':
  print('e'*32+' 0')
-''')
+'''.replace('@DIGEST@', digest))
     return wrapper
 
 
@@ -107,7 +194,9 @@ elif args[0]=='qualification-input':
 BUILD_HASH = build_inputs_hash(ROOT)
 
 
-class LauncherTests(unittest.TestCase):
+class LauncherCase(unittest.TestCase):
+    """setUp and helpers of the launcher phase classes; it holds no test."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='sandbox-wrapper-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
@@ -129,10 +218,6 @@ class LauncherTests(unittest.TestCase):
         self.env.update(PATH=str(self.bin) + ':' + self.env['PATH'],
                         FAKE_LOG=str(self.log),
                         FIXTURE_SHELL_STATE_DIR=str(self.state))
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket_path = self.base / 'podman.sock'
-        self.socket.bind(str(self.socket_path))
-        self.addCleanup(self.socket.close)
         self.library = self.base / 'host-home/.local/share/sandbox-toolchains'
 
     def run_wrapper(self, *args, cwd=None, caller_umask=-1, **env):
@@ -151,16 +236,17 @@ class LauncherTests(unittest.TestCase):
         return create[next(i for i, a in enumerate(create) if a.startswith('CONTAINER_NAME=')) + 2:]
 
     @staticmethod
-    def step(limit=512):
+    def step(limit=1024):
         # The process rlimit step: /bin/sh sets the limit, then executes the entry program.
         return ['-c', f'{{ ulimit -u {limit} 2>/dev/null || ulimit -p {limit}; }} && exec "$0" "$@"']
 
-    def has_step(self, create, limit=512):
+    def has_step(self, create, limit=1024):
         return self.created_command(create)[:2] == self.step(limit)
 
     def wait_marker(self, proc, suffix):
         marker = Path(str(self.log) + suffix)
-        deadline = time.monotonic() + 5
+        # A deadline, not a wait: parallel load can slow the fake engine's start.
+        deadline = time.monotonic() + 20
         while not marker.exists() and time.monotonic() < deadline:
             if proc.poll() is not None:
                 self.fail(str(proc.communicate()))
@@ -192,6 +278,22 @@ class LauncherTests(unittest.TestCase):
         self.wait_marker(proc, marker)
         return proc, diagnostics
 
+    def use_timeout_shim(self):
+        shim = self.bin / 'timeout'
+        shim.write_text(TIMEOUT_SHIM)
+        shim.chmod(0o755)
+
+    def bounds(self, subcommand):
+        """The nominal (kill delay, duration) of each bounded call of a podman subcommand."""
+        path = Path(str(self.log) + '.timeout')
+        records = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [(kill_after, duration) for kill_after, duration, command in records if command[1:2] == [subcommand]]
+
+    def bounded(self):
+        """The podman subcommands that ran under timeout(1)."""
+        path = Path(str(self.log) + '.timeout')
+        return {json.loads(line)[2][1] for line in path.read_text().splitlines()} if path.exists() else set()
+
     def assert_no_fake_client(self):
         for suffix in ('.pid', '.create-pid'):
             path = Path(str(self.log) + suffix)
@@ -199,13 +301,135 @@ class LauncherTests(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int(path.read_text()), 0)
 
+    # Toolchain library
+
+    def volumes(self):
+        create = self.create()
+        return [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+
+    def environment(self):
+        create = self.create()
+        return [create[i + 1] for i, a in enumerate(create) if a == '--env']
+
+    # Session container engine (session-container-engine)
+
+    ENGINE = 'e' * 64
+
+    def image_library(self):
+        """A library whose index lists an image toolchain, so sessions get a container engine."""
+        self.library.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.library, 0o700)
+        (self.library / 'index.json').write_text(json.dumps({'schema': 1, 'toolchains': [{
+            'name': 'db', 'version': '16', 'default': False, 'commands': [], 'path': [], 'env': {}, 'requires': [],
+            'notes': [], 'check': ['true'], 'source': [], 'verified': {'base': 'x', 'date': '2026-11-24'},
+            'images': [{'reference': 'docker.io/library/db@sha256:' + 'a' * 64, 'image_id': 'd' * 64}]}]}))
+        default = self.base / 'default-seccomp.json'
+        default.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
+        return {'FAKE_SECCOMP': str(default)}
+
+    def engine_run(self):
+        return next((c for c in self.calls() if c[:2] == ['run', '--detach']), None)
+
+    def restricted_fixture(self):
+        # Argument/lifecycle instrumentation only. Real guard and protected-path
+        # acceptance lives in test_network_runtime; no production check is changed.
+        self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
+        return dict(FAKE_NETWORK='1', FAKE_INFO='true linux true',
+                    CONTAINER_HOST='unix:///run/service.sock',
+                    FIXTURE_SHELL_NETWORK='offline')
+
+    # SELinux engines (support-enforcing-selinux-sessions, design D5) ----------
+
+    def selinux_tools(self):
+        self.contexts = self.base / 'contexts.json'
+        self.contexts.write_text('{}')
+        for name in ('stat', 'findmnt', 'chcon'):
+            (self.bin / name).write_text(SELINUX_TOOL)
+            (self.bin / name).chmod(0o755)
+        # Offline session directories are created here, so tests can tell them apart.
+        self.session_tmp = self.base / 'session-tmp'
+        self.session_tmp.mkdir(exist_ok=True)
+        return {'FAKE_CONTEXTS': str(self.contexts), 'FAKE_SELINUX': 'true', 'TMPDIR': str(self.session_tmp)}
+
+    def session_label(self, labeled, parent=None):
+        """Split the session directory's label (support-selinux-egress-sessions, D1) from the others."""
+        parent = os.path.realpath(parent or self.session_tmp)
+        session = [call for call in labeled if os.path.dirname(call[-2]) == parent]
+        self.assertEqual(len(session), 1, labeled)
+        self.assertEqual(session[0], ['chcon', '-t', 'container_file_t', '-l', 's0', '--', session[0][-2], True])
+        return [call for call in labeled if call not in session]
+
+    def selinux_calls(self, kind=None):
+        path = Path(str(self.log) + '.selinux')
+        calls = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [call for call in calls if kind in (None, call[0])]
+
+    def set_context(self, path, context=SHARED_LABEL):
+        values = json.loads(self.contexts.read_text())
+        values[os.path.realpath(path)] = context
+        self.contexts.write_text(json.dumps(values))
+
+    def core_process_rule(self, pairs):
+        """process_budget_rule of launcher/core.sh over (controllers, kernel) pairs, in one Bash process."""
+        lines = (ROOT / 'launcher/core.sh').read_text().splitlines(keepends=True)
+        layout = ('launcher/core.sh must define "process_budget_rule() {" and close it with "}" alone on a line; '
+                  'it must set process_budget')
+        start = next((i for i, line in enumerate(lines) if line == 'process_budget_rule() {\n'), None)
+        self.assertIsNotNone(start, layout)
+        end = next((i for i in range(start, len(lines)) if lines[i] == '}\n'), None)
+        self.assertIsNotNone(end, layout)
+        function = ''.join(lines[start:end + 1])
+        self.assertIn('process_budget=', function, layout)
+        script = 'set -Eeuo pipefail\n' + function + (
+            "while IFS= read -r -d '' controllers && IFS= read -r -d '' kernel; do\n"
+            '    process_budget_rule "$controllers" "$kernel"\n'
+            "    printf '%s\\0%s\\0' \"$process_budget\" \"$process_reason\"\n"
+            'done\n')
+        payload = ''.join(f'{controllers}\0{kernel}\0' for controllers, kernel in pairs).encode()
+        result = subprocess.run(['bash', '-c', script], input=payload, env=self.env, capture_output=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fields = result.stdout.decode().split('\0')[:-1]
+        return [tuple(fields[i:i + 2]) for i in range(0, len(fields), 2)]
+
+    def assert_agent_dev_layout(self, create):
+        self.assertIn('--read-only', create)
+        self.assertNotIn('--read-only-tmpfs=false', create)
+        # The engine provides /dev and a devpts that allows pseudo-terminals; an
+        # explicit devpts would get ptmxmode=000.
+        tmpfs = [create[i + 1] for i, arg in enumerate(create) if arg == '--tmpfs']
+        self.assertFalse(any(t == '/dev' or t.startswith('/dev:') or t.startswith('/dev/') for t in tmpfs), tmpfs)
+        mounts = [create[i + 1] for i, arg in enumerate(create) if arg == '--mount']
+        self.assertFalse(any('type=devpts' in m or m.endswith('destination=/dev') or 'destination=/dev,' in m
+                             for m in mounts), mounts)
+        self.assertIn('type=tmpfs,destination=/dev/shm,ro=true', mounts)
+        self.assertIn('type=tmpfs,destination=/run/secrets,ro=true', mounts)
+
+    def run_with_windows_drive(self, cwd, *args, **env):
+        """Run the entry in a user and mount namespace whose /mnt is a fresh tmpfs."""
+        if str(self.base).startswith('/mnt/'):
+            self.skipTest('the test directory is under /mnt')
+        if subprocess.run(['unshare', '-rm', 'true'], capture_output=True).returncode:
+            self.skipTest('unprivileged user and mount namespaces are unavailable')
+        script = ('mount -t tmpfs tmpfs /mnt || exit 97\n'
+                  'printf "%s\\n" "$TEST_WINDOWS_DIRS" | while IFS= read -r d; do mkdir -p -- "$d"; done\n'
+                  'cd -- "$1" || exit 98\nshift\nexec "$@"\n')
+        command = ['unshare', '-rm', 'sh', '-c', script, 'sh', str(cwd), str(getattr(self, 'wrapper', WRAPPER)), *args]
+        # Unmapped owners make host ancestors look unsafe to the toolchain check, which is not under test.
+        env = {'FIXTURE_SHELL_TOOLCHAINS': '0'} | env | {'TEST_WINDOWS_DIRS': str(cwd)}
+        return subprocess.run(command, env=self.env | env,
+                              input='input payload', text=True, capture_output=True, timeout=25)
+
+
+class LauncherArgumentTests(LauncherCase):
+    """Phase 1-2 of docs/launcher-contract.md: arguments, help, modes and budgets."""
+
     def test_help_without_podman_or_side_effects(self):
         help_bin = self.base / 'help-bin'
         help_bin.mkdir()
         (help_bin / 'cat').symlink_to('/bin/cat')
         result = subprocess.run(
             ['/bin/bash', str(WRAPPER), '--container-help'],
-            env=self.env | {'PATH': str(help_bin), 'OTHER_AGENT_YOLO': 'invalid'},
+            env=self.env | {'PATH': str(help_bin)},
             text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
         self.assertIn('Host Podman delegation was removed: FIXTURE_SHELL_PODMAN=1 stops startup.', result.stdout)
@@ -247,6 +471,39 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('; run bash ', result.stderr)
         self.assertIn('--container-setup and use the managed launcher', result.stderr)
 
+    def test_setup_guidance_from_the_macos_entry_names_the_mac_step(self):
+        # fix-macos-setup-guidance: the macOS entry runs the release in the guest,
+        # but setup runs from the wrapper's checkout on the Mac.
+        mac = {'WRAPPER_MACOS_INSTALLATION': '/var/home/core/.local/lib/fixture-shell'}
+        result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', **mac)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('setup required: offline sessions need a protected installation; '
+                      'run fixture-shell.sh --container-setup from its checkout on the Mac, '
+                      'or set FIXTURE_SHELL_NETWORK=unrestricted for a direct session', result.stderr)
+        self.assertNotIn('bash ', result.stderr)
+        self.assertNotIn(str(WRAPPER), result.stderr)
+        self.assertNotIn('managed launcher', result.stderr)
+        self.assertFalse(self.calls())
+        # The label refusal names the same step, and the machine for its chcon command.
+        selinux = self.selinux_tools()
+        self.state.mkdir(mode=0o700)
+        state = os.path.realpath(self.state)
+        result = self.run_wrapper('-c', 'true', **selinux, **mac)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f'state directory has no container label on this SELinux host: {state}; '
+                      'run fixture-shell.sh --container-setup from its checkout on the Mac, or label it inside the '
+                      f'machine (podman machine ssh) with: chcon -R -t container_file_t -l s0 -- {state}', result.stderr)
+        self.assertNotIn(str(WRAPPER), result.stderr)
+        self.assertNotIn('managed launcher', result.stderr)
+        self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run')])
+        # An empty variable keeps the Linux step and label hint.
+        result = self.run_wrapper(FIXTURE_SHELL_NETWORK='offline', WRAPPER_MACOS_INSTALLATION='')
+        self.assertIn('; run bash ', result.stderr)
+        self.assertIn('--container-setup and use the managed launcher', result.stderr)
+        result = self.run_wrapper('-c', 'true', **selinux, WRAPPER_MACOS_INSTALLATION='')
+        self.assertIn(f'and use the managed launcher, or label it with: chcon -R -t container_file_t -l s0 -- {state}',
+                      result.stderr)
+
     def test_missing_mode_precedes_options_prerequisites_and_other_configuration(self):
         (self.project / 'setup.json').write_text('{"network":"unrestricted"}')
         (self.project / 'qualification').mkdir()
@@ -256,8 +513,7 @@ class LauncherTests(unittest.TestCase):
             for missing_tools in (False, True):
                 for mode in (None, ''):
                     with self.subTest(enabled=enabled, missing_tools=missing_tools, mode=mode):
-                        env = self.env | {'OTHER_AGENT_YOLO': 'invalid',
-                            'FIXTURE_SHELL_TRUST_HOST_CA': 'invalid',
+                        env = self.env | {'FIXTURE_SHELL_TRUST_HOST_CA': 'invalid',
                             'FIXTURE_SHELL_MAINTENANCE': '1',
                             'FIXTURE_SHELL_PODMAN': '1', 'CONTAINER_HOST': 'invalid',
                             'FIXTURE_SHELL_NETWORK_POLICY': '/invalid/policy',
@@ -288,125 +544,25 @@ class LauncherTests(unittest.TestCase):
                 self.assertNotIn('setup required:', result.stderr)
                 self.assertFalse(self.calls())
 
-    def test_setup_diagnostic_quotes_invoked_symlink_and_runs_from_other_workspace(self):
-        link = self.base / 'wrapper with spaces $(touch injected) `touch injected-too`.sh'
-        link.symlink_to(WRAPPER)
-        env = self.env.copy()
-        env.pop('FIXTURE_SHELL_NETWORK')
-        for wrapper in (str(link), os.path.relpath(link, self.project), str(WRAPPER)):
-            with self.subTest(wrapper=wrapper):
-                result = subprocess.run(['/bin/bash', wrapper], cwd=self.project,
-                                        env=env, capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 1)
-                command = result.stderr.split('protected installation; run ', 1)[1].split(
-                    ' and use the managed launcher', 1)[0]
-                # Execute the suggested command with help taking precedence over
-                # setup: this verifies shell quoting without starting a setup.
-                help_result = subprocess.run(['/bin/bash', '-c', command + ' --container-help'],
-                                             cwd=self.project, env=env, capture_output=True,
-                                             text=True, timeout=5)
-                self.assertEqual(help_result.returncode, 0, help_result.stderr)
-                self.assertIn('Container options:', help_result.stdout)
-                if wrapper != str(WRAPPER):
-                    self.assertIn('wrapper', command)
-                    self.assertNotIn(str(WRAPPER), command)
-                self.assertFalse((self.project / 'injected').exists())
-                self.assertFalse((self.project / 'injected-too').exists())
-                self.assertFalse(self.calls())
-                self.assertFalse(self.state.exists())
-
-    def test_network_preflight_rejections_precede_image_operations(self):
-        for values in (
-            {'FIXTURE_SHELL_NETWORK': 'invalid'},
-            {'FIXTURE_SHELL_NETWORK': 'provider'},
-            {'FIXTURE_SHELL_NETWORK': 'offline', 'FIXTURE_SHELL_PODMAN': '1'},
-            {'FIXTURE_SHELL_NETWORK': 'provider', 'FIXTURE_SHELL_PODMAN': '1'},
-        ):
-            for flags in ((), ('--container-shell', '--container-build', '--container-git-worktree')):
-                with self.subTest(values=values, flags=flags):
-                    self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper(*flags, **values)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse(self.calls())
-        fixture = self.restricted_fixture()
-        for values in ({'FAKE_BACKEND': 'cni'}, {'FAKE_SERVER_VERSION': '4.8.0'}):
-            self.log.unlink(missing_ok=True)
-            result = self.run_wrapper(**(fixture | values | {'FIXTURE_SHELL_NETWORK':'offline'}))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn('ineligible restricted platform', result.stderr)
-            self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
-
-    def test_maintenance_is_separate_from_runtime_mode(self):
-        for maintenance in ('', '0', 'true', 'yes', '01'):
-            for explicit in (False, True):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*(['--container-build'] if explicit else []),
-                    FIXTURE_SHELL_MAINTENANCE=maintenance, FAKE_IMAGE_STATUS='1')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('MAINTENANCE=1', result.stderr)
-                self.assertFalse(any(c[0] in ('build', 'pull', 'create') for c in self.calls()))
-
-    def test_restricted_unprotected_installation_fails_before_image_operations(self):
-        result = self.run_wrapper('--container-shell', '--container-build',
-                                  FIXTURE_SHELL_NETWORK='offline',
-                                  CONTAINER_HOST='unix:///run/service.sock',
-                                  FAKE_INFO='true linux true')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('setup required:', result.stderr)
-        self.assertFalse(self.calls())
-
-    def test_argument_forwarding_and_defaults(self):
-        result = self.run_wrapper('-p', 'hello world', '', '--help')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.create()[-5:], ['localhost/fixture-shell:latest', '-p', 'hello world', '', '--help'])
-        self.assertNotIn('--tty', self.create())
-        self.assertNotIn('--dangerously-skip-permissions', self.create())
-        unsets = [a for i, a in enumerate(self.create()[1:]) if self.create()[i] == '--unsetenv']
-        self.assertIn('CONTAINER_HOST', unsets)
-        self.assertIn('CONTAINER_CONNECTION', unsets)
-        self.assertIn('stdin:input payload', result.stdout)
-        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
-
-    def test_leftover_delegation_opt_in_is_refused(self):
-        # An agent approval variable has no effect on the shell. Host Podman
-        # delegation was removed: no value mounts a socket, and the exact old
-        # opt-in stops every launch before any engine query.
-        for yolo in ('0', '1'):
-            with self.subTest(yolo=yolo):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'test', OTHER_AGENT_YOLO=yolo)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                create = self.create()
-                self.assertNotIn('--dangerously-skip-permissions', create)
-                self.assertEqual(create[-2:], ['-c', 'test'])
-                self.assertNotIn('--privileged', create)
-                self.assertFalse(any('label=disable' in a for a in create))
-        for value in ('', '0', 'true', 'yes', '01', 'maybe'):
-            with self.subTest(value=value):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'test', FIXTURE_SHELL_PODMAN=value)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                create = self.create()
-                self.assertFalse(any('podman.sock' in a for a in create))
-                self.assertIn('CONTAINER_HOST', [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv'])
-        for options in ((), ('-c', 'true'), ('--container-shell',), ('--container-build',)):
-            with self.subTest(options=options):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*options, FIXTURE_SHELL_PODMAN='1')
-                self.assertEqual(result.returncode, 1)
-                self.assertIn('FIXTURE_SHELL_PODMAN=1: host Podman delegation was removed', result.stderr)
-                self.assertIn('--container-toolchain add', result.stderr)
-                self.assertEqual(self.calls(), [])
-
     def test_boolean_forms_and_invalid_values(self):
-        for value in ('1', 'true', 'TrUe', 'yes', 'YES', '', '0', 'false', 'FALSE', 'no', 'NO'):
-            self.assertEqual(self.run_wrapper(FIXTURE_SHELL_TOOLCHAINS=value).returncode, 0)
+        # An early-exit probe (speed-up-launcher-tests, design D4): an accepted form
+        # passes its check and the launch stops at the invalid memory budget, which
+        # the core validates later, before any engine query. A rejected form in the
+        # same launch stops with its own message, which proves it is checked first.
         for variable in ('FIXTURE_SHELL_TOOLCHAINS', 'FIXTURE_SHELL_TRUST_HOST_CA'):
-            self.log.unlink(missing_ok=True)
-            result = self.run_wrapper(**{variable: 'maybe'})
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(variable, result.stderr)
-            self.assertFalse(self.calls())
+            for value in ('1', 'true', 'TrUe', 'yes', 'YES', '', '0', 'false', 'FALSE', 'no', 'NO'):
+                with self.subTest(variable=variable, accepted=value):
+                    result = self.run_wrapper(**{variable: value, 'FIXTURE_SHELL_MEMORY_LIMIT': '0'})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn('FIXTURE_SHELL_MEMORY_LIMIT must be', result.stderr)
+                    self.assertNotIn(variable, result.stderr)
+                    self.assertFalse(self.calls())
+            with self.subTest(variable=variable, rejected='maybe'):
+                result = self.run_wrapper(**{variable: 'maybe', 'FIXTURE_SHELL_MEMORY_LIMIT': '0'})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(variable + ' must be 0, 1, true, false, yes, or no', result.stderr)
+                self.assertNotIn('MEMORY_LIMIT', result.stderr)
+                self.assertFalse(self.calls())
 
     def test_shell_option_is_equivalent(self):
         creates = []
@@ -424,518 +580,6 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('CONTAINER_NAME=my-project-0', creates[0])
         self.assertEqual(creates[0][-4:], ['localhost/fixture-shell:latest',
                                            '-c', 'echo "$0"', ''])
-
-    def test_workspace_worktree_and_symlink(self):
-        alias = self.base / 'alias'
-        alias.symlink_to(self.project, target_is_directory=True)
-        self.assertEqual(self.run_wrapper(cwd=alias).returncode, 0)
-        self.assertIn(f'{self.project}:{self.project}:rw', self.create())
-        self.assertIn(str(self.project), self.create())
-        self.log.unlink()
-        self.assertEqual(self.run_wrapper('--container-git-worktree', cwd=alias).returncode, 0)
-        self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', self.create())
-        self.assertIn(str(self.project), self.create())
-        self.assertNotIn(f'{self.project}:{self.project}:rw', self.create())
-
-    def test_read_only_identity_and_no_extra_host_mounts(self):
-        self.assertEqual(self.run_wrapper().returncode, 0)
-        create = self.create()
-        for option in ('--read-only', '--userns=keep-id', f'{os.getuid()}:{os.getgid()}'):
-            self.assertIn(option, create)
-        volumes = [create[i+1] for i, a in enumerate(create) if a == '--volume']
-        self.assertEqual(len(volumes), 3)
-        self.assertIn(f'{self.state}:/fixture-shell-home:rw', volumes)
-        self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', volumes)
-
-    # Toolchain library
-
-    def volumes(self):
-        create = self.create()
-        return [create[i + 1] for i, a in enumerate(create) if a == '--volume']
-
-    def environment(self):
-        create = self.create()
-        return [create[i + 1] for i, a in enumerate(create) if a == '--env']
-
-    def test_toolchain_command_dispatch(self):
-        env = {k: v for k, v in self.env.items() if k != 'FIXTURE_SHELL_NETWORK'}
-        result = subprocess.run([str(WRAPPER), '--container-toolchain', 'list'], cwd=self.project, env=env,
-                                text=True, capture_output=True, timeout=25)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Toolchain library: ' + str(self.library), result.stdout)
-        self.assertIn('No toolchains are installed.', result.stdout)
-        self.assertEqual(self.calls(), [])
-        usage = 'usage: --container-toolchain add <recipe.json|name> | list | remove <name> | verify [<name>]'
-        for args, message in ((('--version', '--container-toolchain', 'list'), 'must be the first argument'),
-                              (('--container-toolchain', 'launch-env'), usage),
-                              (('--container-toolchain',), usage)):
-            with self.subTest(args=args):
-                result = self.run_wrapper(*args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(message, result.stderr)
-                self.assertFalse(any(c[0] in ('create', 'build') for c in self.calls()))
-        # Help names catalog recipes and says that add fetches without maintenance consent.
-        result = self.run_wrapper('--container-help')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('add <recipe.json|name> | list | remove <name> | verify [<name>]', result.stdout)
-        self.assertIn('add pulls pinned images and downloads pinned archives itself', result.stdout)
-        self.assertFalse(any(c[0] in ('create', 'build', 'pull') for c in self.calls()))
-
-    def test_mirror_command_dispatch(self):
-        self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
-        catalog = self.wrapper.parent / 'setup/mirror-catalog'
-        catalog.mkdir(mode=0o700)
-        for source in (ROOT / 'setup/mirror-catalog').glob('*.json'):
-            shutil.copyfile(source, catalog / source.name)
-        result = self.run_wrapper('--container-mirror', 'list')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Mirror library:', result.stdout)
-        self.assertIn('rocky9\tavailable', result.stdout)
-        self.assertIn('al2023\tavailable', result.stdout)
-        result = self.run_wrapper('--container-shell', '--container-mirror', 'list')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--container-mirror must be the first argument', result.stderr)
-        self.assertEqual(self.calls(), [])
-
-    def test_toolchain_library_created_private_and_mounted_read_only(self):
-        self.assertFalse(self.library.exists())
-        result = self.run_wrapper()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(stat.S_IMODE(self.library.stat().st_mode), 0o700)
-        self.assertIn('No toolchains are installed', (self.library / 'toolchains.md').read_text())
-        self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', self.volumes())
-        self.assertFalse(any(e.startswith('PATH=') for e in self.environment()))
-
-    def test_unsafe_toolchain_library_stops_before_engine_operations(self):
-        self.library.mkdir(parents=True, mode=0o700)
-        os.chmod(self.library, 0o755)
-        cases = [({}, str(self.library))]
-        cases += [({'FIXTURE_SHELL_TOOLCHAINS_DIR': str(path)}, str(path))
-                  for path in (self.project / 'tools', self.base, self.state / 'tools')]
-        for env, path in cases:
-            with self.subTest(env=env):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(**env)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(path, result.stderr)
-                self.assertFalse(any(c[0] in ('create', 'build', 'image', 'pull') for c in self.calls()))
-
-    # Session container engine (session-container-engine)
-
-    ENGINE = 'e' * 64
-
-    def image_library(self):
-        """A library whose index lists an image toolchain, so sessions get a container engine."""
-        self.library.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.library, 0o700)
-        (self.library / 'index.json').write_text(json.dumps({'schema': 1, 'toolchains': [{
-            'name': 'db', 'version': '16', 'default': False, 'commands': [], 'path': [], 'env': {}, 'requires': [],
-            'notes': [], 'check': ['true'], 'source': [], 'verified': {'base': 'x', 'date': '2026-11-24'},
-            'images': [{'reference': 'docker.io/library/db@sha256:' + 'a' * 64, 'image_id': 'd' * 64}]}]}))
-        default = self.base / 'default-seccomp.json'
-        default.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
-        return {'FAKE_SECCOMP': str(default)}
-
-    def engine_run(self):
-        return next((c for c in self.calls() if c[:2] == ['run', '--detach']), None)
-
-    def test_session_engine_owns_the_network_and_joins_the_session(self):
-        # session-container-engine: Engine for sessions with library images / Loopback endpoint /
-        # Engine mounts only the workspace and the image store / Engine lifecycle follows the session.
-        engine_env = self.image_library()
-        restricted = self.restricted_fixture()
-        for mode, values in (('unrestricted', {}), ('offline', restricted)):
-            with self.subTest(mode=mode):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', **(values | engine_env | {'FIXTURE_SHELL_NETWORK': mode}))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                run, create = self.engine_run(), self.create()
-                self.assertIsNotNone(run)
-                calls = self.calls()
-                self.assertLess(calls.index(run), calls.index(create))
-                # support-nested-systemd-containers: the startup program runs as the user
-                # namespace's root with CHOWN, without --init (design D1).
-                for option in ('--rm', '--userns=keep-id:uid=1000,gid=1000', '--cap-drop=all',
-                               '--cap-add=SETUID,SETGID,SYS_CHROOT,CHOWN', '--security-opt=no-new-privileges',
-                               '--http-proxy=false'):
-                    self.assertIn(option, run)
-                self.assertNotIn('--init', run)
-                self.assertEqual(run[run.index('--user') + 1], '0:0')
-                name = run[run.index('--name') + 1]
-                self.assertTrue(name.startswith('my-project-engine-'), name)
-                self.assertEqual(run[-2:], ['localhost/fixture-shell-engine:latest', '2375'])
-                volumes = [run[i + 1] for i, arg in enumerate(run) if arg == '--volume']
-                workspace = str(self.project.resolve())
-                self.assertEqual(volumes, ['/var/lib/sandbox-engine',
-                                           str(self.library / '.images/storage') + ':/var/lib/shared:ro',
-                                           workspace + ':' + workspace + ':rw'])
-                labels = [run[i + 1] for i, arg in enumerate(run) if arg == '--label']
-                self.assertTrue(any(re.fullmatch(r'sandbox-engine\.owner=[0-9]+-[0-9]+', label) for label in labels))
-                self.assertIn('sandbox-engine.store=' + str(self.library / '.images'), labels)
-                self.assertEqual('--network=none' in run, mode == 'offline')
-                self.assertFalse([arg for arg in create if arg.startswith('--network=')])
-                self.assertEqual(create[create.index('--network') + 1], 'container:' + self.ENGINE)
-                self.assertTrue(any(arg.endswith(':/etc/hosts:ro') for arg in create))
-                for variable in ('CONTAINER_HOST', 'DOCKER_HOST'):
-                    self.assertIn(variable + '=tcp://127.0.0.1:2375', create)
-                    self.assertNotIn(variable, [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv'])
-                self.assertIn(['exec', '--user', 'podman', self.ENGINE, 'podman', '--remote', '--url',
-                               'tcp://127.0.0.1:2375', 'info', '--format', '{{.Host.Security.Rootless}}'], calls)
-                # Every launcher command in the engine runs as its user (design D4).
-                in_engine = [call for call in calls if call[0] == 'exec' and self.ENGINE in call]
-                self.assertTrue(in_engine)
-                self.assertEqual([call[:4] for call in in_engine],
-                                 [['exec', '--user', 'podman', self.ENGINE]] * len(in_engine))
-                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], calls)
-                hosts = Path(str(self.log) + '.hosts').read_text()
-                self.assertIn('127.0.0.1\tlocalhost\n', hosts)
-                self.assertIn('127.0.0.1\t' + 'a' * 12 + ' my-project-', hosts)
-                self.assertIn('the session budgets apply to it as well', result.stderr)
-                # The engine gets the session budgets, verified like the agent's (design D7).
-                budgets = [arg for arg in create if arg.startswith(('--memory=', '--cpus=', '--pids-limit='))]
-                self.assertTrue(budgets)
-                self.assertEqual(budgets, [arg for arg in run if arg.startswith(('--memory=', '--cpus=', '--pids-limit='))])
-
-    def test_no_engine_without_images_or_without_the_library(self):
-        # session-container-engine: Library without images / Library mount disabled.
-        result = self.run_wrapper('-c', 'true')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNone(self.engine_run())
-        unsets = [a for i, a in enumerate(self.create()[1:]) if self.create()[i] == '--unsetenv']
-        self.assertIn('CONTAINER_HOST', unsets)
-        self.assertIn('DOCKER_HOST', unsets)
-        engine_env = self.image_library()
-        self.log.unlink()
-        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_TOOLCHAINS='0', **engine_env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNone(self.engine_run())
-        self.assertFalse([arg for arg in self.create() if arg.startswith('CONTAINER_HOST=')])
-
-    def test_engine_failures_stop_the_launch_before_the_session(self):
-        # session-container-engine: Engine fails to start.
-        engine_env = self.image_library()
-        sleep = self.bin / 'sleep'
-        sleep.write_text('#!/bin/sh\nexit 0\n')
-        sleep.chmod(0o755)
-        cases = ({'FAKE_ENGINE_IMAGE_STATUS': '1'}, 'container engine image', False),
-        cases += (({'FAKE_ENGINE_STATUS': '125'}, 'cannot start the container engine', False),
-                  ({'FAKE_ENGINE_READY': 'false'}, 'did not answer as a rootless engine', True),
-                  ({'FAKE_ENGINE_BUDGETS': '1 1 1 []'}, 'container engine resource budgets were not applied', True))
-        for extra, message, started in cases:
-            with self.subTest(message=message):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', **(engine_env | extra))
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(message, result.stderr)
-                self.assertFalse([c for c in self.calls() if c[0] == 'create'])
-                removed = ['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE] in self.calls()
-                self.assertEqual(removed, started)
-
-    def test_signal_removes_the_engine_with_the_session(self):
-        # session-container-engine: Engine lifecycle follows the session / Session ends.
-        engine_env = self.image_library()
-        proc = subprocess.Popen([str(WRAPPER)], cwd=self.project, env=self.env | engine_env | {'FAKE_WAIT': '1'},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        deadline = time.monotonic() + 15
-        while not Path(str(self.log) + '.started').exists():
-            self.assertLess(time.monotonic(), deadline, 'the fake engine never started the session container')
-            time.sleep(0.02)
-        proc.terminate()
-        proc.communicate(timeout=25)
-        self.assertEqual(proc.returncode, 143)
-        self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], self.calls())
-
-    def test_engine_budgets_follow_the_agent_rules(self):
-        # session-container-engine: Engine budgets / Delegated controllers / Cgroupfs engine.
-        engine_env = self.image_library()
-        for manager, kernel in (('systemd', '6.6.87.2-microsoft-standard-WSL2'), ('cgroupfs', '6.6.87.2'),
-                                ('cgroupfs', '5.4.0')):
-            with self.subTest(manager=manager, kernel=kernel):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', FAKE_CGROUP_MANAGER=manager, FAKE_KERNEL=kernel, **engine_env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                run, create = self.engine_run(), self.create()
-                budget = ('--memory=', '--cpus=', '--pids-limit=')
-                self.assertEqual([a for a in run if a.startswith(budget)], [a for a in create if a.startswith(budget)])
-                self.assertEqual('--memory=4294967296' in run, manager == 'systemd')
-                # On the process rlimit fallback the engine's entrypoint sets the limit
-                # given after the port; the engine applies no process rlimit.
-                fallback = manager == 'cgroupfs' and kernel != '5.4.0'
-                self.assertNotIn('--ulimit', run)
-                self.assertEqual(run[run.index('localhost/fixture-shell-engine:latest') + 1:],
-                                 ['2375', '512'] if fallback else ['2375'])
-                self.assertEqual(self.has_step(create), fallback)
-                self.assertEqual(['exec', '--user', 'podman', self.ENGINE, 'grep', '^Max processes ', '/proc/1/limits']
-                                 in self.calls(), fallback)
-
-    def test_engine_process_rlimit_is_verified_before_the_session(self):
-        # set-process-limits-inside-containers: the engine's first process, its startup
-        # program (support-nested-systemd-containers), must run with the budget; an exec
-        # process would show the engine's default.
-        engine_env = self.image_library() | {'FAKE_CGROUP_MANAGER': 'cgroupfs'}
-        result = self.run_wrapper('-c', 'true', **engine_env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for env, message in (
-                ({'FAKE_ENGINE_LIMIT': '63948 63948'}, 'does not run with the process rlimit fallback'),
-                ({'FAKE_ENGINE_LIMIT': '512 1024'}, 'does not run with the process rlimit fallback'),
-                ({'FAKE_ENGINE_LIMIT': '256 256'}, 'does not run with the process rlimit fallback'),
-                ({'FAKE_ENGINE_LIMIT': 'missing'}, 'cannot read the process rlimit of the container engine'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375'])},
-                 'container engine resource budgets were not applied'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375', '256'])},
-                 'container engine resource budgets were not applied'),
-                # An engine still started under --init, or by its services directly.
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/run/podman-init', '--', '/usr/local/bin/sandbox-engine-start',
-                                                      '2375', '512'])}, 'container engine resource budgets were not applied'),
-                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine', '2375', '512'])},
-                 'container engine resource budgets were not applied'),
-                ({'FAKE_ENGINE_BUDGETS': '0 0 -1 [RLIMIT_NPROC=512:512,]'},
-                 'container engine resource budgets were not applied')):
-            with self.subTest(env=env):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', **engine_env, **env)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(message, result.stderr)
-                self.assertFalse(any(c[0] == 'create' for c in self.calls()))
-                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], self.calls())
-
-    def test_engine_cgroup_delegation_state_is_reported(self):
-        # support-nested-systemd-containers: Ineligible engines are announced; a
-        # delegated engine is silent, and any other state stops the launch.
-        engine_env = self.image_library()
-        notice = 'systemd containers and explicit limits for nested containers are unavailable'
-        for state, status, message in (
-                (None, 0, None),
-                ('ineligible: /sys/fs/cgroup is mounted without nsdelegate', 0,
-                 notice + ': /sys/fs/cgroup is mounted without nsdelegate'),
-                ('eligible', 1, 'reports an unexpected cgroup delegation state'),
-                ('delegated extra', 1, 'reports an unexpected cgroup delegation state'),
-                ('fail', 1, 'cannot read the cgroup delegation state'),
-                ('ineligible: \x1b[2Jcleared', 1, 'invalid cgroup delegation state'),
-                ('ineligible: ', 1, 'invalid cgroup delegation state'),
-                ('delegated\r', 1, 'invalid cgroup delegation state')):
-            with self.subTest(state=state):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', **engine_env,
-                                          **({} if state is None else {'FAKE_ENGINE_CGROUP': state}))
-                self.assertEqual(result.returncode, status, result.stderr)
-                calls = self.calls()
-                self.assertIn(['exec', '--user', 'podman', self.ENGINE, '/usr/local/bin/sandbox-engine-cgroup'], calls)
-                if status == 0:
-                    self.assertTrue(any(call[0] == 'create' for call in calls))
-                    if message:
-                        self.assertIn(message, result.stderr)
-                    else:
-                        self.assertNotIn(notice, result.stderr)
-                    continue
-                self.assertIn(message, result.stderr)
-                self.assertFalse(any(call[0] == 'create' for call in calls))
-                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], calls)
-
-    def test_engines_of_launchers_that_no_longer_run_are_removed(self):
-        # session-container-engine: Session-owned engine storage / Interrupted session.
-        engine_env = self.image_library()
-        fields = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()
-        alive = f'{os.getpid()}-{fields[19]}'
-        listing = 'f' * 64 + ' 1-1\\n' + 'c' * 64 + ' ' + alive + '\\n'
-        result = self.run_wrapper('-c', 'true', FAKE_ENGINES=listing, **engine_env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        removed = [c[-1] for c in self.calls() if c[:2] == ['rm', '--force']]
-        self.assertIn('f' * 64, removed)
-        self.assertNotIn('c' * 64, removed)
-
-    def test_toolchain_mount_can_be_disabled(self):
-        for value in ('0', 'false', 'no'):
-            with self.subTest(value=value):
-                result = self.run_wrapper(FIXTURE_SHELL_TOOLCHAINS=value)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(any(v.endswith(':/toolchains:ro,nosuid,nodev') for v in self.volumes()))
-                self.assertFalse(self.library.exists())
-        result = self.run_wrapper(FIXTURE_SHELL_TOOLCHAINS='maybe')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('FIXTURE_SHELL_TOOLCHAINS', result.stderr)
-
-    def test_default_toolchain_environment_is_appended(self):
-        sys.path.insert(0, str(ROOT / 'setup'))
-        import toolchains
-        base = toolchains.base_reference(ROOT)
-        self.library.mkdir(parents=True, mode=0o700)
-        entry = {'version': '1', 'default': True, 'commands': ['tool'], 'requires': [], 'notes': [],
-                 'check': ['tool'], 'source': {}}
-        index = {'schema': 1, 'toolchains': [
-            {**entry, 'name': 'current', 'path': ['/toolchains/current/bin'],
-             'env': {'CURRENT_HOME': '/toolchains/current'}, 'verified': {'base': base, 'date': '2026-11-13'}},
-            {**entry, 'name': 'stale', 'path': ['/toolchains/stale/bin'], 'env': {},
-             'verified': {'base': 'docker.io/library/other@sha256:' + 'e' * 64, 'date': '2026-11-13'}}]}
-        (self.library / 'index.json').write_text(json.dumps(index))
-        result = self.run_wrapper(FAKE_IMAGE_ENV='PATH=/usr/bin:/bin\nNODE_VERSION=22')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        environment = self.environment()
-        self.assertIn('PATH=/usr/bin:/bin:/toolchains/current/bin', environment)
-        self.assertIn('CURRENT_HOME=/toolchains/current', environment)
-        self.assertFalse(any('/toolchains/stale' in e for e in environment))
-        self.assertEqual(result.stderr.count('toolchain stale was verified on another base image'), 1)
-        self.assertIn('verify stale', result.stderr)
-
-    def test_toolchain_variables_and_protected_session_variables(self):
-        # The shell profile declares no agent variables, so another agent's
-        # variables reach the shell; neutral session variables never do.
-        sys.path.insert(0, str(ROOT / 'setup'))
-        import toolchains
-        self.library.mkdir(parents=True, mode=0o700)
-        entry = {'name': 'tools', 'version': '1', 'default': True, 'commands': ['tool'], 'requires': [],
-                 'notes': [], 'check': ['tool'], 'source': {}, 'path': ['/toolchains/tools/bin'],
-                 'verified': {'base': toolchains.base_reference(ROOT), 'date': '2026-11-15'}}
-        index = {'schema': 1, 'toolchains': [entry | {'env': {
-            'JAVA_HOME': '/toolchains/tools', 'OTHER_AGENT_BASE_URL': 'https://example.invalid'}}]}
-        (self.library / 'index.json').write_text(json.dumps(index))
-        result = self.run_wrapper()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        environment = self.environment()
-        self.assertIn('JAVA_HOME=/toolchains/tools', environment)
-        self.assertIn('OTHER_AGENT_BASE_URL=https://example.invalid', environment)
-        for variable in ('FIXTURE_SHELL_CONFIG_DIR', 'HISTFILE', 'HOME'):
-            with self.subTest(variable=variable):
-                self.log.unlink(missing_ok=True)
-                index['toolchains'][0]['env'] = {variable: '/toolchains/tools'}
-                (self.library / 'index.json').write_text(json.dumps(index))
-                result = self.run_wrapper()
-                if variable == 'HISTFILE':
-                    # Not a protected name, but the wrapper sets its own value after the toolchains.
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    values = [e.split('=', 1)[1] for e in self.environment() if e.startswith('HISTFILE=')]
-                    self.assertEqual(values[-1], '/fixture-shell-home/.config/fixture-shell/bash_history')
-                    continue
-                if variable == 'FIXTURE_SHELL_CONFIG_DIR':
-                    # The profile's own variables are left out with a warning; the core sets its value.
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(variable, result.stderr)
-                    values = [e.split('=', 1)[1] for e in self.environment() if e.startswith(variable + '=')]
-                    self.assertEqual(values, ['/fixture-shell-home/.config/fixture-shell'])
-                    continue
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('toolchain library check failed', result.stderr)
-                self.assertFalse(any(c[0] == 'create' for c in self.calls()))
-
-    def test_restricted_sessions_declare_the_toolchain_mount(self):
-        values = self.restricted_fixture()
-        for mode in ('offline',):
-            with self.subTest(mode=mode):
-                self.log.unlink(missing_ok=True)
-                Path(str(self.log) + '.control').unlink(missing_ok=True)
-                result = self.run_wrapper(**(values | {'FIXTURE_SHELL_NETWORK': mode}))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                agent = next(c for c in self.calls() if c[0] == 'create'
-                             and not any(a.startswith('io.fixture-shell.egress=') for a in c))
-                volumes = [agent[i + 1] for i, a in enumerate(agent) if a == '--volume']
-                self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', volumes)
-                control = [json.loads(line) for line in Path(str(self.log) + '.control').read_text().splitlines()]
-                self.assertTrue(any(c[i:i + 2] == ['--mount-target', '/toolchains']
-                                    for c in control for i in range(len(c) - 1)), control)
-
-    def restricted_fixture(self):
-        # Argument/lifecycle instrumentation only. Real guard and protected-path
-        # acceptance lives in test_network_runtime; no production check is changed.
-        self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
-        return dict(FAKE_NETWORK='1', FAKE_INFO='true linux true',
-                    CONTAINER_HOST='unix:///run/service.sock',
-                    FIXTURE_SHELL_NETWORK='offline')
-
-    def test_offline_default_ignores_mirror_selection(self):
-        values = self.restricted_fixture() | {'FIXTURE_SHELL_NETWORK': ''}
-        (self.project / '.sandbox-mirrors.json').write_text('invalid JSON')
-        result = self.run_wrapper('-c', 'true', **values)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('network mode=offline', result.stderr)
-        self.assertNotIn('mirror profile=', result.stderr)
-
-    def test_explicit_mirror_uses_restricted_entry_without_provider_settings(self):
-        values = self.restricted_fixture()
-        runtime = self.base / 'egress'
-        runtime.mkdir(mode=0o700)
-        values.update(FIXTURE_SHELL_NETWORK='mirror', FIXTURE_SHELL_NETWORK_RUNTIME_DIR=str(runtime),
-                      FIXTURE_SHELL_EGRESS_IMAGE='sha256:' + 'e' * 64)
-        result = self.run_wrapper('-c', 'true', **values)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('network mode=mirror', result.stderr)
-        agent = next(call for call in self.calls() if call[0] == 'create' and '--cidfile' in call
-                     and any(arg.startswith('CONTAINER_NAME=') for arg in call))
-        command = self.created_command(agent)
-        self.assertIn('--mirror', command)
-        self.assertIn('--mirror-only', command)
-        self.assertNotIn('--provider', command)
-        self.assertNotIn('HTTPS_PROXY=http://127.0.0.1:18080', agent)
-
-    def test_hardening_and_budgets_in_every_mode(self):
-        values = self.restricted_fixture()
-        cases = [(mode, state, flags, {}) for mode in ('offline', 'unrestricted')
-                 for state in ('', str(self.state)) for flags in ((), ('--container-shell',))]
-        for mode, state, flags, extra in cases:
-            with self.subTest(mode=mode, state=state, flags=flags, extra=extra):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*flags, **(values | extra | {
-                    'FIXTURE_SHELL_NETWORK': mode, 'FIXTURE_SHELL_STATE_DIR': state}))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                creates = [c for c in self.calls() if c[0] == 'create']
-                self.assertEqual(len(creates), 1)
-                for create in creates:
-                    for option in ('--cap-drop=all', '--security-opt=no-new-privileges', '--userns=keep-id'):
-                        self.assertIn(option, create)
-                    self.assertIn(f'{os.getuid()}:{os.getgid()}', create)
-                    proxy = any(a.startswith('io.fixture-shell.egress=') for a in create)
-                    self.assertEqual('--pids-limit=128' in create, proxy)
-                    self.assertEqual('--memory=256m' in create, proxy)
-                    agent = ('--memory=4294967296', '--cpus=2', '--pids-limit=512')
-                    for option in agent:
-                        self.assertEqual(option in create, not proxy)
-                    self.assertFalse(any(a == '--timeout' for a in create))
-                agent_inspect = [c for c in self.calls() if c[0] == 'inspect' and '{{.HostConfig.Memory}}' in c[-2]]
-                self.assertEqual(len(agent_inspect), 1)
-                self.assertEqual(agent_inspect[0][-1], OWNED_ID)
-                if '--container-shell' not in flags:
-                    self.assertNotIn('lifetime limit', result.stderr)
-
-    def test_process_rlimit_step_wraps_the_entry_program(self):
-        # set-process-limits-inside-containers, design D1 and D2: on the fallback the
-        # session's first process sets the limit, then executes the entry program.
-        restricted = self.restricted_fixture()
-        guard = '/opt/sandbox-egress/guard'
-        rlimit, cgroup, none = {'FAKE_CONTROLLERS': '[cpu memory]'}, {}, {'FAKE_CONTROLLERS': '[cpu memory]',
-                                                                            'FAKE_KERNEL': '5.10.0'}
-        for mode, values, init, entry in (('unrestricted', {}, True, '/bin/bash'), ('offline', restricted, False, guard)):
-            for mechanism, env in (('rlimit', rlimit), ('cgroup', cgroup), ('none', none)):
-                with self.subTest(mode=mode, mechanism=mechanism):
-                    self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper('-c', 'true', **(values | env | {'FIXTURE_SHELL_NETWORK': mode}))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    create = self.create()
-                    self.assertNotIn('--ulimit', create)
-                    self.assertEqual(create.count('--entrypoint'), 1)
-                    self.assertEqual('--init' in create, init)
-                    application = (['/bin/bash', '-c', 'true'] if mode == 'unrestricted'
-                                   else ['--offline', '--', '/bin/bash', '-c', 'true'])
-                    inspected = [c[-2] for c in self.calls() if c[0] == 'inspect' and c[-1] == OWNED_ID]
-                    if mechanism == 'rlimit':
-                        self.assertEqual(create[create.index('--entrypoint') + 1], '/bin/sh')
-                        self.assertEqual(self.created_command(create),
-                                         [*self.step(), entry, *application[mode == 'unrestricted':]])
-                        self.assertEqual(inspected[1:], ['{{.Path}}', *(f'{{{{index .Args {i}}}}}'
-                                                                        for i in range(3 + 2 * init))])
-                    else:
-                        self.assertEqual(create[create.index('--entrypoint') + 1], entry)
-                        self.assertEqual(self.created_command(create), application[mode == 'unrestricted':])
-                        self.assertEqual(len(inspected), 1)
-        # The qualification probe goes through the same launch and gets the same step.
-        input_file = self.base / 'qualification/input.json'
-        input_file.parent.mkdir()
-        input_file.write_text('{}')
-        self.log.unlink(missing_ok=True)
-        result = self.run_wrapper('--container-qualify-probe', **restricted, **rlimit,
-                                  FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.created_command(self.create()),
-                         [*self.step(), guard, '--offline', '--', '/usr/bin/python3', '-I',
-                          '/opt/sandbox-egress/qualification_probe.py', 'probe'])
 
     def test_budget_overrides_and_rejections_precede_engine(self):
         result = self.run_wrapper(FIXTURE_SHELL_MEMORY_LIMIT='8G', FIXTURE_SHELL_CPU_LIMIT='1.5',
@@ -964,6 +608,9 @@ class LauncherTests(unittest.TestCase):
                     self.assertFalse(fresh.exists())
 
     def test_budget_rules_match_shared_python_module(self):
+        # Shared rules compared as tables (speed-up-launcher-tests, design D3): every
+        # value against network/agent_budgets.py without a launch, then one launch
+        # per outcome for the created command and the messages.
         import sys
         sys.path.insert(0, str(ROOT / 'network'))
         import agent_budgets
@@ -972,67 +619,289 @@ class LauncherTests(unittest.TestCase):
             for value in values:
                 with self.subTest(rejected=name, value=value), self.assertRaises(agent_budgets.BudgetError):
                     agent_budgets.normalize({name: value})
-        for name, values in BUDGET_ACCEPTED.items():
-            for value in values:
-                with self.subTest(accepted=name, value=value):
-                    self.log.unlink(missing_ok=True)
-                    expected = agent_budgets.normalize({name: value})
-                    result = self.run_wrapper(**{'FIXTURE_SHELL_' + name: value})
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    create = self.create()
-                    timeout = int(create[create.index('--timeout') + 1]) if '--timeout' in create else 0
-                    configured = Path(str(self.log) + '.budgets').read_text().split()
-                    actual = dict(memory=int(configured[0]), nano_cpus=int(configured[1]),
-                                  pids=int(configured[2]), timeout=timeout)
-                    self.assertEqual(actual, expected)
-                    self.assertEqual(actual[keys[name]], expected[keys[name]])
-        # The process-budget mechanism: the same kernel rule in Bash and Python.
-        for kernel in ('6.6.87.2-microsoft-standard-WSL2', '5.14', '5.14.0-427.13.1.el9_4.x86_64',
-                       '5.15.0-91-generic', '6.8.9+deb13', '10.0', '5.140', '5.13.19', '5.10.0-28-amd64',
-                       '4.18.0-553.el8_10.x86_64', '5.9', '', '5', '5.', 'x5.14', ' 5.14', '5.14 x',
-                       '5.14-\x1b[0m', '5.14/x', '5.x', '12345.1', '5.14.0-é'):
-            for controllers in ('[cpu memory]', '[cpu memory pids]'):
-                with self.subTest(kernel=kernel, controllers=controllers):
-                    self.log.unlink(missing_ok=True)
-                    mechanism = agent_budgets.process_mechanism(controllers, kernel)
-                    result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_KERNEL=kernel)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    create = self.create()
-                    self.assertEqual('--pids-limit=512' in create, mechanism == 'cgroup')
-                    self.assertEqual(self.has_step(create), mechanism == 'rlimit')
-                    self.assertNotIn('--ulimit', create)
-                    if mechanism == 'none':
-                        self.assertIn(agent_budgets.fallback_reason(kernel), result.stderr)
-        # Delegation: the same cgroup manager rule in Bash and Python.
-        for manager in ('systemd', 'cgroupfs', 'none', 'other'):
-            for controllers in ('[cpu memory pids]', '[memory]', '[]'):
-                with self.subTest(manager=manager, controllers=controllers):
-                    self.log.unlink(missing_ok=True)
-                    delegated = agent_budgets.delegated(controllers, manager)
-                    result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_CGROUP_MANAGER=manager)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    create = self.create()
-                    self.assertEqual(any(a.startswith('--memory=') for a in create), 'memory' in delegated)
-                    self.assertEqual(any(a.startswith('--cpus=') for a in create), 'cpu' in delegated)
-                    self.assertEqual('--pids-limit=512' in create, 'pids' in delegated)
-                    self.assertEqual(self.has_step(create),
-                                     agent_budgets.process_mechanism(delegated, '6.6.87.2') == 'rlimit')
-                    for controller in {'memory', 'cpu', 'pids'} - set(delegated):
-                        self.assertIn(agent_budgets.cgroup_reason(controller, manager), result.stderr)
         for manager in ('', 'Systemd', 'system d', 'x' * 33):
-            with self.subTest(malformed_manager=manager):
-                with self.assertRaises(agent_budgets.ControllerError):
-                    agent_budgets.delegated('[cpu memory pids]', manager)
-                self.assertEqual(self.run_wrapper(FAKE_CGROUP_MANAGER=manager).returncode, 1)
+            with self.subTest(malformed_manager=manager), self.assertRaises(agent_budgets.ControllerError):
+                agent_budgets.delegated('[cpu memory pids]', manager)
+        # The accepted values through the core: each launch sets all four budgets.
+        for row in range(max(len(values) for values in BUDGET_ACCEPTED.values())):
+            values = {name: cases[row % len(cases)] for name, cases in BUDGET_ACCEPTED.items()}
+            with self.subTest(accepted=values):
+                self.log.unlink(missing_ok=True)
+                expected = agent_budgets.normalize(values)
+                result = self.run_wrapper(**{'FIXTURE_SHELL_' + name: value for name, value in values.items()})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                timeout = int(create[create.index('--timeout') + 1]) if '--timeout' in create else 0
+                configured = Path(str(self.log) + '.budgets').read_text().split()
+                actual = dict(memory=int(configured[0]), nano_cpus=int(configured[1]),
+                              pids=int(configured[2]), timeout=timeout)
+                self.assertEqual(actual, {key: expected[key] for key in keys.values()})
+        # The process-budget mechanism: the core's function and the Python rule over every pair.
+        pairs = [(controllers, kernel) for kernel in BUDGET_KERNELS
+                 for controllers in ('[cpu memory]', '[cpu memory pids]')]
+        table = self.core_process_rule(pairs)
+        self.assertEqual(len(table), len(pairs))
+        for (controllers, kernel), actual in zip(pairs, table):
+            with self.subTest(controllers=controllers, kernel=kernel):
+                mechanism = agent_budgets.process_mechanism(controllers, kernel)
+                self.assertEqual(actual, (mechanism, agent_budgets.fallback_reason(kernel) if mechanism == 'none' else ''))
+        # One launch per mechanism: the created command and the fallback message.
+        for controllers, kernel, mechanism in (('[cpu memory pids]', '5.10.0-28-amd64', 'cgroup'),
+                                               ('[cpu memory]', '5.14', 'rlimit'),
+                                               ('[cpu memory]', '5.13.19', 'none')):
+            with self.subTest(mechanism=mechanism):
+                self.log.unlink(missing_ok=True)
+                self.assertEqual(agent_budgets.process_mechanism(controllers, kernel), mechanism)
+                result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_KERNEL=kernel)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                self.assertEqual('--pids-limit=1024' in create, mechanism == 'cgroup')
+                self.assertEqual(self.has_step(create), mechanism == 'rlimit')
+                self.assertNotIn('--ulimit', create)
+                self.assertEqual(agent_budgets.fallback_reason(kernel) in result.stderr, mechanism == 'none')
+        # Delegation: the manager rule is inline in the core, so one launch per outcome.
+        for manager, controllers in (('systemd', '[cpu memory pids]'), ('systemd', '[memory]'),
+                                     ('cgroupfs', '[cpu memory pids]'), ('other', '[]')):
+            with self.subTest(manager=manager, controllers=controllers):
+                self.log.unlink(missing_ok=True)
+                delegated = agent_budgets.delegated(controllers, manager)
+                result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_CGROUP_MANAGER=manager)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                self.assertEqual(any(a.startswith('--memory=') for a in create), 'memory' in delegated)
+                self.assertEqual(any(a.startswith('--cpus=') for a in create), 'cpu' in delegated)
+                self.assertEqual('--pids-limit=1024' in create, 'pids' in delegated)
+                self.assertEqual(self.has_step(create),
+                                 agent_budgets.process_mechanism(delegated, '6.6.87.2') == 'rlimit')
+                for controller in {'memory', 'cpu', 'pids'} - set(delegated):
+                    self.assertIn(agent_budgets.cgroup_reason(controller, manager), result.stderr)
+
+
+class LauncherHostStateTests(LauncherCase):
+    """Phase 3-4: workspace, isolated state, engine and cgroup checks, SELinux labels."""
+
+    def test_leftover_delegation_opt_in_is_refused(self):
+        # Host Podman delegation was removed: another value of the old variable
+        # mounts no socket and adds no privilege, and the exact old opt-in stops
+        # every launch before any engine query.
+        for value in ('', 'true'):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'test', FIXTURE_SHELL_PODMAN=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                self.assertEqual(create[-2:], ['-c', 'test'])
+                self.assertFalse(any('podman.sock' in a for a in create))
+                self.assertNotIn('--privileged', create)
+                self.assertFalse(any('label=disable' in a for a in create))
+                self.assertIn('CONTAINER_HOST', [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv'])
+        for options in ((), ('-c', 'true'), ('--container-shell',), ('--container-build',)):
+            with self.subTest(options=options):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*options, FIXTURE_SHELL_PODMAN='1')
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('FIXTURE_SHELL_PODMAN=1: host Podman delegation was removed', result.stderr)
+                self.assertIn('--container-toolchain add', result.stderr)
+                self.assertEqual(self.calls(), [])
+
+    def test_workspace_worktree_and_symlink(self):
+        alias = self.base / 'alias'
+        alias.symlink_to(self.project, target_is_directory=True)
+        self.assertEqual(self.run_wrapper(cwd=alias).returncode, 0)
+        self.assertIn(f'{self.project}:{self.project}:rw', self.create())
+        self.assertIn(str(self.project), self.create())
+        self.log.unlink()
+        self.assertEqual(self.run_wrapper('--container-git-worktree', cwd=alias).returncode, 0)
+        self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', self.create())
+        self.assertIn(str(self.project), self.create())
+        self.assertNotIn(f'{self.project}:{self.project}:rw', self.create())
+
+    def test_selinux_launch_labels_only_the_directories_it_creates(self):
+        selinux = self.selinux_tools()
+        home = self.base / 'host-home'
+        shared = {'FIXTURE_SHELL_STATE_DIR': ''}
+        for layout, values, created in (
+                ('isolated', {}, [self.state, self.library]),
+                ('shared', shared, [home / '.config/fixture-shell', home / '.config/openspec'])):
+            with self.subTest(layout=layout):
+                for run in ('first', 'second'):
+                    self.log.unlink(missing_ok=True)
+                    Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+                    result = self.run_wrapper('-c', 'true', **selinux, **values)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    labeled = self.session_label(self.selinux_calls('chcon'))
+                    if run == 'first':
+                        # Each new directory, still empty, gets the shared label and nothing else.
+                        self.assertEqual(labeled, [['chcon', '-t', 'container_file_t', '-l', 's0', '--',
+                                                    os.path.realpath(path), True] for path in created])
+                    else:
+                        self.assertEqual(labeled, [])
+                    create = self.create()
+                    self.assertFalse(any(value.endswith((':z', ':Z', ',z', ',Z')) for value in create))
+                    self.assertNotIn('label=disable', ' '.join(create))
+        # Children created in a labeled new directory inherit its label.
+        self.assertTrue((self.state / '.config/fixture-shell').is_dir())
+
+    def test_selinux_launch_accepts_labeled_and_fixed_context_directories(self):
+        selinux = self.selinux_tools()
+        self.state.mkdir(mode=0o700)
+        self.library.mkdir(mode=0o700, parents=True)
+        for case, env in (('labeled', {}), ('fixed context', {'FAKE_FIXED_CONTEXT': str(self.base)})):
+            with self.subTest(case=case):
+                if case == 'labeled':
+                    self.set_context(self.state)
+                    self.set_context(self.library)
+                else:
+                    self.contexts.write_text('{}')
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **selinux, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if case == 'labeled':
+                    self.assertEqual(self.session_label(self.selinux_calls('chcon')), [])
+                else:
+                    # The fixed-context filesystem holds the session directory too.
+                    self.assertEqual(self.selinux_calls('chcon'), [])
+                self.assertLessEqual({os.path.realpath(self.state), os.path.realpath(self.library)},
+                                     {call[1] for call in self.selinux_calls('stat')})
+                self.create()
+
+    def test_selinux_launch_refuses_existing_unlabeled_directories(self):
+        selinux = self.selinux_tools()
+        home = self.base / 'host-home'
+        config = home / '.config/fixture-shell'
+        self.state.mkdir(mode=0o700)
+        self.library.mkdir(mode=0o700, parents=True)
+        private_label = 'system_u:object_r:container_file_t:s0:c12,c345'
+        cases = (
+            ('isolated', {}, self.state, None, 'state directory'),
+            ('private label', {}, self.state, private_label, 'state directory'),
+            ('read-only', {'FIXTURE_SHELL_STATE_DIR': '', 'FIXTURE_SHELL_READONLY_STATE': '1'}, config, None,
+             'state directory'),
+            ('library', {}, self.library, None, 'toolchain library'),
+        )
+        for case, values, refused, context, kind in cases:
+            with self.subTest(case=case):
+                self.contexts.write_text('{}')
+                if case == 'read-only':
+                    (home / '.config/openspec').mkdir(parents=True, exist_ok=True)
+                    config.mkdir(parents=True, exist_ok=True)
+                    self.set_context(home / '.config/openspec')
+                if case == 'library':
+                    self.set_context(self.state)
+                if context:
+                    self.set_context(refused, context)
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **selinux, **values)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f'{kind} has no container label on this SELinux host: {os.path.realpath(refused)}',
+                              result.stderr)
+                self.assertIn('--container-setup', result.stderr)
+                self.assertIn(f'chcon -R -t container_file_t -l s0 -- {os.path.realpath(refused)}', result.stderr)
+                if case == 'library':
+                    self.assertIn('or set FIXTURE_SHELL_TOOLCHAINS=0', result.stderr)
+                else:
+                    # Refused before anything is created in it.
+                    self.assertFalse(any(refused.iterdir()))
+                self.assertEqual(self.selinux_calls('chcon'), [])
+                self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run')])
+
+    def test_qualification_probe_mounts_its_scratch_state_without_label_checks(self):
+        # The gate's fresh scratch state is not wrapper-owned: offline, the probe
+        # gives it private labels, and it is never checked or labeled here. Its
+        # session directory belongs to the launch and is labeled.
+        restricted = self.restricted_fixture()
+        selinux = self.selinux_tools()
+        installation = self.wrapper.parent
+        for name in ('qualification_probe.py', 'qualification_runtime.py'):
+            shutil.copyfile(ROOT / 'network' / name, installation / 'network' / name)
+        phase = installation.parent / ('.fixture-shell-qualification-' + 'e' * 32 + '-test') / 'isolated'
+        project, home = phase / 'project', phase / 'home'
+        for path in (phase.parent, phase, project, home):
+            path.mkdir(mode=0o700)
+        input_file = phase / 'input.json'
+        input_file.write_text('{}')
+        input_file.chmod(0o600)
+        result = self.run_wrapper('--container-qualify-probe', cwd=project, **restricted, **selinux,
+                                  HOME=str(home), FIXTURE_SHELL_STATE_DIR=str(phase / 'state'),
+                                  FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([value.rsplit(':', 2)[0] for value in self.create() if value.endswith(':rw,Z')],
+                         [str(phase / 'state')])
+        self.assertEqual(self.session_label(self.selinux_calls('chcon')), [])
+        # Every label query and change concerns the session directory alone.
+        session = self.selinux_calls('chcon')[0][-2]
+        self.assertEqual({call[-2] if call[0] == 'chcon' else call[1] for call in self.selinux_calls()}, {session})
+
+    def test_selinux_launch_stops_when_a_new_directory_cannot_be_labeled(self):
+        selinux = self.selinux_tools()
+        result = self.run_wrapper('-c', 'true', **selinux, FAKE_CHCON_STATUS='1')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Permission denied', result.stderr)
+        self.assertIn(f'cannot give the new directory the container label on this SELinux host: {self.state}',
+                      result.stderr)
+        self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run')])
+
+    def test_selinux_launch_labels_its_session_directory_before_any_session_file(self):
+        # support-selinux-egress-sessions, design D1: the proxy, the agent and the
+        # session engine mount files from the session directory.
+        restricted = self.restricted_fixture()
+        selinux = self.selinux_tools()
+        self.state.mkdir(mode=0o700)
+        self.library.mkdir(mode=0o700, parents=True)
+        self.set_context(self.state)
+        self.set_context(self.library)
+        runtime = self.base / 'egress'
+        runtime.mkdir(mode=0o700)
+        mirror = {'FIXTURE_SHELL_NETWORK': 'mirror', 'FIXTURE_SHELL_NETWORK_RUNTIME_DIR': str(runtime),
+                  'FIXTURE_SHELL_EGRESS_IMAGE': 'sha256:' + 'e' * 64}
+        for mode, values, parent in (('unrestricted', {'FIXTURE_SHELL_NETWORK': 'unrestricted'}, self.session_tmp),
+                                     ('offline', {}, self.session_tmp), ('mirror', mirror, runtime)):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **(restricted | selinux | values))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # Labeled once, while empty, and nothing else needed a label.
+                self.assertEqual(self.session_label(self.selinux_calls('chcon'), parent), [])
+                self.create()
+                self.assertEqual(list(parent.iterdir()), [])
+        # A failing label stops the launch before any container call, and the
+        # session directory is removed.
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper('-c', 'true', **(restricted | selinux), FAKE_CHCON_STATUS='1')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot give the new directory the container label on this SELinux host: '
+                      + str(self.session_tmp), result.stderr)
+        self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run', 'start')])
+        self.assertEqual(list(self.session_tmp.iterdir()), [])
+
+    def test_engines_without_selinux_query_and_change_no_label(self):
+        selinux = self.selinux_tools() | {'FAKE_SELINUX': 'false'}
+        for values in ({}, {'FIXTURE_SHELL_STATE_DIR': ''}, {'FIXTURE_SHELL_STATE_DIR': '', 'FIXTURE_SHELL_READONLY_STATE': '1'}):
+            with self.subTest(values=values):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **selinux, **values)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.create()
+        self.assertEqual(self.selinux_calls(), [])
+        for value in ('', 'yes', 'true\ntrue'):
+            with self.subTest(response=value):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', FAKE_SELINUX=value)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('invalid engine SELinux state response', result.stderr)
+                self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run')])
 
     def test_budgets_follow_delegated_controllers(self):
         notices = {'memory': 'agent memory budget not enforced: cgroup controller memory',
                    'cpu': 'agent CPU budget not enforced: cgroup controller cpu',
                    'pids': 'agent process budget not enforced: cgroup controller pids'}
-        rlimit_notice = ('agent process budget enforced through the process rlimit (512 tasks of the session user, '
+        rlimit_notice = ('agent process budget enforced through the process rlimit (1024 tasks of the session user, '
                          'threads included): cgroup controller pids is not delegated')
         old_kernel = 'kernel 5.13.19 counts the process rlimit per user, not per container'
-        flags = {'memory': '--memory=4294967296', 'cpu': '--cpus=2', 'pids': '--pids-limit=512'}
+        flags = {'memory': '--memory=6442450944', 'cpu': '--cpus=4', 'pids': '--pids-limit=1024'}
         # Without pids, a kernel from 5.14 counts the process rlimit per container: the
         # fallback applies. An older or unrecognized kernel leaves the budget unenforced.
         for kernel, fallback, reason in (('6.6.87.2-microsoft-standard-WSL2', True, ''),
@@ -1040,6 +909,10 @@ class LauncherTests(unittest.TestCase):
                                          ('unknown', False, 'unrecognized kernel version')):
             for controllers in ('[cpu memory pids]', '[cpuset cpu io memory pids]', '[memory pids]',
                                 '[cpu pids]', '[cpu memory]', '[]'):
+                # With the pids controller the kernel is never read (process_budget_rule),
+                # so those lists run with the first kernel only.
+                if 'pids' in controllers[1:-1].split() and not fallback:
+                    continue
                 with self.subTest(controllers=controllers, kernel=kernel):
                     self.log.unlink(missing_ok=True)
                     result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_KERNEL=kernel)
@@ -1067,14 +940,14 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         create = self.create()
         self.assertFalse(any(a.startswith(('--memory=', '--cpus=')) for a in create))
-        self.assertNotIn('--pids-limit=512', create)
+        self.assertNotIn('--pids-limit=1024', create)
         self.assertIn('--pids-limit=-1', create)
         self.assertNotIn('--ulimit', create)
         self.assertTrue(self.has_step(create))
         manager = 'the rootless engine uses the cgroupfs cgroup manager, which applies no cgroup limits'
         for budget in ('memory', 'CPU'):
             self.assertIn(f'agent {budget} budget not enforced: {manager}', result.stderr)
-        self.assertIn('agent process budget enforced through the process rlimit (512 tasks of the session user, '
+        self.assertIn('agent process budget enforced through the process rlimit (1024 tasks of the session user, '
                       'threads included): ' + manager, result.stderr)
         self.log.unlink(missing_ok=True)
         result = self.run_wrapper(FAKE_CONTROLLERS='[cpu memory pids]', FAKE_CGROUP_MANAGER='cgroupfs',
@@ -1109,9 +982,9 @@ class LauncherTests(unittest.TestCase):
                 self.assertFalse(any(c[0] in ('create', 'build', 'image') for c in self.calls()))
         # A delegated controller whose limit the engine drops still stops the launch;
         # an unenforced limit that unexpectedly appears is rejected too.
-        for controllers, reported in (('[memory pids]', '0 0 512'), ('[memory pids]', '4294967296 2000000000 512'),
-                                      ('[cpu memory]', '4294967296 2000000000 512'),
-                                      ('[cpu memory]', '4294967296 2000000000 2048')):
+        for controllers, reported in (('[memory pids]', '0 0 1024'), ('[memory pids]', '6442450944 4000000000 1024'),
+                                      ('[cpu memory]', '6442450944 4000000000 1024'),
+                                      ('[cpu memory]', '6442450944 4000000000 2048')):
             with self.subTest(controllers=controllers, reported=reported):
                 self.log.unlink(missing_ok=True)
                 result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_AGENT_BUDGETS=reported)
@@ -1129,127 +1002,6 @@ class LauncherTests(unittest.TestCase):
         result = self.run_wrapper(FAKE_CONTROLLERS_STATUS='125')
         self.assertEqual(result.returncode, 1)
         self.assertIn('cannot query the rootless cgroup controllers', result.stderr)
-
-    def test_engine_default_secrets_are_masked_in_every_mode(self):
-        mask = 'type=tmpfs,destination=/run/secrets,ro=true'
-        for args, env in (((), {}), (('--container-shell',), {}), (('--container-git-worktree',), {})):
-            with self.subTest(args=args, env=env):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*args, **env)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                create = self.create()
-                index = create.index(mask)
-                self.assertEqual(create[index - 1], '--mount')
-                self.assertEqual(create.count(mask), 1)
-                self.assertFalse(any(':/run/secrets' in arg for arg in create))
-
-    def assert_agent_dev_layout(self, create):
-        self.assertIn('--read-only', create)
-        self.assertNotIn('--read-only-tmpfs=false', create)
-        # The engine provides /dev and a devpts that allows pseudo-terminals; an
-        # explicit devpts would get ptmxmode=000.
-        tmpfs = [create[i + 1] for i, arg in enumerate(create) if arg == '--tmpfs']
-        self.assertFalse(any(t == '/dev' or t.startswith('/dev:') or t.startswith('/dev/') for t in tmpfs), tmpfs)
-        mounts = [create[i + 1] for i, arg in enumerate(create) if arg == '--mount']
-        self.assertFalse(any('type=devpts' in m or m.endswith('destination=/dev') or 'destination=/dev,' in m
-                             for m in mounts), mounts)
-        self.assertIn('type=tmpfs,destination=/dev/shm,ro=true', mounts)
-        self.assertIn('type=tmpfs,destination=/run/secrets,ro=true', mounts)
-
-    def test_agent_dev_layout_attaches_terminals_in_every_mode(self):
-        values = self.restricted_fixture()
-        cases = [(mode, flags, {}) for mode in ('offline', 'unrestricted')
-                 for flags in ((), ('--container-shell',), ('--container-git-worktree',))]
-        for mode, flags, extra in cases:
-            with self.subTest(mode=mode, flags=flags, extra=extra):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*flags, **(values | extra | {'FIXTURE_SHELL_NETWORK': mode}))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                for create in (c for c in self.calls() if c[0] == 'create'):
-                    if any(a.startswith('io.fixture-shell.egress=') for a in create):
-                        # The proxy never attaches a terminal and keeps /dev read-only.
-                        self.assertIn('--read-only-tmpfs=false', create)
-                        self.assertFalse(any(a.startswith('/dev') or 'destination=/dev' in a for a in create))
-                    else:
-                        self.assert_agent_dev_layout(create)
-
-    def test_ignored_budgets_stop_before_start_and_remove_owned_container(self):
-        for reported in ('0 0 0', '4294967296 2000000000 0', '4294967296 0 512', '0 2000000000 512',
-                         '4294967296 2000000000 513', ''):
-            with self.subTest(reported=reported):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(FAKE_AGENT_BUDGETS=reported)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn('agent resource budgets were not applied', result.stderr)
-                self.assertIn('controller delegation', result.stderr)
-                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-                self.assertTrue(any(c[0] == 'rm' and c[-1] == OWNED_ID for c in self.calls()))
-        # The process rlimit fallback (set-process-limits-inside-containers): no cgroup limit,
-        # no engine process rlimit at or below the budget, and the created command starts
-        # with the step that sets the budget. Each failure removes only the owned container.
-        configured = '4294967296 2000000000 '
-        shell = ['/run/podman-init', '--', '/bin/sh', *self.step(), '/bin/bash']
-        for reported, command in (
-                (configured + '-1 [RLIMIT_NPROC=512:512,]', None),
-                (configured + '-1 [RLIMIT_NPROC=256:63948,]', None),
-                (configured + '-1 [RLIMIT_NPROC=63948:512,]', None),
-                (configured + '-1 [RLIMIT_NPROC=63948:63948,RLIMIT_NPROC=100:100,]', None),
-                (configured + '512 []', None), (configured + '-1 RLIMIT_NPROC=63948:63948', None),
-                (configured + '-1 [RLIMIT_NPROC=63948:63948]', None), (configured + '-1', None),
-                (configured + '-1 [] extra', None),
-                (configured + '-1 []', ['/run/podman-init', '--', '/bin/bash']),
-                (configured + '-1 []', ['/bin/sh', *self.step(), '/bin/bash']),
-                (configured + '-1 []', [*shell[:3], *self.step(256), '/bin/bash']),
-                (configured + '-1 []', [*shell[:4], 'ulimit -u 512 && exec "$0" "$@"', '/bin/bash']),
-                (configured + '-1 []', [*shell[:5], '/usr/local/bin/other']),
-                (configured + '-1 []', shell[:4]), (configured + '-1 []', [])):
-            with self.subTest(fallback=reported, command=command):
-                self.log.unlink(missing_ok=True)
-                env = {} if command is None else {'FAKE_AGENT_COMMAND': json.dumps(command)}
-                result = self.run_wrapper('--container-shell', FAKE_CONTROLLERS='[cpu memory]',
-                                          FAKE_AGENT_BUDGETS=reported, **env)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn('agent resource budgets were not applied', result.stderr)
-                self.assertIn('process rlimit fallback', result.stderr)
-                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-                self.assertTrue(any(c[0] == 'rm' and c[-1] == OWNED_ID for c in self.calls()))
-        # Accepted: the step beside other rlimits, an engine default above the budget, and an
-        # engine-default process rlimit when the budget uses the cgroup controller or has no enforcement.
-        for controllers, kernel, reported in (
-                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NOFILE=1024:1024,]'),
-                ('[cpu memory]', '6.6.87.2', configured + '0 []'),
-                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NPROC=63948:63948,]'),
-                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NPROC=513:18446744073709551615,]'),
-                ('[cpu memory pids]', '6.6.87.2', configured + '512 [RLIMIT_NPROC=63948:63948,]'),
-                ('[cpu memory]', '5.10.0', configured + '-1 [RLIMIT_NPROC=63948:63948,]')):
-            with self.subTest(accepted=reported, controllers=controllers):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_KERNEL=kernel,
-                                          FAKE_AGENT_BUDGETS=reported)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(any(c[0] == 'start' for c in self.calls()))
-        self.log.unlink(missing_ok=True)
-        result = self.run_wrapper(FAKE_FAIL='inspect')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('cannot inspect agent resource budgets', result.stderr)
-        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-
-    def test_lifetime_notice_preserves_status(self):
-        result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', FAKE_START_DELAY='1.2', FAKE_EXIT='137')
-        self.assertEqual(result.returncode, 137)
-        self.assertIn('session lifetime limit reached (1 s); exit status 137', result.stderr)
-        for env in ({'FAKE_EXIT': '3'}, {'FAKE_START_DELAY': '1.2', 'FAKE_EXIT': '0'}):
-            with self.subTest(env=env):
-                result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', **env)
-                self.assertEqual(result.returncode, int(env['FAKE_EXIT']))
-                self.assertNotIn('lifetime limit', result.stderr)
-        # A short failing session that crosses a whole-second boundary is not a
-        # reached limit: elapsed time is measured below one second.
-        for attempt in range(8):
-            with self.subTest(boundary_attempt=attempt):
-                result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', FAKE_START_DELAY='0.3', FAKE_EXIT='3')
-                self.assertEqual(result.returncode, 3)
-                self.assertNotIn('lifetime limit', result.stderr)
 
     def test_sensitive_workspaces_refused_before_engine(self):
         home = Path(self.env['HOME'])
@@ -1298,21 +1050,6 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('refusing sensitive workspace ' + str(drives[0]), result.stderr)
         self.assertFalse(self.calls())
 
-    def run_with_windows_drive(self, cwd, *args, **env):
-        """Run the entry in a user and mount namespace whose /mnt is a fresh tmpfs."""
-        if str(self.base).startswith('/mnt/'):
-            self.skipTest('the test directory is under /mnt')
-        if subprocess.run(['unshare', '-rm', 'true'], capture_output=True).returncode:
-            self.skipTest('unprivileged user and mount namespaces are unavailable')
-        script = ('mount -t tmpfs tmpfs /mnt || exit 97\n'
-                  'printf "%s\\n" "$TEST_WINDOWS_DIRS" | while IFS= read -r d; do mkdir -p -- "$d"; done\n'
-                  'cd -- "$1" || exit 98\nshift\nexec "$@"\n')
-        command = ['unshare', '-rm', 'sh', '-c', script, 'sh', str(cwd), str(getattr(self, 'wrapper', WRAPPER)), *args]
-        # Unmapped owners make host ancestors look unsafe to the toolchain check, which is not under test.
-        env = {'FIXTURE_SHELL_TOOLCHAINS': '0'} | env | {'TEST_WINDOWS_DIRS': str(cwd)}
-        return subprocess.run(command, env=self.env | env,
-                              input='input payload', text=True, capture_output=True, timeout=25)
-
     def test_windows_system_and_profile_folders_refused_before_engine(self):
         refused = ['/mnt/c/Users', '/mnt/c/Users/me', '/mnt/c/Users/me/AppData', '/mnt/c/Windows',
                    '/mnt/c/Program Files', '/mnt/c/Program Files (x86)', '/mnt/c/ProgramData', '/mnt/d/Users/Public',
@@ -1353,32 +1090,6 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('must be private', result.stderr)
         self.assertFalse(any(c[0] == 'create' for c in self.calls()))
 
-    def test_tty_allocated_for_terminal(self):
-        import pty
-        master, slave = pty.openpty()
-        proc = subprocess.Popen([str(WRAPPER), '--version'], cwd=self.project,
-                                env=self.env | {'FAKE_NO_STDIN': '1'},
-                                stdin=slave, stdout=slave, stderr=slave)
-        os.close(slave)
-        try:
-            self.assertEqual(proc.wait(timeout=10), 0)
-            self.assertIn('--tty', self.create())
-            self.assert_agent_dev_layout(self.create())
-        finally:
-            os.close(master)
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=5)
-
-    def test_former_socket_override_is_ignored(self):
-        for value in ('relative', str(self.base / 'missing.sock'), str(self.socket_path)):
-            with self.subTest(value=value):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(FIXTURE_SHELL_PODMAN_SOCKET=value)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(any(c[0] == '--remote' for c in self.calls()))
-                self.assertFalse(any('podman.sock' in a for a in self.create()))
-
     def test_rootful_and_remote_rejected_local_unix_accepted(self):
         cases = ({'FAKE_INFO': 'false linux false'},
                  {'CONTAINER_HOST': 'ssh://other-host'},
@@ -1398,210 +1109,6 @@ class LauncherTests(unittest.TestCase):
         result = self.run_wrapper('-c', 'true', CONTAINER_HOST='', CONTAINER_CONNECTION='')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('create', [c[0] for c in self.calls()])
-
-    def test_build_location_refresh_and_missing_image(self):
-        self.assertEqual(self.run_wrapper('--container-build').returncode, 0)
-        build = next(c for c in self.calls() if c[0] == 'build')
-        self.assertEqual(build[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
-        self.log.unlink()
-        self.assertEqual(self.run_wrapper(FAKE_IMAGE_STATUS='1').returncode, 0)
-        self.assertTrue(any(c[0] == 'build' for c in self.calls()))
-
-    def test_runtime_build_receives_host_ca_only_when_trusted(self):
-        ca = self.base / 'bundle.pem'
-        ca.write_text('synthetic certificate bundle')
-        for trust in ('0', '1'):
-            for build in (('--container-build',), ()):
-                with self.subTest(trust=trust, build=build):
-                    self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper(*build, FIXTURE_SHELL_TRUST_HOST_CA=trust,
-                                              FIXTURE_SHELL_CA_BUNDLE=str(ca),
-                                              **({} if build else {'FAKE_IMAGE_STATUS': '1'}))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    args = next(c for c in self.calls() if c[0] == 'build')
-                    secrets = [args[i + 1] for i, arg in enumerate(args) if arg == '--secret']
-                    # The wrapper passes the resolved bundle path (readlink -f).
-                    self.assertEqual(secrets, [f'id=build-ca,src={ca.resolve()}'] if trust == '1' else [])
-                    self.assertEqual(args[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
-
-    def test_build_and_image_inspection_errors(self):
-        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
-        self.assertNotEqual(self.run_wrapper(FAKE_IMAGE_STATUS='125').returncode, 0)
-        self.assertFalse(any(c[0] == 'create' for c in self.calls()))
-
-    def test_exit_status_and_owned_cleanup(self):
-        for status in ('7', '125'):
-            result = self.run_wrapper(FAKE_EXIT=status)
-            self.assertEqual(result.returncode, int(status))
-            self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-
-    def test_successful_restart_check_is_informational_and_real_errors_remain(self):
-        diagnostics = ('ERRO[0074] Should restart: false\n'
-                       'ERRO[0074] Failed to check if container should restart: unavailable\n'
-                       'ERRO[0074] Should restart: true\n')
-        result = self.run_wrapper('--version', FAKE_START_STDERR=diagnostics, FAKE_EXIT='17')
-        self.assertEqual(result.returncode, 17, result.stderr)
-        self.assertIn('INFO[0074] Should restart: false\n', result.stderr)
-        self.assertNotIn('ERRO[0074] Should restart: false\n', result.stderr)
-        self.assertIn('ERRO[0074] Failed to check if container should restart: unavailable\n', result.stderr)
-        self.assertIn('ERRO[0074] Should restart: true\n', result.stderr)
-        self.assertNotIn('Should restart', result.stdout)
-
-    def test_cleanup_failure_or_stall_preserves_application_status(self):
-        for mode in ('FAKE_FAIL', 'FAKE_STALL'):
-            for status in (0, 7, 125):
-                with self.subTest(mode=mode, status=status):
-                    self.log.unlink(missing_ok=True)
-                    started = time.monotonic()
-                    result = self.run_wrapper(FAKE_EXIT=str(status), **{mode: 'rm'})
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertLess(time.monotonic() - started, 22)
-                    self.assertIn('cleanup rm failed or timed out', result.stderr)
-                    self.assertIn(OWNED_ID, result.stderr)
-                    self.assertTrue(all(c[-1] == OWNED_ID for c in self.calls() if c[0] == 'rm'))
-
-    def test_ignored_signals_force_owned_removal(self):
-        for name, status in (('TERM', 143), ('INT', 130), ('HUP', 129)):
-            with self.subTest(signal=name):
-                self.log.unlink(missing_ok=True)
-                Path(str(self.log) + '.started').unlink(missing_ok=True)
-                proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1')
-                started = time.monotonic()
-                proc.send_signal(getattr(signal, 'SIG' + name))
-                _, stderr = proc.communicate(timeout=25)
-                self.assertEqual(proc.returncode, status, stderr)
-                self.assertGreater(time.monotonic() - started, 3.5)
-                self.assertLess(time.monotonic() - started, 22)
-                self.assertIn(['kill', '--signal', name, OWNED_ID], self.calls())
-                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-                self.assertEqual(list(diagnostics.iterdir()), [])
-                self.assert_no_fake_client()
-
-    def test_stalled_controls_and_repeated_signal_are_bounded(self):
-        proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
-                                                       FAKE_STALL='kill,rm')
-        started = time.monotonic()
-        proc.terminate()
-        self.wait_marker(proc, '.stalled-kill')
-        proc.send_signal(signal.SIGHUP)
-        _, stderr = proc.communicate(timeout=25)
-        self.assertEqual(proc.returncode, 143, stderr)
-        self.assertLess(time.monotonic() - started, 22)
-        self.assertIn('cleanup kill failed or timed out', stderr)
-        self.assertIn('cleanup rm failed or timed out', stderr)
-        self.assertEqual(len([c for c in self.calls() if c[0] == 'rm']), 1)
-        self.assertEqual(list(diagnostics.iterdir()), [])
-        self.assert_no_fake_client()
-
-    def test_interrupted_creation_recovers_only_owned_identity(self):
-        for phase in ('before', 'after'):
-            with self.subTest(phase=phase):
-                self.log.unlink(missing_ok=True)
-                Path(str(self.log) + '.creating').unlink(missing_ok=True)
-                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE=phase)
-                create = self.create()
-                cid_file = Path(create[create.index('--cidfile') + 1])
-                self.assertEqual(cid_file.parent.stat().st_mode & 0o777, 0o700)
-                self.assertEqual(cid_file.exists(), phase == 'after')
-                proc.terminate()
-                _, stderr = proc.communicate(timeout=25)
-                self.assertEqual(proc.returncode, 143, stderr)
-                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-                self.assertEqual(list(diagnostics.iterdir()), [])
-                self.assert_no_fake_client()
-
-    def test_interrupted_creation_rejects_foreign_recovery_result(self):
-        proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE='before',
-                                                       FAKE_RECOVERY_ID='b' * 64)
-        proc.terminate()
-        _, stderr = proc.communicate(timeout=25)
-        self.assertEqual(proc.returncode, 143, stderr)
-        self.assertIn('could not confirm recovered container ownership', stderr)
-        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
-        self.assertEqual(list(diagnostics.iterdir()), [])
-        self.assert_no_fake_client()
-
-    def test_interrupted_creation_recovery_calls_are_bounded(self):
-        for phase, stalled in (('before', 'ps'), ('after', 'inspect')):
-            with self.subTest(phase=phase, stalled=stalled):
-                self.log.unlink(missing_ok=True)
-                Path(str(self.log) + '.creating').unlink(missing_ok=True)
-                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE=phase,
-                                                               FAKE_STALL=stalled)
-                started = time.monotonic()
-                proc.terminate()
-                _, stderr = proc.communicate(timeout=25)
-                self.assertEqual(proc.returncode, 143, stderr)
-                self.assertLess(time.monotonic() - started, 22)
-                self.assertIn('failed or timed out', stderr)
-                self.assertIn('creation outcome unresolved', stderr)
-                self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
-                self.assertEqual(list(diagnostics.iterdir()), [])
-                self.assert_no_fake_client()
-
-    def test_signal_matrix_is_bounded_in_creation_and_attachment(self):
-        # Family B's signal and stall cases (X, A, P), rewritten for the shared
-        # 20 s deadline (U9): every signal, during creation and while attached to
-        # an application that ignores it, with a stalled removal.
-        for name, status in (('TERM', 143), ('INT', 130), ('HUP', 129)):
-            sig = getattr(signal, 'SIG' + name)
-            with self.subTest(signal=name, phase='creation'):
-                self.log.unlink(missing_ok=True)
-                Path(str(self.log) + '.creating').unlink(missing_ok=True)
-                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE='after')
-                started = time.monotonic()
-                proc.send_signal(sig)
-                _, stderr = proc.communicate(timeout=25)
-                self.assertEqual(proc.returncode, status, stderr)
-                self.assertLess(time.monotonic() - started, 22)
-                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-                self.assertEqual(list(diagnostics.iterdir()), [])
-                self.assert_no_fake_client()
-            with self.subTest(signal=name, phase='attached'):
-                self.log.unlink(missing_ok=True)
-                for suffix in ('.started', '.pid', '.container'):
-                    Path(str(self.log) + suffix).unlink(missing_ok=True)
-                proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
-                                                               FAKE_STALL='rm')
-                started = time.monotonic()
-                proc.send_signal(sig)
-                _, stderr = proc.communicate(timeout=25)
-                self.assertEqual(proc.returncode, status, stderr)
-                self.assertLess(time.monotonic() - started, 22)
-                self.assertIn(['kill', '--signal', name, OWNED_ID], self.calls())
-                self.assertIn('cleanup rm failed or timed out', stderr)
-                self.assertEqual(list(diagnostics.iterdir()), [])
-                self.assert_no_fake_client()
-
-    def test_collision_reconciliation_can_be_interrupted(self):
-        proc, diagnostics = self.start_waiting_wrapper('.stalled-inspect', FAKE_COLLISION='1',
-                                                       FAKE_STALL='inspect')
-        proc.terminate()
-        _, stderr = proc.communicate(timeout=25)
-        self.assertEqual(proc.returncode, 143, stderr)
-        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
-        self.assertEqual(list(diagnostics.iterdir()), [])
-        with self.assertRaises(ProcessLookupError):
-            os.kill(int(Path(str(self.log) + '.stalled-inspect').read_text()), 0)
-
-    def test_failed_create_after_id_publication_is_cleaned(self):
-        result = self.run_wrapper(FAKE_CREATED_STATUS='19')
-        self.assertEqual(result.returncode, 19, result.stderr)
-        self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-
-    def test_failed_signal_delivery_still_removes_owned_container(self):
-        proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
-                                                       FAKE_FAIL='kill')
-        proc.terminate()
-        _, stderr = proc.communicate(timeout=25)
-        self.assertEqual(proc.returncode, 143, stderr)
-        self.assertIn('cleanup kill failed or timed out', stderr)
-        self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
-        self.assertEqual(list(diagnostics.iterdir()), [])
-        self.assert_no_fake_client()
 
     def test_timeout_prerequisite_and_independent_help(self):
         restricted = self.base / 'prerequisite-bin'
@@ -1623,30 +1130,6 @@ class LauncherTests(unittest.TestCase):
                 help_result = self.run_wrapper('--container-help', PATH=str(restricted))
                 self.assertEqual(help_result.returncode, 0, help_result.stderr)
 
-    def test_build_only_operation_builds_and_exits(self):
-        # U3, U16, U17: no application argument means build and exit, also from a
-        # managed worktree launcher; settings are still validated before the build.
-        for options in (('--container-build',), ('--container-build', '--container-git-worktree'),
-                        ('--container-build', '--container-shell')):
-            with self.subTest(options=options):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(*options)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                commands = [c[0] for c in self.calls()]
-                self.assertIn('build', commands)
-                self.assertFalse({'create', 'start', 'ps'} & set(commands), commands)
-                self.assertFalse(self.state.exists())
-        self.log.unlink(missing_ok=True)
-        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
-        self.assertNotIn('create', [c[0] for c in self.calls()])
-        self.log.unlink(missing_ok=True)
-        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MEMORY_LIMIT='lots')
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(self.calls(), [])
-        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MAINTENANCE='')
-        self.assertIn('MAINTENANCE=1', result.stderr)
-        self.assertNotIn('build', [c[0] for c in self.calls()])
-
     def test_engine_records_reject_carriage_returns_and_extra_records(self):
         # One capture rule for every read-only query (phase 3-4).
         for env in ({'FAKE_INFO_RAW': 'true linux false\r\n'}, {'FAKE_INFO_RAW': 'true linux false extra\n'},
@@ -1656,14 +1139,6 @@ class LauncherTests(unittest.TestCase):
                 result = self.run_wrapper(**env)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
-
-    def test_stalled_read_only_query_is_bounded(self):
-        started = time.monotonic()
-        result = self.run_wrapper(FAKE_STALL='info')
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('cannot query Podman', result.stderr)
-        self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
 
     def test_state_paths_are_checked_before_the_engine(self):
         for value in ('relative/state', '/with:colon', '/with\nnewline'):
@@ -1716,102 +1191,6 @@ class LauncherTests(unittest.TestCase):
                     self.assertIn(f'{(root / relative).resolve()}:/fixture-shell-home/{relative}:ro', volumes)
                 self.assertFalse(any(v.endswith(':/fixture-shell-home:rw') for v in volumes))
                 self.assertFalse(any(v.endswith(':rw') and '/fixture-shell-home' in v for v in volumes))
-
-    def test_each_attempt_names_itself_and_reads_no_stdin(self):
-        result = self.run_wrapper(FAKE_NAMES='my-project-0', FAKE_COLLISION='1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        creates = [c for c in self.calls() if c[0] == 'create']
-        self.assertEqual(len(creates), 2)
-        for create in creates:
-            self.assertIn('CONTAINER_NAME=' + create[create.index('--name') + 1], create)
-
-    def test_owned_name_behind_a_failed_create_is_not_a_collision(self):
-        result = self.run_wrapper(FAKE_COLLISION='1', FAKE_NAME_OWNER='self')
-        self.assertEqual(result.returncode, 125)
-        self.assertEqual(len([c for c in self.calls() if c[0] == 'create']), 1)
-        self.assertIn('creation outcome unresolved', result.stderr)
-
-    def test_creation_records_are_validated(self):
-        result = self.run_wrapper(FAKE_CID_CONTENT='b' * 64 + '\\n')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('inconsistent creation IDs', result.stderr)
-        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
-        for content in ('a' * 64 + '\\x00', 'a' * 64 + '\\n' + 'a' * 64, 'not-an-id'):
-            with self.subTest(content=content):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(FAKE_CID_CONTENT=content, FAKE_CREATED_STATUS='19')
-                self.assertEqual(result.returncode, 19)
-                self.assertIn('invalid container ID in the private creation record', result.stderr)
-                self.assertFalse(any(c[0] == 'rm' for c in self.calls()))
-
-    def test_healthy_build_and_session_outlive_shutdown_budget(self):
-        started = time.monotonic()
-        result = subprocess.run([str(WRAPPER), '--container-build', '-c', 'true'], cwd=self.project,
-                                env=self.env | {'FAKE_BUILD_DELAY': '21', 'FAKE_START_DELAY': '21'},
-                                input='healthy input', text=True, capture_output=True, timeout=55)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertGreater(time.monotonic() - started, 40)
-        self.assertIn('stdin:healthy input', result.stdout)
-
-    def test_existing_names_and_collision_retry(self):
-        result = self.run_wrapper(FAKE_NAMES='my-project-2\nmy-project-09\nother-50', FAKE_COLLISION='1')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        creates = [c for c in self.calls() if c[0] == 'create']
-        self.assertEqual(creates[0][2], 'my-project-10')
-        self.assertEqual(creates[1][2], 'my-project-11')
-
-    def test_create_failure_preserved_without_cleanup_of_other_containers(self):
-        result = self.run_wrapper(FAKE_CREATE_FAILURE='1')
-        self.assertEqual(result.returncode, 125)
-        self.assertIn('create failed', result.stderr)
-        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
-
-    def test_term_forwarding(self):
-        proc = subprocess.Popen([str(WRAPPER)], cwd=self.project, env=self.env | {'FAKE_WAIT': '1'},
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        import time
-        # The launcher installs its traps before it starts the container, so TERM
-        # must wait for the fake start; a slow engine host can take seconds.
-        deadline = time.monotonic() + 15
-        while not Path(str(self.log) + '.started').exists():
-            self.assertLess(time.monotonic(), deadline, 'the fake engine never started the session container')
-            time.sleep(0.02)
-        proc.terminate()
-        proc.communicate(timeout=5)
-        self.assertEqual(proc.returncode, 143)
-        self.assertTrue(any(c[:3] == ['kill', '--signal', 'TERM'] for c in self.calls()))
-
-    def test_launch_verification_fails_before_image_operations(self):
-        for result in ('', 'false linux false', 'true darwin false', 'true linux',
-                       'true linux maybe', 'true linux false extra', 'true linux false\nextra'):
-            with self.subTest(result=result):
-                self.log.unlink(missing_ok=True)
-                run = self.run_wrapper('--container-build', FAKE_INFO=result)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
-        self.assertNotEqual(self.run_wrapper(FAKE_INFO_STATUS='125').returncode, 0)
-
-    def test_verification_preserves_exact_record_boundaries_and_status(self):
-        for query, valid in (('INFO', 'true linux false'),):
-            for raw, accepted in ((valid, True), (valid + '\n', True), ('', False),
-                                  (valid + '\n\n', False), (valid + '\n\n\n', False),
-                                  ('\n' + valid, False), (valid + '\n\nextra\n', False),
-                                  (valid + '\nextra\n', False)):
-                with self.subTest(query=query, raw=repr(raw)):
-                    self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper('--container-build', '-c', 'true',
-                                              **{f'FAKE_{query}_RAW': raw})
-                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
-                    operations = [c for c in self.calls() if c[0] in ('image', 'build', 'create')]
-                    self.assertEqual(bool(operations), accepted)
-            for raw in (valid, valid + '\n', valid + '\n\n'):
-                with self.subTest(query=query, failed_after_output=repr(raw)):
-                    self.log.unlink(missing_ok=True)
-                    result = self.run_wrapper('--container-build', '-c', 'true',
-                                              **{f'FAKE_{query}_RAW': raw, f'FAKE_{query}_STATUS': '19'})
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('cannot query Podman', result.stderr)
-                    self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
 
     def test_response_validation_composes_with_launch_modes(self):
         for isolated in ('', str(self.state)):
@@ -2000,33 +1379,31 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('native Linux storage', self.run_wrapper().stderr)
 
     def test_composition_and_independence_in_both_state_modes(self):
-        for isolated in ('', str(self.state)):
-            for shell in (False, True):
-                for yolo in ('0', '1'):
-                    with self.subTest(isolated=isolated, shell=shell, yolo=yolo):
-                        self.log.unlink(missing_ok=True)
-                        options = ['--container-build', '--container-git-worktree', '-c', 'true']
-                        if shell:
-                            options.append('--container-shell')
-                        result = self.run_wrapper(*options, FIXTURE_SHELL_STATE_DIR=isolated,
-                                                  OTHER_AGENT_YOLO=yolo)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        create = self.create()
-                        self.assertNotIn('--dangerously-skip-permissions', create)
-                        self.assertFalse(any('podman.sock' in a for a in create))
-                        unsets = [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv']
-                        self.assertIn('CONTAINER_HOST', unsets)
-                        self.assertIn('CONTAINER_CONNECTION', unsets)
-                        self.assertNotIn('--read-only-tmpfs=false', create)
-                        mounts = [create[i+1] for i, arg in enumerate(create) if arg == '--tmpfs']
-                        # U7: one layout; the shared-state home is an ephemeral tmpfs.
-                        expected = ['/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777',
-                                    '/run:rw,nosuid,nodev,noexec,size=32m',
-                                    '/var/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777']
-                        if not isolated:
-                            expected.append('/fixture-shell-home:rw,nosuid,nodev,noexec,size=512m,mode=1777')
-                        self.assertEqual(mounts, expected)
-                        self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', create)
+        # Each state mode and each shell value once.
+        for isolated, shell in (('', False), (str(self.state), True)):
+            with self.subTest(isolated=isolated, shell=shell):
+                self.log.unlink(missing_ok=True)
+                options = ['--container-build', '--container-git-worktree', '-c', 'true']
+                if shell:
+                    options.append('--container-shell')
+                result = self.run_wrapper(*options, FIXTURE_SHELL_STATE_DIR=isolated)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                self.assertNotIn('--dangerously-skip-permissions', create)
+                self.assertFalse(any('podman.sock' in a for a in create))
+                unsets = [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv']
+                self.assertIn('CONTAINER_HOST', unsets)
+                self.assertIn('CONTAINER_CONNECTION', unsets)
+                self.assertNotIn('--read-only-tmpfs=false', create)
+                mounts = [create[i+1] for i, arg in enumerate(create) if arg == '--tmpfs']
+                # U7: one layout; the shared-state home is an ephemeral tmpfs.
+                expected = ['/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777',
+                            '/run:rw,nosuid,nodev,noexec,size=32m',
+                            '/var/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777']
+                if not isolated:
+                    expected.append('/fixture-shell-home:rw,nosuid,nodev,noexec,size=512m,mode=1777')
+                self.assertEqual(mounts, expected)
+                self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', create)
 
     def test_host_launch_endpoint_is_not_forwarded(self):
         probe = self.bin / 'podman'
@@ -2035,31 +1412,6 @@ class LauncherTests(unittest.TestCase):
         result = self.run_wrapper('--container-build', '-c', 'true', CONTAINER_HOST='unix:///launch/socket')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('--unsetenv', self.create())
-
-    def test_ca_mount_and_security_policy(self):
-        ca = self.base / 'bundle.pem'
-        ca.write_text('synthetic certificate bundle')
-        for isolated in ('', str(self.state)):
-            for trust in ('0', '1', 'TrUe'):
-                self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(FIXTURE_SHELL_STATE_DIR=isolated,
-                                          FIXTURE_SHELL_TRUST_HOST_CA=trust,
-                                          FIXTURE_SHELL_CA_BUNDLE=str(ca))
-                self.assertEqual(result.returncode, 0, result.stderr)
-                create = self.create()
-                for variable in ('SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS'):
-                    self.assertEqual(f'{variable}=/fixture-shell-home/ca/bundle.pem' in create, trust != '0')
-                self.assertEqual(f'{ca}:/fixture-shell-home/ca/bundle.pem:ro' in create, trust != '0')
-                self.assertIn('/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777', create)
-                self.assertIn('/run:rw,nosuid,nodev,noexec,size=32m', create)
-                self.assertFalse(any(x.startswith(('--privileged', '--cap-add')) for x in create))
-                self.assertEqual([x for x in create if x.startswith('--security-opt')],
-                                 ['--security-opt=no-new-privileges'])
-                self.assertFalse(any(x.endswith((':z', ':Z')) for x in create))
-        self.log.unlink()
-        self.assertNotEqual(self.run_wrapper(FIXTURE_SHELL_TRUST_HOST_CA='1',
-                                            FIXTURE_SHELL_CA_BUNDLE='/missing').returncode, 0)
-        self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
 
     def test_symlink_invocation_and_native_permissions(self):
         alias = self.base / 'agent-alias'
@@ -2071,6 +1423,1243 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(build[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
         self.assertEqual(self.create()[-1], '--dangerously-skip-permissions')
 
+    def test_host_sandbox_dir_default_shared_and_readonly_mounts(self):
+        host_root = self.base / 'host-sandboxes'
+        host_root.mkdir(mode=0o700)
+        result = self.run_wrapper(
+            '--container-build', '-c', 'true',
+            FIXTURE_SHELL_STATE_DIR='',
+            WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected_config = (host_root / 'fixture-shell' / 'config').resolve()
+        expected_shared = (host_root / 'shared' / '.config/openspec').resolve()
+        self.assertTrue(expected_config.is_dir())
+        self.assertTrue(expected_shared.is_dir())
+        create = self.create()
+        self.assertIn(f'{expected_config}:/fixture-shell-home/.config/fixture-shell:rw', create)
+        self.assertIn(f'{expected_shared}:/fixture-shell-home/.config/openspec:rw', create)
+        # Read-only mode uses the same host-backed directories read-only without creating missing dirs.
+        self.log.unlink(missing_ok=True)
+        ro = self.run_wrapper(
+            '--container-build', '-c', 'true',
+            FIXTURE_SHELL_STATE_DIR='',
+            FIXTURE_SHELL_READONLY_STATE='1',
+            WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+        )
+        self.assertEqual(ro.returncode, 0, ro.stderr)
+        ro_create = self.create()
+        self.assertIn(f'{expected_config}:/fixture-shell-home/.config/fixture-shell:ro', ro_create)
+        self.assertIn(f'{expected_shared}:/fixture-shell-home/.config/openspec:ro', ro_create)
+        shutil.rmtree(expected_shared)
+        missing_ro = self.run_wrapper(
+            '--container-build', '-c', 'true',
+            FIXTURE_SHELL_STATE_DIR='',
+            FIXTURE_SHELL_READONLY_STATE='1',
+            WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+        )
+        self.assertEqual(missing_ro.returncode, 1)
+        self.assertIn(str(expected_shared), missing_ro.stderr)
+        self.assertFalse(expected_shared.exists())
+
+    def test_host_verified_drvfs_admission_and_fail_closed_in_core_sh(self):
+        host_root = self.base / 'drvfs-root'
+        cfg = host_root / 'fixture-shell' / 'config'
+        cfg.mkdir(parents=True, mode=0o777)
+        cfg.chmod(0o777)
+        shared = host_root / 'shared' / '.config/openspec'
+        shared.mkdir(parents=True, mode=0o777)
+        shared.chmod(0o777)
+        outside = self.base / 'outside-dir'
+        outside.mkdir(mode=0o777)
+        outside.chmod(0o777)
+        link = host_root / 'fixture-shell' / 'cfg-link'
+        link.symlink_to(cfg)
+        stat_shim = self.bin / 'stat'
+        stat_shim.write_text('#!/bin/bash\nif [[ "$2" == %a ]]; then echo 777; else exec /usr/bin/stat "$@"; fi\n')
+        stat_shim.chmod(0o755)
+        findmnt_shim = self.bin / 'findmnt'
+        findmnt_shim.write_text(
+            '#!/bin/bash\n'
+            'if [[ "$*" == *FSTYPE* ]]; then echo "${FAKE_FSTYPE:-ext4}"; exit 0; fi\n'
+            'echo "rw,relatime"\n'
+        )
+        findmnt_shim.chmod(0o755)
+        # Admitted on confirmed drvfs/9p strictly inside WRAPPER_HOST_SANDBOX_DIR with WRAPPER_HOST_SANDBOX_DRVFS=1.
+        for fstype in ('drvfs', '9p'):
+            self.log.unlink(missing_ok=True)
+            ok = self.run_wrapper(
+                '--container-build', '-c', 'true',
+                FIXTURE_SHELL_STATE_DIR='',
+                WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+                WRAPPER_HOST_SANDBOX_DRVFS='1',
+                FAKE_FSTYPE=fstype,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+        # Refused when fstype is ext4 or virtiofs, even with WRAPPER_HOST_SANDBOX_DRVFS=1.
+        for fstype in ('ext4', 'virtiofs'):
+            bad = self.run_wrapper(
+                '--container-build', '-c', 'true',
+                FIXTURE_SHELL_STATE_DIR='',
+                WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+                WRAPPER_HOST_SANDBOX_DRVFS='1',
+                FAKE_FSTYPE=fstype,
+            )
+            self.assertEqual(bad.returncode, 1)
+            self.assertIn('state directory must be private', bad.stderr)
+        # Refused when WRAPPER_HOST_SANDBOX_DRVFS is unset.
+        unverified = self.run_wrapper(
+            '--container-build', '-c', 'true',
+            FIXTURE_SHELL_STATE_DIR='',
+            WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+            FAKE_FSTYPE='drvfs',
+        )
+        self.assertEqual(unverified.returncode, 1)
+        self.assertIn('state directory must be private', unverified.stderr)
+        # Refused when state directory is outside WRAPPER_HOST_SANDBOX_DIR or is a symlink under it.
+        for bad_cfg in (outside, link):
+            bad = self.run_wrapper(
+                '--container-build', '-c', 'true',
+                FIXTURE_SHELL_STATE_DIR='',
+                FIXTURE_SHELL_CONFIG_DIR=str(bad_cfg),
+                WRAPPER_HOST_SANDBOX_DIR=str(host_root),
+                WRAPPER_HOST_SANDBOX_DRVFS='1',
+                FAKE_FSTYPE='drvfs',
+            )
+            self.assertEqual(bad.returncode, 1, str(bad_cfg))
+            self.assertIn('state directory must be private', bad.stderr)
+
+
+class LauncherMountImageTests(LauncherCase):
+    """Phase 5: mounts, toolchains, mirrors, CA and the image."""
+
+    def test_network_preflight_rejections_precede_image_operations(self):
+        for values in (
+            {'FIXTURE_SHELL_NETWORK': 'invalid'},
+            {'FIXTURE_SHELL_NETWORK': 'provider'},
+            {'FIXTURE_SHELL_NETWORK': 'offline', 'FIXTURE_SHELL_PODMAN': '1'},
+            {'FIXTURE_SHELL_NETWORK': 'provider', 'FIXTURE_SHELL_PODMAN': '1'},
+        ):
+            for flags in ((), ('--container-shell', '--container-build', '--container-git-worktree')):
+                with self.subTest(values=values, flags=flags):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_wrapper(*flags, **values)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(self.calls())
+        fixture = self.restricted_fixture()
+        for values in ({'FAKE_BACKEND': 'cni'}, {'FAKE_SERVER_VERSION': '4.8.0'}):
+            self.log.unlink(missing_ok=True)
+            result = self.run_wrapper(**(fixture | values | {'FIXTURE_SHELL_NETWORK':'offline'}))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('ineligible restricted platform', result.stderr)
+            self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+
+    def test_maintenance_is_separate_from_runtime_mode(self):
+        for maintenance in ('', '0', 'true', 'yes', '01'):
+            for explicit in (False, True):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*(['--container-build'] if explicit else []),
+                    FIXTURE_SHELL_MAINTENANCE=maintenance, FAKE_IMAGE_STATUS='1')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('MAINTENANCE=1', result.stderr)
+                self.assertFalse(any(c[0] in ('build', 'pull', 'create') for c in self.calls()))
+
+    def test_read_only_identity_and_no_extra_host_mounts(self):
+        self.assertEqual(self.run_wrapper().returncode, 0)
+        create = self.create()
+        for option in ('--read-only', '--userns=keep-id', f'{os.getuid()}:{os.getgid()}'):
+            self.assertIn(option, create)
+        volumes = [create[i+1] for i, a in enumerate(create) if a == '--volume']
+        self.assertEqual(len(volumes), 3)
+        self.assertIn(f'{self.state}:/fixture-shell-home:rw', volumes)
+        self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', volumes)
+
+    def test_toolchain_command_dispatch(self):
+        env = {k: v for k, v in self.env.items() if k != 'FIXTURE_SHELL_NETWORK'}
+        result = subprocess.run([str(WRAPPER), '--container-toolchain', 'list'], cwd=self.project, env=env,
+                                text=True, capture_output=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Toolchain library: ' + str(self.library), result.stdout)
+        self.assertIn('No toolchains are installed.', result.stdout)
+        self.assertEqual(self.calls(), [])
+        usage = 'usage: --container-toolchain add <recipe.json> | list | remove <name> | verify [<name>]'
+        for args, message in ((('--version', '--container-toolchain', 'list'), 'must be the first argument'),
+                              (('--container-toolchain', 'launch-env'), usage),
+                              (('--container-toolchain',), usage)):
+            with self.subTest(args=args):
+                result = self.run_wrapper(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(any(c[0] in ('create', 'build') for c in self.calls()))
+        # Help describes recipe file arguments and says that add fetches without maintenance consent.
+        result = self.run_wrapper('--container-help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('add <recipe.json> | list | remove <name> | verify [<name>]', result.stdout)
+        self.assertIn('add pulls pinned images and downloads pinned archives itself', result.stdout)
+        self.assertIn('add <profile.json> | list | remove <name> | verify [<name>]', result.stdout)
+        self.assertFalse(any(c[0] in ('create', 'build', 'pull') for c in self.calls()))
+
+    def test_mirror_command_dispatch(self):
+        self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
+        result = self.run_wrapper('--container-mirror', 'list')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Mirror library:', result.stdout)
+        self.assertIn('No mirror profiles are installed.', result.stdout)
+        result = self.run_wrapper('--container-shell', '--container-mirror', 'list')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--container-mirror must be the first argument', result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_unsafe_toolchain_library_stops_before_engine_operations(self):
+        self.library.mkdir(parents=True, mode=0o700)
+        os.chmod(self.library, 0o755)
+        cases = [({}, str(self.library))]
+        cases += [({'FIXTURE_SHELL_TOOLCHAINS_DIR': str(path)}, str(path))
+                  for path in (self.project / 'tools', self.base, self.state / 'tools')]
+        for env, path in cases:
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(**env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+                self.assertFalse(any(c[0] in ('create', 'build', 'image', 'pull') for c in self.calls()))
+
+    def test_toolchain_mount_can_be_disabled(self):
+        for value in ('0', 'false', 'no'):
+            with self.subTest(value=value):
+                result = self.run_wrapper(FIXTURE_SHELL_TOOLCHAINS=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any(v.endswith(':/toolchains:ro,nosuid,nodev') for v in self.volumes()))
+                self.assertFalse(self.library.exists())
+        result = self.run_wrapper(FIXTURE_SHELL_TOOLCHAINS='maybe')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FIXTURE_SHELL_TOOLCHAINS', result.stderr)
+
+    def test_default_toolchain_environment_is_appended(self):
+        sys.path.insert(0, str(ROOT / 'setup'))
+        import toolchains
+        base = toolchains.base_reference(ROOT)
+        self.library.mkdir(parents=True, mode=0o700)
+        entry = {'version': '1', 'default': True, 'commands': ['tool'], 'requires': [], 'notes': [],
+                 'check': ['tool'], 'source': {}}
+        index = {'schema': 1, 'toolchains': [
+            {**entry, 'name': 'current', 'path': ['/toolchains/current/bin'],
+             'env': {'CURRENT_HOME': '/toolchains/current'}, 'verified': {'base': base, 'date': '2026-11-13'}},
+            {**entry, 'name': 'stale', 'path': ['/toolchains/stale/bin'], 'env': {},
+             'verified': {'base': 'docker.io/library/other@sha256:' + 'e' * 64, 'date': '2026-11-13'}}]}
+        (self.library / 'index.json').write_text(json.dumps(index))
+        result = self.run_wrapper(FAKE_IMAGE_ENV='PATH=/usr/bin:/bin\nNODE_VERSION=22')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        environment = self.environment()
+        self.assertIn('PATH=/usr/bin:/bin:/toolchains/current/bin', environment)
+        self.assertIn('CURRENT_HOME=/toolchains/current', environment)
+        self.assertFalse(any('/toolchains/stale' in e for e in environment))
+        self.assertEqual(result.stderr.count('toolchain stale was verified on another base image'), 1)
+        self.assertIn('verify stale', result.stderr)
+
+    def test_toolchain_variables_and_protected_session_variables(self):
+        # The shell profile declares no agent variables, so another agent's
+        # variables reach the shell; neutral session variables never do.
+        sys.path.insert(0, str(ROOT / 'setup'))
+        import toolchains
+        self.library.mkdir(parents=True, mode=0o700)
+        entry = {'name': 'tools', 'version': '1', 'default': True, 'commands': ['tool'], 'requires': [],
+                 'notes': [], 'check': ['tool'], 'source': {}, 'path': ['/toolchains/tools/bin'],
+                 'verified': {'base': toolchains.base_reference(ROOT), 'date': '2026-11-15'}}
+        index = {'schema': 1, 'toolchains': [entry | {'env': {
+            'JAVA_HOME': '/toolchains/tools', 'OTHER_AGENT_BASE_URL': 'https://example.invalid'}}]}
+        (self.library / 'index.json').write_text(json.dumps(index))
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        environment = self.environment()
+        self.assertIn('JAVA_HOME=/toolchains/tools', environment)
+        self.assertIn('OTHER_AGENT_BASE_URL=https://example.invalid', environment)
+        for variable in ('FIXTURE_SHELL_CONFIG_DIR', 'HISTFILE', 'HOME'):
+            with self.subTest(variable=variable):
+                self.log.unlink(missing_ok=True)
+                index['toolchains'][0]['env'] = {variable: '/toolchains/tools'}
+                (self.library / 'index.json').write_text(json.dumps(index))
+                result = self.run_wrapper()
+                if variable == 'HISTFILE':
+                    # Not a protected name, but the wrapper sets its own value after the toolchains.
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    values = [e.split('=', 1)[1] for e in self.environment() if e.startswith('HISTFILE=')]
+                    self.assertEqual(values[-1], '/fixture-shell-home/.config/fixture-shell/bash_history')
+                    continue
+                if variable == 'FIXTURE_SHELL_CONFIG_DIR':
+                    # The profile's own variables are left out with a warning; the core sets its value.
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(variable, result.stderr)
+                    values = [e.split('=', 1)[1] for e in self.environment() if e.startswith(variable + '=')]
+                    self.assertEqual(values, ['/fixture-shell-home/.config/fixture-shell'])
+                    continue
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('toolchain library check failed', result.stderr)
+                self.assertFalse(any(c[0] == 'create' for c in self.calls()))
+
+    def test_restricted_sessions_declare_the_toolchain_mount(self):
+        values = self.restricted_fixture()
+        for mode in ('offline',):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.control').unlink(missing_ok=True)
+                result = self.run_wrapper(**(values | {'FIXTURE_SHELL_NETWORK': mode}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                agent = next(c for c in self.calls() if c[0] == 'create'
+                             and not any(a.startswith('io.fixture-shell.egress=') for a in c))
+                volumes = [agent[i + 1] for i, a in enumerate(agent) if a == '--volume']
+                self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', volumes)
+                control = [json.loads(line) for line in Path(str(self.log) + '.control').read_text().splitlines()]
+                self.assertTrue(any(c[i:i + 2] == ['--mount-target', '/toolchains']
+                                    for c in control for i in range(len(c) - 1)), control)
+
+    def test_offline_default_ignores_mirror_selection(self):
+        values = self.restricted_fixture() | {'FIXTURE_SHELL_NETWORK': ''}
+        (self.project / '.sandbox-mirrors.json').write_text('invalid JSON')
+        result = self.run_wrapper('-c', 'true', **values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('network mode=offline', result.stderr)
+        self.assertNotIn('mirror profile=', result.stderr)
+
+    def test_only_managed_restricted_sessions_select_bootstrap_qualification(self):
+        env = self.env | self.restricted_fixture() | {'managed_qualification': '1'}
+        env['FAKE_PLATFORM'] = json.dumps({
+            'arch': os.uname().machine, 'kernel': '6.6.87.2',
+            'security': {'seccompEnabled': True, 'selinuxEnabled': False, 'apparmorEnabled': False},
+        })
+        installation = self.base / 'installed'
+        release = installation / 'releases' / 'initial'
+        release.parent.mkdir(parents=True)
+        self.wrapper.parent.rename(release)
+        wrapper = release / self.wrapper.name
+        command = self.bin / 'managed'
+        command.touch(mode=0o700)
+        launch = release / 'setup/launch.py'
+        shutil.copyfile(ROOT / 'setup/launch.py', launch)
+        (release / 'agent/policies').mkdir()
+        shutil.copyfile(ROOT / 'agent/policies/default.json', release / 'agent/policies/default.json')
+        subprocess.run([sys.executable, '-I', '-c', '''
+import sys
+from pathlib import Path
+root, command = map(Path, sys.argv[1:])
+sys.path.insert(0, str(root / 'setup'))
+from common import defaults, save
+value = defaults(root.parent.parent)
+value.update(command=str(command))
+save(root / 'setup.json', value)
+''', str(release), str(command)], env=env, check=True)
+        qualifier = release / 'network/qualify.py'
+        qualifier.write_text('import os, sys\n'
+                             'print("qualification call:", *sys.argv[1:], "stdin:", repr(sys.stdin.read()), file=sys.stderr)\n'
+                             'if sys.argv[1] == "bootstrap" and not os.getenv("ALLOW_TEST_BOOTSTRAP"):\n'
+                             '    sys.exit(19)\n')
+        direct = ['bash', str(wrapper)]
+        managed = [sys.executable, '-I', str(launch), '--managed-launcher', str(command)]
+        cases = (
+            (direct, ['-c', 'true'], {}, 0, "check stdin: ''"),
+            (managed, ['-c', 'true'], {}, 19, "bootstrap stdin: ''"),
+            (managed, ['-c', 'true'], {'WRAPPER_MACOS_INSTALLATION': str(installation)}, 19, "bootstrap stdin: ''"),
+            (managed, ['-c', 'true'], {'WRAPPER_WINDOWS_ENTRY': str(self.bin)}, 19, "bootstrap stdin: ''"),
+            (managed, ['-c', 'true'], {'ALLOW_TEST_BOOTSTRAP': '1'}, 0, "bootstrap stdin: ''"),
+            (managed, ['-c', 'true'], {'FIXTURE_SHELL_NETWORK': 'unrestricted'}, 0, None),
+            (managed, ['--container-help'], {}, 0, None),
+            (managed, ['--container-setup'], {}, 1, None),
+            (managed, ['--container-mirror', 'unknown'], {}, 1, None),
+            (managed, ['--container-qualify'], {}, 0, "qualify stdin: 'application input'"),
+        )
+        for invocation, args, extra, status, expected in cases:
+            with self.subTest(args=args, extra=extra, expected=expected):
+                self.log.unlink(missing_ok=True)
+                result = subprocess.run([*invocation, *args], env=env | extra,
+                                        cwd=self.project, input='application input',
+                                        text=True, capture_output=True, timeout=25)
+                self.assertEqual(result.returncode, status, result.stderr)
+                if expected is None:
+                    self.assertNotIn('qualification call:', result.stderr)
+                else:
+                    self.assertIn('qualification call: ' + expected, result.stderr)
+                if status == 19:
+                    self.assertFalse(any(call[0] == 'create' for call in self.calls()))
+                if 'ALLOW_TEST_BOOTSTRAP' in extra:
+                    self.assertIn('stdin:application input', result.stdout)
+
+        self.log.unlink(missing_ok=True)
+        master, slave = os.openpty()
+        try:
+            result = subprocess.run([*managed, '-c', 'true'], cwd=self.project, stdin=slave,
+                                    stdout=slave, stderr=subprocess.PIPE, text=True, timeout=25,
+                                    env=env | {'ALLOW_TEST_BOOTSTRAP': '1', 'FAKE_NO_STDIN': '1'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("qualification call: bootstrap stdin: ''", result.stderr)
+            self.assertIn('--tty', self.create())
+        finally:
+            os.close(slave)
+            os.close(master)
+
+    def test_explicit_mirror_uses_restricted_entry_without_provider_settings(self):
+        values = self.restricted_fixture()
+        runtime = self.base / 'egress'
+        runtime.mkdir(mode=0o700)
+        values.update(FIXTURE_SHELL_NETWORK='mirror', FIXTURE_SHELL_NETWORK_RUNTIME_DIR=str(runtime),
+                      FIXTURE_SHELL_EGRESS_IMAGE='sha256:' + 'e' * 64)
+        result = self.run_wrapper('-c', 'true', **values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('network mode=mirror', result.stderr)
+        agent = next(call for call in self.calls() if call[0] == 'create' and '--cidfile' in call
+                     and any(arg.startswith('CONTAINER_NAME=') for arg in call))
+        command = self.created_command(agent)
+        self.assertIn('--mirror', command)
+        self.assertIn('--mirror-only', command)
+        self.assertNotIn('--provider', command)
+        self.assertNotIn('HTTPS_PROXY=http://127.0.0.1:18080', agent)
+
+    def test_hardening_and_budgets_in_every_mode(self):
+        values = self.restricted_fixture()
+        # Each mode, state and flag once: the shell flag and the state mode do not
+        # change the created options (test_shell_option_is_equivalent, the composition
+        # test), while the network mode adds the proxy.
+        cases = [('offline', str(self.state), ('--container-shell',), {}), ('unrestricted', '', (), {})]
+        for mode, state, flags, extra in cases:
+            with self.subTest(mode=mode, state=state, flags=flags, extra=extra):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*flags, **(values | extra | {
+                    'FIXTURE_SHELL_NETWORK': mode, 'FIXTURE_SHELL_STATE_DIR': state}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                creates = [c for c in self.calls() if c[0] == 'create']
+                self.assertEqual(len(creates), 1)
+                for create in creates:
+                    for option in ('--cap-drop=all', '--security-opt=no-new-privileges', '--userns=keep-id'):
+                        self.assertIn(option, create)
+                    self.assertIn(f'{os.getuid()}:{os.getgid()}', create)
+                    proxy = any(a.startswith('io.fixture-shell.egress=') for a in create)
+                    self.assertEqual('--pids-limit=128' in create, proxy)
+                    self.assertEqual('--memory=256m' in create, proxy)
+                    agent = ('--memory=6442450944', '--cpus=4', '--pids-limit=1024')
+                    for option in agent:
+                        self.assertEqual(option in create, not proxy)
+                    self.assertFalse(any(a == '--timeout' for a in create))
+                agent_inspect = [c for c in self.calls() if c[0] == 'inspect' and '{{.HostConfig.Memory}}' in c[-2]]
+                self.assertEqual(len(agent_inspect), 1)
+                self.assertEqual(agent_inspect[0][-1], OWNED_ID)
+                if '--container-shell' not in flags:
+                    self.assertNotIn('lifetime limit', result.stderr)
+
+    def test_restricted_launches_stage_release_files_beside_the_release(self):
+        # support-enforcing-selinux-sessions, design D1: restricted sessions mount
+        # copies staged beside the release, never the installed files, and the
+        # stage is removed at shutdown.
+        values = self.restricted_fixture()
+        installation = self.wrapper.parent
+        for mode, status in (('offline', 0), ('offline', 7), ('unrestricted', 0)):
+            with self.subTest(mode=mode, status=status):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **(values | {'FIXTURE_SHELL_NETWORK': mode,
+                                                                     'FAKE_EXIT': str(status)}))
+                self.assertEqual(result.returncode, status, result.stderr)
+                create = self.create()
+                staged = {value.rsplit(':', 2)[1]: Path(value.rsplit(':', 2)[0])
+                          for value in create if value.endswith(':ro,Z')}
+                if mode == 'unrestricted':
+                    self.assertEqual(staged, {})
+                else:
+                    self.assertEqual(set(staged), {'/opt/sandbox-egress/guard', '/etc/resolv.conf'})
+                    parents = {source.parent for source in staged.values()}
+                    self.assertEqual(len(parents), 1)
+                    stage = parents.pop()
+                    self.assertEqual(stage.parent, installation.parent)
+                    self.assertRegex(stage.name, r'^\.fixture-shell-session\.[A-Za-z0-9]{12}$')
+                self.assertFalse([value for value in create if str(installation / 'network') in value])
+                self.assertEqual(sorted(installation.parent.glob('.fixture-shell-session.*')), [])
+
+    def test_selinux_host_ca_is_staged_for_sessions_engines_and_builds(self):
+        # support-selinux-toolchains-and-ca, design D2 and D3: sessions stage a
+        # 0400 CA copy inside the labeled session directory for the agent and
+        # engine, and image builds stage a 0400 copy in a labeled temporary
+        # directory; the operator's host CA file is never relabeled.
+        selinux = self.selinux_tools()
+        self.state.mkdir(mode=0o700)
+        self.library.mkdir(mode=0o700, parents=True)
+        self.set_context(self.state)
+        self.set_context(self.library)
+        ca = self.base / 'custom-ca.pem'
+        ca.write_text('-----BEGIN CERTIFICATE-----\ncustom-ca\n-----END CERTIFICATE-----\n')
+        ca_log = Path(str(self.log) + '.ca')
+        # Session with an image engine: both agent and engine mount the same
+        # 0400 staged copy from the labeled session directory.
+        store = self.library / '.images'
+        (store / 'storage').mkdir(parents=True, mode=0o700)
+        (self.library / 'index.json').write_text(json.dumps({
+            'schema': 1,
+            'toolchains': [{'name': 'img', 'version': '1', 'default': False, 'commands': [], 'path': [], 'env': {},
+                            'requires': [], 'notes': [], 'check': ['true'], 'source': [],
+                            'verified': {'base': 'x@sha256:' + 'a' * 64, 'date': '2026-12-01'},
+                            'images': [{'reference': 'localhost/img:1', 'image_id': 'a' * 64}]}]}))
+        seccomp = self.base / 'default-seccomp.json'
+        seccomp.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
+        ca_env = selinux | {'FIXTURE_SHELL_TRUST_HOST_CA': '1', 'FIXTURE_SHELL_CA_BUNDLE': str(ca),
+                            'FAKE_SECCOMP': str(seccomp)}
+        result = self.run_wrapper('-c', 'true', **ca_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = [json.loads(line) for line in ca_log.read_text().splitlines()]
+        by_kind = {kind: (Path(src), mode, text) for kind, src, mode, text in records}
+        self.assertEqual(set(by_kind), {'agent', 'engine'})
+        agent_src, agent_mode, agent_text = by_kind['agent']
+        engine_src, engine_mode, engine_text = by_kind['engine']
+        self.assertEqual(agent_src, engine_src)
+        self.assertEqual(agent_src.name, 'ca-bundle.pem')
+        self.assertEqual(agent_src.parent.parent, self.session_tmp)
+        self.assertNotEqual(agent_src, ca.resolve())
+        self.assertEqual((agent_mode, engine_mode), ('0o400', '0o400'))
+        self.assertEqual(agent_text, ca.read_text())
+        self.assertEqual(engine_text, ca.read_text())
+        # Session directory was labeled while empty; the host CA was never labeled.
+        self.assertEqual(self.session_label(self.selinux_calls('chcon'), self.session_tmp), [])
+        self.assertFalse(any(str(ca) in ' '.join(map(str, call)) for call in self.selinux_calls('chcon')))
+        self.assertEqual(list(self.session_tmp.iterdir()), [])
+
+        # Build-only and on-demand builds stage a 0400 copy in a labeled temp dir
+        # and remove it afterwards (including when the build fails).
+        for flags, extra, expected_status in (
+            (('--container-build',), {}, 0),
+            (('--container-build',), {'FAKE_BUILD_STATUS': '17'}, 17),
+            ((), {'FAKE_IMAGE_STATUS': '1'}, 0),
+        ):
+            with self.subTest(flags=flags, expected_status=expected_status):
+                self.log.unlink(missing_ok=True)
+                ca_log.unlink(missing_ok=True)
+                Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+                result = self.run_wrapper(*flags, **(ca_env | extra))
+                self.assertEqual(result.returncode, expected_status, result.stderr)
+                records = [json.loads(line) for line in ca_log.read_text().splitlines()]
+                build_records = [r for r in records if r[0] == 'build']
+                self.assertEqual(len(build_records), 1)
+                _, src, mode, text = build_records[0]
+                staged = Path(src)
+                self.assertEqual(staged.name, 'build-ca.pem')
+                self.assertEqual(staged.parent.parent, self.session_tmp)
+                self.assertEqual(mode, '0o400')
+                self.assertEqual(text, ca.read_text())
+                chcon_calls = self.selinux_calls('chcon')
+                self.assertIn(['chcon', '-t', 'container_file_t', '-l', 's0', '--', str(staged.parent), True],
+                              chcon_calls)
+                self.assertFalse(any(str(ca) in ' '.join(map(str, call)) for call in chcon_calls))
+                self.assertEqual(list(self.session_tmp.iterdir()), [])
+
+        # Failing chcon on the build CA stage stops before podman build and cleans up.
+        self.log.unlink(missing_ok=True)
+        ca_log.unlink(missing_ok=True)
+        result = self.run_wrapper('--container-build', **(ca_env | {'FAKE_CHCON_STATUS': '1'}))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot give the new directory the container label on this SELinux host: '
+                      + str(self.session_tmp), result.stderr)
+        self.assertFalse([call for call in self.calls() if call[0] == 'build'])
+        self.assertEqual(list(self.session_tmp.iterdir()), [])
+
+    def test_engine_default_secrets_are_masked_in_every_mode(self):
+        mask = 'type=tmpfs,destination=/run/secrets,ro=true'
+        for args, env in (((), {}), (('--container-shell',), {}), (('--container-git-worktree',), {})):
+            with self.subTest(args=args, env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*args, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                index = create.index(mask)
+                self.assertEqual(create[index - 1], '--mount')
+                self.assertEqual(create.count(mask), 1)
+                self.assertFalse(any(':/run/secrets' in arg for arg in create))
+
+    def test_build_location_refresh_and_missing_image(self):
+        self.assertEqual(self.run_wrapper('--container-build').returncode, 0)
+        build = next(c for c in self.calls() if c[0] == 'build')
+        self.assertEqual(build[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
+        self.log.unlink()
+        self.assertEqual(self.run_wrapper(FAKE_IMAGE_STATUS='1').returncode, 0)
+        self.assertTrue(any(c[0] == 'build' for c in self.calls()))
+
+    def test_runtime_build_receives_host_ca_only_when_trusted(self):
+        ca = self.base / 'bundle.pem'
+        ca.write_text('synthetic certificate bundle')
+        ca_log = Path(str(self.log) + '.ca')
+        for trust in ('0', '1'):
+            for build in (('--container-build',), ()):
+                with self.subTest(trust=trust, build=build):
+                    self.log.unlink(missing_ok=True)
+                    ca_log.unlink(missing_ok=True)
+                    result = self.run_wrapper(*build, FIXTURE_SHELL_TRUST_HOST_CA=trust,
+                                              FIXTURE_SHELL_CA_BUNDLE=str(ca),
+                                              **({} if build else {'FAKE_IMAGE_STATUS': '1'}))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = next(c for c in self.calls() if c[0] == 'build')
+                    secrets = [args[i + 1] for i, arg in enumerate(args) if arg == '--secret']
+                    if trust == '1':
+                        self.assertEqual(len(secrets), 1)
+                        self.assertTrue(secrets[0].startswith('id=build-ca,src='))
+                        staged = Path(secrets[0].split('src=', 1)[1])
+                        self.assertEqual(staged.name, 'build-ca.pem')
+                        self.assertNotEqual(staged, ca.resolve())
+                        self.assertFalse(staged.parent.exists())
+                        records = [json.loads(line) for line in ca_log.read_text().splitlines()]
+                        build_rec = next(r for r in records if r[0] == 'build')
+                        self.assertEqual(build_rec, ['build', str(staged), '0o400', 'synthetic certificate bundle'])
+                    else:
+                        self.assertEqual(secrets, [])
+                    self.assertEqual(args[-3:], ['--file', str(ROOT / 'Containerfile'), str(ROOT)])
+
+    def test_build_and_image_inspection_errors(self):
+        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
+        self.assertNotEqual(self.run_wrapper(FAKE_IMAGE_STATUS='125').returncode, 0)
+        self.assertFalse(any(c[0] == 'create' for c in self.calls()))
+
+    def test_build_rejects_non_native_base_before_starting(self):
+        result = self.run_wrapper('--container-build', FAKE_IMAGE_PLATFORM='linux s390x')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires a native linux', result.stderr)
+        self.assertFalse(any(call[0] in ('build', 'create') for call in self.calls()))
+
+    def test_build_only_operation_builds_and_exits(self):
+        # U3, U16, U17: no application argument means build and exit, also from a
+        # managed worktree launcher; settings are still validated before the build.
+        for options in (('--container-build',), ('--container-build', '--container-git-worktree'),
+                        ('--container-build', '--container-shell')):
+            with self.subTest(options=options):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                commands = [c[0] for c in self.calls()]
+                self.assertIn('build', commands)
+                self.assertFalse({'create', 'start', 'ps'} & set(commands), commands)
+                self.assertFalse(self.state.exists())
+        self.log.unlink(missing_ok=True)
+        self.assertEqual(self.run_wrapper('--container-build', FAKE_BUILD_STATUS='17').returncode, 17)
+        self.assertNotIn('create', [c[0] for c in self.calls()])
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MEMORY_LIMIT='lots')
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.calls(), [])
+        result = self.run_wrapper('--container-build', FIXTURE_SHELL_MAINTENANCE='')
+        self.assertIn('MAINTENANCE=1', result.stderr)
+        self.assertNotIn('build', [c[0] for c in self.calls()])
+
+    def test_launch_verification_fails_before_image_operations(self):
+        for result in ('', 'false linux false', 'true darwin false', 'true linux',
+                       'true linux maybe', 'true linux false extra', 'true linux false\nextra'):
+            with self.subTest(result=result):
+                self.log.unlink(missing_ok=True)
+                run = self.run_wrapper('--container-build', FAKE_INFO=result)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+        self.assertNotEqual(self.run_wrapper(FAKE_INFO_STATUS='125').returncode, 0)
+
+    def test_ca_mount_and_security_policy(self):
+        ca = self.base / 'bundle.pem'
+        ca.write_text('synthetic certificate bundle')
+        ca_log = Path(str(self.log) + '.ca')
+        # Each trust value once, alternating the state mode.
+        for isolated, trust in (('', '0'), (str(self.state), '1'), ('', 'TrUe')):
+            self.log.unlink(missing_ok=True)
+            ca_log.unlink(missing_ok=True)
+            result = self.run_wrapper(FIXTURE_SHELL_STATE_DIR=isolated,
+                                      FIXTURE_SHELL_TRUST_HOST_CA=trust,
+                                      FIXTURE_SHELL_CA_BUNDLE=str(ca))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            create = self.create()
+            for variable in ('SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS'):
+                self.assertEqual(f'{variable}=/fixture-shell-home/ca/bundle.pem' in create, trust != '0')
+            ca_mounts = [arg for arg in create if arg.endswith(':/fixture-shell-home/ca/bundle.pem:ro')]
+            if trust != '0':
+                self.assertEqual(len(ca_mounts), 1)
+                staged = Path(ca_mounts[0].rsplit(':', 2)[0])
+                self.assertEqual(staged.name, 'ca-bundle.pem')
+                self.assertNotEqual(staged, ca.resolve())
+                self.assertFalse(staged.exists())
+                records = [json.loads(line) for line in ca_log.read_text().splitlines()]
+                self.assertEqual(records, [['agent', str(staged), '0o400', 'synthetic certificate bundle']])
+            else:
+                self.assertEqual(ca_mounts, [])
+            self.assertIn('/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777', create)
+            self.assertIn('/run:rw,nosuid,nodev,noexec,size=32m', create)
+            self.assertFalse(any(x.startswith(('--privileged', '--cap-add')) for x in create))
+            self.assertEqual([x for x in create if x.startswith('--security-opt')],
+                             ['--security-opt=no-new-privileges'])
+            self.assertFalse(any(x.endswith((':z', ':Z')) for x in create))
+        self.log.unlink()
+        self.assertNotEqual(self.run_wrapper(FIXTURE_SHELL_TRUST_HOST_CA='1',
+                                            FIXTURE_SHELL_CA_BUNDLE='/missing').returncode, 0)
+        self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+
+
+class LauncherEngineTests(LauncherCase):
+    """The session container engine (session-container-engine)."""
+
+    def test_session_engine_owns_the_network_and_joins_the_session(self):
+        # session-container-engine: Engine for sessions with library images / Loopback endpoint /
+        # Engine mounts only the workspace and the image store / Engine lifecycle follows the session.
+        engine_env = self.image_library()
+        restricted = self.restricted_fixture()
+        for mode, values in (('unrestricted', {}), ('offline', restricted)):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **(values | engine_env | {'FIXTURE_SHELL_NETWORK': mode}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run, create = self.engine_run(), self.create()
+                self.assertIsNotNone(run)
+                calls = self.calls()
+                self.assertLess(calls.index(run), calls.index(create))
+                # support-nested-systemd-containers: the startup program runs as the user
+                # namespace's root with CHOWN, without --init (design D1).
+                for option in ('--rm', '--userns=keep-id:uid=1000,gid=1000', '--cap-drop=all',
+                               '--cap-add=SETUID,SETGID,SYS_CHROOT,CHOWN', '--security-opt=no-new-privileges',
+                               '--http-proxy=false'):
+                    self.assertIn(option, run)
+                self.assertNotIn('--init', run)
+                self.assertEqual(run[run.index('--user') + 1], '0:0')
+                name = run[run.index('--name') + 1]
+                self.assertTrue(name.startswith('my-project-engine-'), name)
+                self.assertEqual(run[-2:], ['localhost/fixture-shell-engine:latest', '2375'])
+                volumes = [run[i + 1] for i, arg in enumerate(run) if arg == '--volume']
+                workspace = str(self.project.resolve())
+                self.assertEqual(volumes, ['/var/lib/sandbox-engine',
+                                           str(self.library / '.images/storage') + ':/var/lib/shared:ro',
+                                           workspace + ':' + workspace + ':rw'])
+                labels = [run[i + 1] for i, arg in enumerate(run) if arg == '--label']
+                self.assertTrue(any(re.fullmatch(r'sandbox-engine\.owner=[0-9]+-[0-9]+', label) for label in labels))
+                self.assertIn('sandbox-engine.store=' + str(self.library / '.images'), labels)
+                self.assertEqual('--network=none' in run, mode == 'offline')
+                self.assertFalse([arg for arg in create if arg.startswith('--network=')])
+                self.assertEqual(create[create.index('--network') + 1], 'container:' + self.ENGINE)
+                self.assertTrue(any(arg.endswith(':/etc/hosts:ro') for arg in create))
+                for variable in ('CONTAINER_HOST', 'DOCKER_HOST'):
+                    self.assertIn(variable + '=tcp://127.0.0.1:2375', create)
+                    self.assertNotIn(variable, [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv'])
+                self.assertIn(['exec', '--user', 'podman', self.ENGINE, 'podman', '--remote', '--url',
+                               'tcp://127.0.0.1:2375', 'info', '--format', '{{.Host.Security.Rootless}}'], calls)
+                # Every launcher command in the engine runs as its user (design D4).
+                in_engine = [call for call in calls if call[0] == 'exec' and self.ENGINE in call]
+                self.assertTrue(in_engine)
+                self.assertEqual([call[:4] for call in in_engine],
+                                 [['exec', '--user', 'podman', self.ENGINE]] * len(in_engine))
+                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], calls)
+                hosts = Path(str(self.log) + '.hosts').read_text()
+                self.assertIn('127.0.0.1\tlocalhost\n', hosts)
+                self.assertIn('127.0.0.1\t' + 'a' * 12 + ' my-project-', hosts)
+                self.assertIn('selected budgets are 2 CPUs, 4294967296 bytes of memory and 921 tasks',
+                              result.stderr)
+                budgets = ('--memory=', '--cpus=', '--pids-limit=')
+                self.assertEqual([arg for arg in create if arg.startswith(budgets)],
+                                 ['--memory=6442450944', '--cpus=4', '--pids-limit=1024'])
+                self.assertEqual([arg for arg in run if arg.startswith(budgets)],
+                                 ['--memory=4294967296', '--cpus=2', '--pids-limit=921'])
+
+    def test_engine_budgets_scale_with_the_sandbox_and_warn_when_adjusted(self):
+        image_env = self.image_library()
+        cases = (
+            ('8', '12g', '2048', '6', 10 << 30, 1843, ()),
+            ('3.25', '2561m', '144', '1.250', 513 << 20, 129, ()),
+            ('3', '2560m', '143', '1', 512 << 20, 128, ()),
+            ('2.5', '2g', '100', '1', 512 << 20, 128,
+             ('CPU budget adjusted (sandbox 2.5, calculated 0.500, selected 1)',
+              'memory budget adjusted (sandbox 2147483648 bytes, calculated 0 bytes, selected 536870912 bytes)',
+              'PID budget adjusted (sandbox 100, calculated 90, selected 128)')),
+            ('0.5', '256m', '128', '0.500', 256 << 20, 128,
+             ('CPU budget adjusted (sandbox 0.5, calculated -1.500, selected 0.500)',
+              'memory budget adjusted (sandbox 268435456 bytes, calculated -1879048192 bytes, selected 268435456 bytes)',
+              'PID budget adjusted (sandbox 128, calculated 115, selected 128)')),
+        )
+        for cpu, memory, pids, engine_cpu, engine_memory, engine_pids, warnings in cases:
+            with self.subTest(cpu=cpu, memory=memory, pids=pids):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_CPU_LIMIT=cpu,
+                                          FIXTURE_SHELL_MEMORY_LIMIT=memory, FIXTURE_SHELL_PIDS_LIMIT=pids,
+                                          **image_env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run, create = self.engine_run(), self.create()
+                self.assertIn(f'--cpus={cpu}', create)
+                self.assertIn(f'--pids-limit={pids}', create)
+                self.assertIn(f'--cpus={engine_cpu}', run)
+                self.assertIn(f'--memory={engine_memory}', run)
+                self.assertIn(f'--pids-limit={engine_pids}', run)
+                prefix = 'WARNING: container engine '
+                self.assertEqual([line.split(prefix, 1)[1] for line in result.stderr.splitlines() if prefix in line],
+                                 list(warnings))
+
+    def test_no_engine_without_images_or_without_the_library(self):
+        # session-container-engine: Library without images / Library mount disabled.
+        small = dict(FIXTURE_SHELL_CPU_LIMIT='1', FIXTURE_SHELL_MEMORY_LIMIT='256m', FIXTURE_SHELL_PIDS_LIMIT='64')
+        result = self.run_wrapper('-c', 'true', **small)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.engine_run())
+        self.assertNotIn('WARNING: container engine ', result.stderr)
+        unsets = [a for i, a in enumerate(self.create()[1:]) if self.create()[i] == '--unsetenv']
+        self.assertIn('CONTAINER_HOST', unsets)
+        self.assertIn('DOCKER_HOST', unsets)
+        engine_env = self.image_library()
+        self.log.unlink()
+        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_TOOLCHAINS='0', **small, **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.engine_run())
+        self.assertNotIn('WARNING: container engine ', result.stderr)
+        self.assertFalse([arg for arg in self.create() if arg.startswith('CONTAINER_HOST=')])
+
+    def test_engine_failures_stop_the_launch_before_the_session(self):
+        # session-container-engine: Engine fails to start.
+        engine_env = self.image_library()
+        sleep = self.bin / 'sleep'
+        sleep.write_text('#!/bin/sh\nexit 0\n')
+        sleep.chmod(0o755)
+        cases = ({'FAKE_ENGINE_IMAGE_STATUS': '1'}, 'container engine image', False),
+        cases += (({'FAKE_ENGINE_STATUS': '125'}, 'cannot start the container engine', False),
+                  ({'FAKE_ENGINE_READY': 'false'}, 'did not answer as a rootless engine', True),
+                  ({'FAKE_ENGINE_BUDGETS': '1 1 1 []'}, 'container engine resource budgets were not applied', True))
+        for extra, message, started in cases:
+            with self.subTest(message=message):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **(engine_env | extra))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse([c for c in self.calls() if c[0] == 'create'])
+                removed = ['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE] in self.calls()
+                self.assertEqual(removed, started)
+
+    def test_signal_removes_the_engine_with_the_session(self):
+        # session-container-engine: Engine lifecycle follows the session / Session ends.
+        engine_env = self.image_library()
+        proc = subprocess.Popen([str(WRAPPER)], cwd=self.project, env=self.env | engine_env | {'FAKE_WAIT': '1'},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 15
+        while not Path(str(self.log) + '.started').exists():
+            self.assertLess(time.monotonic(), deadline, 'the fake engine never started the session container')
+            time.sleep(0.02)
+        proc.terminate()
+        proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143)
+        self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], self.calls())
+
+    def test_engine_budgets_follow_the_agent_rules(self):
+        # session-container-engine: Engine budgets / Delegated controllers / Cgroupfs engine.
+        engine_env = self.image_library()
+        for manager, kernel, controllers in (('systemd', '6.6.87.2', '[cpu memory pids]'),
+                                             ('systemd', '6.6.87.2', '[memory pids]'),
+                                             ('systemd', '6.6.87.2', '[cpu memory]'),
+                                             ('cgroupfs', '6.6.87.2', '[cpu memory pids]'),
+                                             ('cgroupfs', '5.4.0', '[cpu memory pids]')):
+            with self.subTest(manager=manager, kernel=kernel, controllers=controllers):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', FAKE_CGROUP_MANAGER=manager, FAKE_KERNEL=kernel,
+                                          FAKE_CONTROLLERS=controllers, **engine_env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                run, create = self.engine_run(), self.create()
+                delegated = controllers[1:-1].split() if manager == 'systemd' else []
+                for resource, option in (('memory', '--memory=4294967296'), ('cpu', '--cpus=2')):
+                    self.assertEqual(option in run, resource in delegated)
+                    notice = 'memory' if resource == 'memory' else 'CPU'
+                    self.assertEqual(f'container engine {notice} budget not enforced:' in result.stderr,
+                                     resource not in delegated)
+                self.assertEqual('--pids-limit=921' in run, 'pids' in delegated)
+                self.assertEqual('--pids-limit=-1' in run, 'pids' not in delegated)
+                # On the process rlimit fallback the engine's entrypoint sets the limit
+                # given after the port; the engine applies no process rlimit.
+                fallback = 'pids' not in delegated and kernel != '5.4.0'
+                self.assertEqual('container engine process budget enforced through the process rlimit (921 tasks'
+                                 in result.stderr, fallback)
+                self.assertEqual('container engine process budget not enforced:' in result.stderr,
+                                 'pids' not in delegated and not fallback)
+                self.assertNotIn('--ulimit', run)
+                self.assertEqual(run[run.index('localhost/fixture-shell-engine:latest') + 1:],
+                                 ['2375', '921'] if fallback else ['2375'])
+                self.assertEqual(self.has_step(create), fallback)
+                self.assertEqual(['exec', '--user', 'podman', self.ENGINE, 'grep', '^Max processes ', '/proc/1/limits']
+                                 in self.calls(), fallback)
+
+    def test_engine_process_rlimit_is_verified_before_the_session(self):
+        # set-process-limits-inside-containers: the engine's first process, its startup
+        # program (support-nested-systemd-containers), must run with the budget; an exec
+        # process would show the engine's default.
+        engine_env = self.image_library() | {'FAKE_CGROUP_MANAGER': 'cgroupfs'}
+        result = self.run_wrapper('-c', 'true', **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for env, message in (
+                ({'FAKE_ENGINE_LIMIT': '63948 63948'}, 'does not run with the process rlimit fallback'),
+                ({'FAKE_ENGINE_LIMIT': '921 1024'}, 'does not run with the process rlimit fallback'),
+                ({'FAKE_ENGINE_LIMIT': '1024 1024'}, 'does not run with the process rlimit fallback'),
+                ({'FAKE_ENGINE_LIMIT': '256 256'}, 'does not run with the process rlimit fallback'),
+                ({'FAKE_ENGINE_LIMIT': 'missing'}, 'cannot read the process rlimit of the container engine'),
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375'])},
+                 'container engine resource budgets were not applied'),
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine-start', '2375', '256'])},
+                 'container engine resource budgets were not applied'),
+                # An engine still started under --init, or by its services directly.
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/run/podman-init', '--', '/usr/local/bin/sandbox-engine-start',
+                                                      '2375', '921'])}, 'container engine resource budgets were not applied'),
+                ({'FAKE_ENGINE_COMMAND': json.dumps(['/usr/local/bin/sandbox-engine', '2375', '921'])},
+                 'container engine resource budgets were not applied'),
+                ({'FAKE_ENGINE_BUDGETS': '0 0 -1 [RLIMIT_NPROC=921:921,]'},
+                 'container engine resource budgets were not applied')):
+            with self.subTest(env=env):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **engine_env, **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(any(c[0] == 'create' for c in self.calls()))
+                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], self.calls())
+
+    def test_engine_cgroup_delegation_state_is_reported(self):
+        # support-nested-systemd-containers: Ineligible engines are announced; a
+        # delegated engine is silent, and any other state stops the launch.
+        engine_env = self.image_library()
+        notice = 'systemd containers and explicit limits for nested containers are unavailable'
+        for state, status, message in (
+                (None, 0, None),
+                ('ineligible: /sys/fs/cgroup is mounted without nsdelegate', 0,
+                 notice + ': /sys/fs/cgroup is mounted without nsdelegate'),
+                ('eligible', 1, 'reports an unexpected cgroup delegation state'),
+                ('delegated extra', 1, 'reports an unexpected cgroup delegation state'),
+                ('fail', 1, 'cannot read the cgroup delegation state'),
+                ('ineligible: \x1b[2Jcleared', 1, 'invalid cgroup delegation state'),
+                ('ineligible: ', 1, 'invalid cgroup delegation state'),
+                ('delegated\r', 1, 'invalid cgroup delegation state')):
+            with self.subTest(state=state):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('-c', 'true', **engine_env,
+                                          **({} if state is None else {'FAKE_ENGINE_CGROUP': state}))
+                self.assertEqual(result.returncode, status, result.stderr)
+                calls = self.calls()
+                self.assertIn(['exec', '--user', 'podman', self.ENGINE, '/usr/local/bin/sandbox-engine-cgroup'], calls)
+                if status == 0:
+                    self.assertTrue(any(call[0] == 'create' for call in calls))
+                    if message:
+                        self.assertIn(message, result.stderr)
+                    else:
+                        self.assertNotIn(notice, result.stderr)
+                    continue
+                self.assertIn(message, result.stderr)
+                self.assertFalse(any(call[0] == 'create' for call in calls))
+                self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], calls)
+
+    def test_engines_of_launchers_that_no_longer_run_are_removed(self):
+        # session-container-engine: Session-owned engine storage / Interrupted session.
+        engine_env = self.image_library()
+        fields = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()
+        alive = f'{os.getpid()}-{fields[19]}'
+        listing = 'f' * 64 + ' 1-1\\n' + 'c' * 64 + ' ' + alive + '\\n'
+        result = self.run_wrapper('-c', 'true', FAKE_ENGINES=listing, **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        removed = [c[-1] for c in self.calls() if c[:2] == ['rm', '--force']]
+        self.assertIn('f' * 64, removed)
+        self.assertNotIn('c' * 64, removed)
+
+
+class LauncherCreationTests(LauncherCase):
+    """Phase 6: creation, budget verification and start."""
+
+    def test_setup_diagnostic_quotes_invoked_symlink_and_runs_from_other_workspace(self):
+        link = self.base / 'wrapper with spaces $(touch injected) `touch injected-too`.sh'
+        link.symlink_to(WRAPPER)
+        env = self.env.copy()
+        env.pop('FIXTURE_SHELL_NETWORK')
+        for wrapper in (str(link), os.path.relpath(link, self.project), str(WRAPPER)):
+            with self.subTest(wrapper=wrapper):
+                result = subprocess.run(['/bin/bash', wrapper], cwd=self.project,
+                                        env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1)
+                command = result.stderr.split('protected installation; run ', 1)[1].split(
+                    ' and use the managed launcher', 1)[0]
+                # Execute the suggested command with help taking precedence over
+                # setup: this verifies shell quoting without starting a setup.
+                help_result = subprocess.run(['/bin/bash', '-c', command + ' --container-help'],
+                                             cwd=self.project, env=env, capture_output=True,
+                                             text=True, timeout=5)
+                self.assertEqual(help_result.returncode, 0, help_result.stderr)
+                self.assertIn('Container options:', help_result.stdout)
+                if wrapper != str(WRAPPER):
+                    self.assertIn('wrapper', command)
+                    self.assertNotIn(str(WRAPPER), command)
+                self.assertFalse((self.project / 'injected').exists())
+                self.assertFalse((self.project / 'injected-too').exists())
+                self.assertFalse(self.calls())
+                self.assertFalse(self.state.exists())
+
+    def test_argument_forwarding_and_defaults(self):
+        result = self.run_wrapper('-p', 'hello world', '', '--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.create()[-5:], ['localhost/fixture-shell:latest', '-p', 'hello world', '', '--help'])
+        self.assertNotIn('--tty', self.create())
+        self.assertNotIn('--dangerously-skip-permissions', self.create())
+        unsets = [a for i, a in enumerate(self.create()[1:]) if self.create()[i] == '--unsetenv']
+        self.assertIn('CONTAINER_HOST', unsets)
+        self.assertIn('CONTAINER_CONNECTION', unsets)
+        self.assertIn('stdin:input payload', result.stdout)
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+
+    def test_toolchain_library_created_private_and_mounted_read_only(self):
+        self.assertFalse(self.library.exists())
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(stat.S_IMODE(self.library.stat().st_mode), 0o700)
+        self.assertIn('No toolchains are installed', (self.library / 'toolchains.md').read_text())
+        self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', self.volumes())
+        self.assertFalse(any(e.startswith('PATH=') for e in self.environment()))
+
+    def test_process_rlimit_step_wraps_the_entry_program(self):
+        # set-process-limits-inside-containers, design D1 and D2: on the fallback the
+        # session's first process sets the limit, then executes the entry program.
+        restricted = self.restricted_fixture()
+        guard = '/opt/sandbox-egress/guard'
+        rlimit, cgroup, none = {'FAKE_CONTROLLERS': '[cpu memory]'}, {}, {'FAKE_CONTROLLERS': '[cpu memory]',
+                                                                            'FAKE_KERNEL': '5.10.0'}
+        for mode, values, init, entry in (('unrestricted', {}, True, '/bin/bash'), ('offline', restricted, False, guard)):
+            for mechanism, env in (('rlimit', rlimit), ('cgroup', cgroup), ('none', none)):
+                with self.subTest(mode=mode, mechanism=mechanism):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_wrapper('-c', 'true', **(values | env | {'FIXTURE_SHELL_NETWORK': mode}))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    create = self.create()
+                    self.assertNotIn('--ulimit', create)
+                    self.assertEqual(create.count('--entrypoint'), 1)
+                    self.assertEqual('--init' in create, init)
+                    self.assertFalse(any(value.endswith((':rw,Z', ':rw,z')) for value in create))
+                    # Only the staged release copies carry a private label.
+                    self.assertEqual(sorted(value.rsplit(':', 2)[1] for value in create if value.endswith(':ro,Z')),
+                                     [] if mode == 'unrestricted' else ['/etc/resolv.conf', guard])
+                    application = (['/bin/bash', '-c', 'true'] if mode == 'unrestricted'
+                                   else ['--offline', '--', '/bin/bash', '-c', 'true'])
+                    inspected = [c[-2] for c in self.calls() if c[0] == 'inspect' and c[-1] == OWNED_ID]
+                    if mechanism == 'rlimit':
+                        self.assertEqual(create[create.index('--entrypoint') + 1], '/bin/sh')
+                        self.assertEqual(self.created_command(create),
+                                         [*self.step(), entry, *application[mode == 'unrestricted':]])
+                        self.assertEqual(inspected[1:], ['{{.Path}}', *(f'{{{{index .Args {i}}}}}'
+                                                                        for i in range(3 + 2 * init))])
+                    else:
+                        self.assertEqual(create[create.index('--entrypoint') + 1], entry)
+                        self.assertEqual(self.created_command(create), application[mode == 'unrestricted':])
+                        self.assertEqual(len(inspected), 1)
+        # The qualification probe goes through the same launch and gets the same step.
+        installation = self.wrapper.parent
+        guard_file = installation / 'network/bin/sandbox-egress-guard'
+        manifest = guard_file.with_name(guard_file.name + '.sha256')
+        manifest.write_text(hashlib.sha256(guard_file.read_bytes()).hexdigest() + '  ' + guard_file.name + '\n')
+        for name in ('qualification_probe.py', 'qualification_runtime.py', 'resolv.conf'):
+            shutil.copyfile(ROOT / 'network' / name, installation / 'network' / name)
+        gate = installation.parent / ('.fixture-shell-qualification-' + 'e' * 32 + '-test')
+        gate.mkdir(mode=0o700)
+        for layout in ('isolated', 'shared'):
+            with self.subTest(layout=layout):
+                phase = gate / layout
+                phase.mkdir(mode=0o700)
+                project, home = phase / 'project', phase / 'home'
+                project.mkdir(mode=0o700)
+                home.mkdir(mode=0o700)
+                state = str(phase / 'state') if layout == 'isolated' else ''
+                input_file = phase / 'input.json'
+                input_file.write_text('{}')
+                input_file.chmod(0o600)
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper('--container-qualify-probe', cwd=project, **restricted, **rlimit,
+                                          HOME=str(home), FIXTURE_SHELL_STATE_DIR=state,
+                                          FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                create = self.create()
+                self.assertEqual(self.created_command(create),
+                                 [*self.step(), guard, '--offline', '--', '/usr/bin/python3', '-I',
+                                  '/opt/sandbox-egress/qualification_probe.py', 'probe'])
+                self.assertIn(f'{project}:{project}:rw', create)
+                private_writes = [value.rsplit(':', 2)[0] for value in create if value.endswith(':rw,Z')]
+                self.assertTrue(private_writes)
+                if state:
+                    self.assertEqual(private_writes, [state])
+                else:
+                    self.assertTrue(all(Path(source).is_relative_to(home) for source in private_writes))
+                read_mounts = [value for value in create if value.endswith(':ro,Z')]
+                self.assertEqual(len(read_mounts), 5)
+                self.assertTrue(all(Path(value.rsplit(':', 2)[0]).parent.parent == phase for value in read_mounts))
+
+    def test_agent_dev_layout_attaches_terminals_in_every_mode(self):
+        values = self.restricted_fixture()
+        # Each flag once, both modes (each value of each option at least once).
+        cases = [('offline', (), {}), ('unrestricted', ('--container-shell',), {}),
+                 ('offline', ('--container-git-worktree',), {})]
+        for mode, flags, extra in cases:
+            with self.subTest(mode=mode, flags=flags, extra=extra):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(*flags, **(values | extra | {'FIXTURE_SHELL_NETWORK': mode}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for create in (c for c in self.calls() if c[0] == 'create'):
+                    if any(a.startswith('io.fixture-shell.egress=') for a in create):
+                        # The proxy never attaches a terminal and keeps /dev read-only.
+                        self.assertIn('--read-only-tmpfs=false', create)
+                        self.assertFalse(any(a.startswith('/dev') or 'destination=/dev' in a for a in create))
+                    else:
+                        self.assert_agent_dev_layout(create)
+
+    def test_ignored_budgets_stop_before_start_and_remove_owned_container(self):
+        for reported in ('0 0 0', '6442450944 4000000000 0', '6442450944 0 1024', '0 4000000000 1024',
+                         '6442450944 4000000000 1025', ''):
+            with self.subTest(reported=reported):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(FAKE_AGENT_BUDGETS=reported)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('agent resource budgets were not applied', result.stderr)
+                self.assertIn('controller delegation', result.stderr)
+                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+                self.assertTrue(any(c[0] == 'rm' and c[-1] == OWNED_ID for c in self.calls()))
+        # The process rlimit fallback (set-process-limits-inside-containers): no cgroup limit,
+        # no engine process rlimit at or below the budget, and the created command starts
+        # with the step that sets the budget. Each failure removes only the owned container.
+        configured = '6442450944 4000000000 '
+        shell = ['/run/podman-init', '--', '/bin/sh', *self.step(), '/bin/bash']
+        for reported, command in (
+                (configured + '-1 [RLIMIT_NPROC=1024:1024,]', None),
+                (configured + '-1 [RLIMIT_NPROC=256:63948,]', None),
+                (configured + '-1 [RLIMIT_NPROC=63948:1024,]', None),
+                (configured + '-1 [RLIMIT_NPROC=63948:63948,RLIMIT_NPROC=100:100,]', None),
+                (configured + '1024 []', None), (configured + '-1 RLIMIT_NPROC=63948:63948', None),
+                (configured + '-1 [RLIMIT_NPROC=63948:63948]', None), (configured + '-1', None),
+                (configured + '-1 [] extra', None),
+                (configured + '-1 []', ['/run/podman-init', '--', '/bin/bash']),
+                (configured + '-1 []', ['/bin/sh', *self.step(), '/bin/bash']),
+                (configured + '-1 []', [*shell[:3], *self.step(256), '/bin/bash']),
+                (configured + '-1 []', [*shell[:4], 'ulimit -u 1024 && exec "$0" "$@"', '/bin/bash']),
+                (configured + '-1 []', [*shell[:5], '/usr/local/bin/other']),
+                (configured + '-1 []', shell[:4]), (configured + '-1 []', [])):
+            with self.subTest(fallback=reported, command=command):
+                self.log.unlink(missing_ok=True)
+                env = {} if command is None else {'FAKE_AGENT_COMMAND': json.dumps(command)}
+                result = self.run_wrapper('--container-shell', FAKE_CONTROLLERS='[cpu memory]',
+                                          FAKE_AGENT_BUDGETS=reported, **env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('agent resource budgets were not applied', result.stderr)
+                self.assertIn('process rlimit fallback', result.stderr)
+                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+                self.assertTrue(any(c[0] == 'rm' and c[-1] == OWNED_ID for c in self.calls()))
+        # Accepted: the step beside other rlimits, an engine default above the budget, and an
+        # engine-default process rlimit when the budget uses the cgroup controller or has no enforcement.
+        for controllers, kernel, reported in (
+                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NOFILE=1024:1024,]'),
+                ('[cpu memory]', '6.6.87.2', configured + '0 []'),
+                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NPROC=63948:63948,]'),
+                ('[cpu memory]', '6.6.87.2', configured + '-1 [RLIMIT_NPROC=1025:18446744073709551615,]'),
+                ('[cpu memory pids]', '6.6.87.2', configured + '1024 [RLIMIT_NPROC=63948:63948,]'),
+                ('[cpu memory]', '5.10.0', configured + '-1 [RLIMIT_NPROC=63948:63948,]')):
+            with self.subTest(accepted=reported, controllers=controllers):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(FAKE_CONTROLLERS=controllers, FAKE_KERNEL=kernel,
+                                          FAKE_AGENT_BUDGETS=reported)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(any(c[0] == 'start' for c in self.calls()))
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper(FAKE_FAIL='inspect')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot inspect agent resource budgets', result.stderr)
+        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+
+    def test_tty_allocated_for_terminal(self):
+        import pty
+        master, slave = pty.openpty()
+        proc = subprocess.Popen([str(WRAPPER), '--version'], cwd=self.project,
+                                env=self.env | {'FAKE_NO_STDIN': '1'},
+                                stdin=slave, stdout=slave, stderr=slave)
+        os.close(slave)
+        try:
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertIn('--tty', self.create())
+            self.assert_agent_dev_layout(self.create())
+        finally:
+            os.close(master)
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+    def test_successful_restart_check_is_informational_and_real_errors_remain(self):
+        diagnostics = ('ERRO[0074] Should restart: false\n'
+                       'ERRO[0074] Failed to check if container should restart: unavailable\n'
+                       'ERRO[0074] Should restart: true\n')
+        result = self.run_wrapper('--version', FAKE_START_STDERR=diagnostics, FAKE_EXIT='17')
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertIn('INFO[0074] Should restart: false\n', result.stderr)
+        self.assertNotIn('ERRO[0074] Should restart: false\n', result.stderr)
+        self.assertIn('ERRO[0074] Failed to check if container should restart: unavailable\n', result.stderr)
+        self.assertIn('ERRO[0074] Should restart: true\n', result.stderr)
+        self.assertNotIn('Should restart', result.stdout)
+
+    def test_failed_create_after_id_publication_is_cleaned(self):
+        result = self.run_wrapper(FAKE_CREATED_STATUS='19')
+        self.assertEqual(result.returncode, 19, result.stderr)
+        self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+
+    def test_each_attempt_names_itself_and_reads_no_stdin(self):
+        result = self.run_wrapper(FAKE_NAMES='my-project-0', FAKE_COLLISION='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        creates = [c for c in self.calls() if c[0] == 'create']
+        self.assertEqual(len(creates), 2)
+        for create in creates:
+            self.assertIn('CONTAINER_NAME=' + create[create.index('--name') + 1], create)
+
+    def test_owned_name_behind_a_failed_create_is_not_a_collision(self):
+        result = self.run_wrapper(FAKE_COLLISION='1', FAKE_NAME_OWNER='self')
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(len([c for c in self.calls() if c[0] == 'create']), 1)
+        self.assertIn('creation outcome unresolved', result.stderr)
+
+    def test_existing_names_and_collision_retry(self):
+        result = self.run_wrapper(FAKE_NAMES='my-project-2\nmy-project-09\nother-50', FAKE_COLLISION='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        creates = [c for c in self.calls() if c[0] == 'create']
+        self.assertEqual(creates[0][2], 'my-project-10')
+        self.assertEqual(creates[1][2], 'my-project-11')
+
+    def created_names(self):
+        return [c[c.index('--name') + 1] for c in self.calls() if c[0] == 'create']
+
+    def test_released_name_is_created_once_more(self):
+        # Another session's container held the name and was removed before the lookup.
+        result = self.run_wrapper(FAKE_RELEASED='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.created_names(), ['my-project-0', 'my-project-0'])
+        self.assertTrue(any(c[0] == 'start' for c in self.calls()))
+        self.assertFalse(any(c[0] == 'rm' and 'my-project-0' in c for c in self.calls()))
+
+    def test_name_removed_between_the_lookups_is_released(self):
+        result = self.run_wrapper(FAKE_RELEASED='inspect')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.created_names(), ['my-project-0', 'my-project-0'])
+        self.assertEqual(len([c for c in self.calls() if c[:2] == ['container', 'exists']]), 2)
+
+    def test_name_released_twice_reports_the_failure(self):
+        result = self.run_wrapper(FAKE_RELEASED='always')
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(self.created_names(), ['my-project-0', 'my-project-0'])
+        self.assertEqual(result.stderr.count('is already in use'), 1)
+        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
+
+    def test_failed_existence_lookup_is_not_a_release(self):
+        result = self.run_wrapper(FAKE_CREATE_FAILURE='1', FAKE_EXISTS_STATUS='125')
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(self.created_names(), ['my-project-0'])
+        self.assertIn('create failed', result.stderr)
+
+    def test_verification_preserves_exact_record_boundaries_and_status(self):
+        for query, valid in (('INFO', 'true linux false'),):
+            for raw, accepted in ((valid, True), (valid + '\n', True), ('', False),
+                                  (valid + '\n\n', False), (valid + '\n\n\n', False),
+                                  ('\n' + valid, False), (valid + '\n\nextra\n', False),
+                                  (valid + '\nextra\n', False)):
+                with self.subTest(query=query, raw=repr(raw)):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_wrapper('--container-build', '-c', 'true',
+                                              **{f'FAKE_{query}_RAW': raw})
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    operations = [c for c in self.calls() if c[0] in ('image', 'build', 'create')]
+                    self.assertEqual(bool(operations), accepted)
+            for raw in (valid, valid + '\n', valid + '\n\n'):
+                with self.subTest(query=query, failed_after_output=repr(raw)):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_wrapper('--container-build', '-c', 'true',
+                                              **{f'FAKE_{query}_RAW': raw, f'FAKE_{query}_STATUS': '19'})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('cannot query Podman', result.stderr)
+                    self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+
     def test_collision_exhaustion_and_diagnostic_cleanup(self):
         diagnostics = self.base / 'diagnostics'
         diagnostics.mkdir()
@@ -2081,6 +2670,280 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(list(diagnostics.iterdir()))
         self.assertFalse(any(c[0] == 'rm' for c in self.calls()))
 
+
+class LauncherCreationLifetimeTests(LauncherCase):
+    """Phase 6: the session lifetime notice. It measures elapsed times below one second, so it runs alone."""
+
+    run_alone = True
+
+    def test_lifetime_notice_preserves_status(self):
+        result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', FAKE_START_DELAY='1.2', FAKE_EXIT='137')
+        self.assertEqual(result.returncode, 137)
+        self.assertIn('session lifetime limit reached (1 s); exit status 137', result.stderr)
+        for env in ({'FAKE_EXIT': '3'}, {'FAKE_START_DELAY': '1.2', 'FAKE_EXIT': '0'}):
+            with self.subTest(env=env):
+                result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', **env)
+                self.assertEqual(result.returncode, int(env['FAKE_EXIT']))
+                self.assertNotIn('lifetime limit', result.stderr)
+        # A short failing session that crosses a whole-second boundary is not a
+        # reached limit: elapsed time is measured below one second. A session of
+        # about 0.7 s crosses a boundary in about 70 % of the attempts, so four
+        # attempts catch a whole-second clock about 99 % of the time. The class runs
+        # alone, so parallel load cannot push the session past one second.
+        for attempt in range(4):
+            with self.subTest(boundary_attempt=attempt):
+                result = self.run_wrapper(FIXTURE_SHELL_RUN_TIMEOUT='1', FAKE_START_DELAY='0.5', FAKE_EXIT='3')
+                self.assertEqual(result.returncode, 3)
+                self.assertNotIn('lifetime limit', result.stderr)
+
+
+class LauncherShutdownTests(LauncherCase):
+    """Phase 7: signals, shutdown and recovery."""
+
+    def test_restricted_unprotected_installation_fails_before_image_operations(self):
+        result = self.run_wrapper('--container-shell', '--container-build',
+                                  FIXTURE_SHELL_NETWORK='offline',
+                                  CONTAINER_HOST='unix:///run/service.sock',
+                                  FAKE_INFO='true linux true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('setup required:', result.stderr)
+        self.assertFalse(self.calls())
+
+    def test_exit_status_and_owned_cleanup(self):
+        for status in ('7', '125'):
+            result = self.run_wrapper(FAKE_EXIT=status)
+            self.assertEqual(result.returncode, int(status))
+            self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+
+    def test_cleanup_failure_or_stall_preserves_application_status(self):
+        self.use_timeout_shim()
+        for mode in ('FAKE_FAIL', 'FAKE_STALL'):
+            for status in (0, 7, 125):
+                with self.subTest(mode=mode, status=status):
+                    self.log.unlink(missing_ok=True)
+                    Path(str(self.log) + '.timeout').unlink(missing_ok=True)
+                    started = time.monotonic()
+                    result = self.run_wrapper(FAKE_EXIT=str(status), **{mode: 'rm'})
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertLess(time.monotonic() - started, 22)
+                    self.assertIn('cleanup rm failed or timed out', result.stderr)
+                    self.assertIn(OWNED_ID, result.stderr)
+                    self.assertTrue(all(c[-1] == OWNED_ID for c in self.calls() if c[0] == 'rm'))
+                    # Shutdown controls: at most 2 s, then KILL after 1 s.
+                    self.assertEqual(self.bounds('rm'), [('1s', '2s')])
+
+    def test_ignored_signals_force_owned_removal(self):
+        # The forced removal after the grace does not depend on the signal's name;
+        # the forwarding tests cover each signal's name and status.
+        for name, status in (('TERM', 143),):
+            with self.subTest(signal=name):
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.started').unlink(missing_ok=True)
+                proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1')
+                started = time.monotonic()
+                proc.send_signal(getattr(signal, 'SIG' + name))
+                _, stderr = proc.communicate(timeout=25)
+                self.assertEqual(proc.returncode, status, stderr)
+                self.assertGreater(time.monotonic() - started, 3.5)
+                self.assertLess(time.monotonic() - started, 22)
+                self.assertIn(['kill', '--signal', name, OWNED_ID], self.calls())
+                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+                self.assertEqual(list(diagnostics.iterdir()), [])
+                self.assert_no_fake_client()
+
+    def test_stalled_controls_and_repeated_signal_are_bounded(self):
+        self.use_timeout_shim()
+        proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
+                                                       FAKE_STALL='kill,rm')
+        started = time.monotonic()
+        proc.terminate()
+        self.wait_marker(proc, '.stalled-kill')
+        proc.send_signal(signal.SIGHUP)
+        _, stderr = proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143, stderr)
+        self.assertLess(time.monotonic() - started, 22)
+        self.assertIn('cleanup kill failed or timed out', stderr)
+        self.assertIn('cleanup rm failed or timed out', stderr)
+        self.assertEqual(len([c for c in self.calls() if c[0] == 'rm']), 1)
+        self.assertEqual(self.bounds('kill'), [('1s', '2s')])
+        self.assertEqual(self.bounds('rm'), [('1s', '2s')])
+        self.assertEqual(list(diagnostics.iterdir()), [])
+        self.assert_no_fake_client()
+
+    def test_interrupted_creation_recovers_only_owned_identity(self):
+        for phase in ('before', 'after'):
+            with self.subTest(phase=phase):
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.creating').unlink(missing_ok=True)
+                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE=phase)
+                create = self.create()
+                cid_file = Path(create[create.index('--cidfile') + 1])
+                self.assertEqual(cid_file.parent.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(cid_file.exists(), phase == 'after')
+                proc.terminate()
+                _, stderr = proc.communicate(timeout=25)
+                self.assertEqual(proc.returncode, 143, stderr)
+                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+                self.assertEqual(list(diagnostics.iterdir()), [])
+                self.assert_no_fake_client()
+
+    def test_interrupted_creation_rejects_foreign_recovery_result(self):
+        proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE='before',
+                                                       FAKE_RECOVERY_ID='b' * 64)
+        proc.terminate()
+        _, stderr = proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143, stderr)
+        self.assertIn('could not confirm recovered container ownership', stderr)
+        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
+        self.assertEqual(list(diagnostics.iterdir()), [])
+        self.assert_no_fake_client()
+
+    def test_interrupted_creation_recovery_calls_are_bounded(self):
+        self.use_timeout_shim()
+        for phase, stalled in (('before', 'ps'), ('after', 'inspect')):
+            with self.subTest(phase=phase, stalled=stalled):
+                self.log.unlink(missing_ok=True)
+                for suffix in ('.creating', '.timeout'):
+                    Path(str(self.log) + suffix).unlink(missing_ok=True)
+                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE=phase,
+                                                               FAKE_STALL=stalled)
+                started = time.monotonic()
+                proc.terminate()
+                _, stderr = proc.communicate(timeout=25)
+                self.assertEqual(proc.returncode, 143, stderr)
+                self.assertLess(time.monotonic() - started, 22)
+                self.assertIn('failed or timed out', stderr)
+                self.assertIn('creation outcome unresolved', stderr)
+                self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
+                self.assertEqual(self.bounds(stalled)[-1], ('1s', '2s'))
+                self.assertEqual(list(diagnostics.iterdir()), [])
+                self.assert_no_fake_client()
+
+    def test_signal_matrix_is_bounded_in_creation_and_attachment(self):
+        # Family B's signal and stall cases (X, A, P), rewritten for the shared
+        # 20 s deadline (U9): every signal during creation, and TERM while attached
+        # to an application that ignores it, with a stalled removal. The attached
+        # path does not depend on the signal's name; test_int_and_hup_forwarding
+        # covers INT and HUP while attached.
+        self.use_timeout_shim()
+        for name, status in (('TERM', 143), ('INT', 130), ('HUP', 129)):
+            sig = getattr(signal, 'SIG' + name)
+            with self.subTest(signal=name, phase='creation'):
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.creating').unlink(missing_ok=True)
+                proc, diagnostics = self.start_waiting_wrapper('.creating', FAKE_CREATE_PAUSE='after')
+                started = time.monotonic()
+                proc.send_signal(sig)
+                _, stderr = proc.communicate(timeout=25)
+                self.assertEqual(proc.returncode, status, stderr)
+                self.assertLess(time.monotonic() - started, 22)
+                self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+                self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+                self.assertEqual(list(diagnostics.iterdir()), [])
+                self.assert_no_fake_client()
+        with self.subTest(signal='TERM', phase='attached'):
+            self.log.unlink(missing_ok=True)
+            for suffix in ('.started', '.pid', '.container', '.timeout'):
+                Path(str(self.log) + suffix).unlink(missing_ok=True)
+            proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
+                                                           FAKE_STALL='rm')
+            started = time.monotonic()
+            proc.send_signal(signal.SIGTERM)
+            _, stderr = proc.communicate(timeout=25)
+            self.assertEqual(proc.returncode, 143, stderr)
+            self.assertLess(time.monotonic() - started, 22)
+            self.assertIn(['kill', '--signal', 'TERM', OWNED_ID], self.calls())
+            self.assertIn('cleanup rm failed or timed out', stderr)
+            self.assertEqual(self.bounds('rm'), [('1s', '2s')])
+            self.assertEqual(list(diagnostics.iterdir()), [])
+            self.assert_no_fake_client()
+
+    def test_collision_reconciliation_can_be_interrupted(self):
+        proc, diagnostics = self.start_waiting_wrapper('.stalled-inspect', FAKE_COLLISION='1',
+                                                       FAKE_STALL='inspect')
+        proc.terminate()
+        _, stderr = proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143, stderr)
+        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
+        self.assertEqual(list(diagnostics.iterdir()), [])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(Path(str(self.log) + '.stalled-inspect').read_text()), 0)
+
+    def test_failed_signal_delivery_still_removes_owned_container(self):
+        proc, diagnostics = self.start_waiting_wrapper(FAKE_WAIT='1', FAKE_IGNORE_SIGNALS='1',
+                                                       FAKE_FAIL='kill')
+        proc.terminate()
+        _, stderr = proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143, stderr)
+        self.assertIn('cleanup kill failed or timed out', stderr)
+        self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
+        self.assertEqual(list(diagnostics.iterdir()), [])
+        self.assert_no_fake_client()
+
+    def test_stalled_read_only_query_is_bounded(self):
+        self.use_timeout_shim()
+        started = time.monotonic()
+        result = self.run_wrapper(FAKE_STALL='info')
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot query Podman', result.stderr)
+        self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+        # The stalled query ran under the read-only query bound: 10 s, then KILL after 1 s.
+        self.assertEqual(self.bounds('info'), [('1s', '10s')])
+
+    def test_creation_records_are_validated(self):
+        result = self.run_wrapper(FAKE_CID_CONTENT='b' * 64 + '\\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('inconsistent creation IDs', result.stderr)
+        self.assertFalse(any(c[0] == 'start' for c in self.calls()))
+        for content in ('a' * 64 + '\\x00', 'a' * 64 + '\\n' + 'a' * 64, 'not-an-id'):
+            with self.subTest(content=content):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(FAKE_CID_CONTENT=content, FAKE_CREATED_STATUS='19')
+                self.assertEqual(result.returncode, 19)
+                self.assertIn('invalid container ID in the private creation record', result.stderr)
+                self.assertFalse(any(c[0] == 'rm' for c in self.calls()))
+
+    def test_healthy_build_and_session_outlive_shutdown_budget(self):
+        # build, create and start never run under timeout(1), and a session longer
+        # than the 20 s shutdown budget is not cut short.
+        self.use_timeout_shim()
+        started = time.monotonic()
+        result = subprocess.run([str(WRAPPER), '--container-build', '-c', 'true'], cwd=self.project,
+                                env=self.env | {'FAKE_START_DELAY': '21'},
+                                input='healthy input', text=True, capture_output=True, timeout=55)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(time.monotonic() - started, 21)
+        self.assertIn('stdin:healthy input', result.stdout)
+        self.assertTrue(any(c[0] == 'build' for c in self.calls()))
+        self.assertIn('info', self.bounded())
+        self.assertFalse(self.bounded() & {'build', 'create', 'start'}, self.bounded())
+
+    def test_create_failure_preserved_without_cleanup_of_other_containers(self):
+        # The name is absent after the failure, so it is created once more; the
+        # second failure is reported once, with its status.
+        result = self.run_wrapper(FAKE_CREATE_FAILURE='1')
+        self.assertEqual(result.returncode, 125)
+        self.assertEqual(result.stderr.count('create failed'), 1)
+        self.assertEqual(len([c for c in self.calls() if c[0] == 'create']), 2)
+        self.assertFalse(any(c[0] in ('rm', 'start') for c in self.calls()))
+
+    def test_term_forwarding(self):
+        proc = subprocess.Popen([str(WRAPPER)], cwd=self.project, env=self.env | {'FAKE_WAIT': '1'},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        import time
+        # The launcher installs its traps before it starts the container, so TERM
+        # must wait for the fake start; a slow engine host can take seconds.
+        deadline = time.monotonic() + 15
+        while not Path(str(self.log) + '.started').exists():
+            self.assertLess(time.monotonic(), deadline, 'the fake engine never started the session container')
+            time.sleep(0.02)
+        proc.terminate()
+        proc.communicate(timeout=25)
+        self.assertEqual(proc.returncode, 143)
+        self.assertTrue(any(c[:3] == ['kill', '--signal', 'TERM'] for c in self.calls()))
+
     def test_int_and_hup_forwarding(self):
         import signal
         import time
@@ -2090,12 +2953,9 @@ class LauncherTests(unittest.TestCase):
             proc = subprocess.Popen([str(WRAPPER)], cwd=self.project, env=self.env | {'FAKE_WAIT': '1'},
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
-                for _ in range(100):
-                    if Path(str(self.log) + '.started').exists():
-                        break
-                    time.sleep(0.02)
+                self.wait_marker(proc, '.started')
                 proc.send_signal(getattr(signal, 'SIG' + name))
-                proc.communicate(timeout=5)
+                proc.communicate(timeout=25)
                 self.assertEqual(proc.returncode, status)
                 self.assertTrue(any(c[:3] == ['kill', '--signal', name] for c in self.calls()))
                 self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
@@ -2340,7 +3200,7 @@ class AgentProfileSettingsTests(unittest.TestCase):
     def test_process_rlimit_step_wraps_the_agent_program_and_the_proxy(self):
         # set-process-limits-inside-containers, design D2: in unrestricted agent mode the
         # profile's agent program replaces the image entrypoint behind the step.
-        step = ['-c', '{ ulimit -u 512 2>/dev/null || ulimit -p 512; } && exec "$0" "$@"']
+        step = ['-c', '{ ulimit -u 1024 2>/dev/null || ulimit -p 1024; } && exec "$0" "$@"']
         result = self.run_agent('--first', FIXTURE_AGENT_NETWORK='unrestricted', FAKE_CONTROLLERS='[cpu memory]')
         create = self.session_create(result)
         self.assertEqual(create[create.index('--entrypoint') + 1], '/bin/sh')
@@ -2481,6 +3341,57 @@ class AgentProfileSettingsTests(unittest.TestCase):
         result = self.run_agent('--first', FIXTURE_AGENT_TOOLCHAINS='0', **launch)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('mirror profile=local', result.stderr)
+
+
+class FakeEngineTests(unittest.TestCase):
+    """The shared fake engine's own checks: its records, its responses and its startup cost."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='fake-engine-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.log = self.base / 'calls.jsonl'
+        self.env = os.environ | {'FAKE_LOG': str(self.log)}
+
+    def fake(self, *args, flags=(), **env):
+        return subprocess.run([sys.executable, *flags, str(TESTS / 'fake_podman.py'), *args],
+                              env=self.env | env, capture_output=True, timeout=25)
+
+    def test_records_match_json_dumps(self):
+        table = ['plain', '', 'quote " and \\ backslash', 'controls \x01\x1b\x7f\b\f\n\r\t', 'non-ASCII \xe9 中',
+                 'outside the BMP \U0001f600', os.fsdecode(b'undecodable \xff byte')]
+        umask = self.base / 'umask.jsonl'
+        result = self.fake('version', *[os.fsencode(item) for item in table], FAKE_UMASK_LOG=str(umask))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text(), json.dumps(['version', *table]) + '\n')
+        mask = os.umask(0o022)
+        os.umask(mask)
+        self.assertEqual(umask.read_text(), json.dumps(['version', mask]) + '\n')
+
+    def test_json_responses_are_canonical(self):
+        result = self.fake('info', '--format', '{{json .Host}}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = result.stdout.decode()
+        self.assertEqual(output, json.dumps(json.loads(output)) + '\n')
+
+    def test_unknown_command_fails(self):
+        result = self.fake('frobnicate')
+        self.assertEqual(result.returncode, 99)
+        self.assertIn(b'unsupported command: frobnicate', result.stderr)
+
+    def test_startup_imports_nothing_beyond_the_interpreter(self):
+        # A launch makes about a dozen engine calls: json, re and pathlib would
+        # double each call's cost.
+        def imported(*command):
+            result = subprocess.run([sys.executable, '-X', 'importtime', *command], env=self.env,
+                                    capture_output=True, text=True, timeout=25)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return {line.rsplit('|', 1)[1].strip() for line in result.stderr.splitlines()
+                    if re.match(r'import time:\s+\d+ \|', line)}
+        # The baseline opens a file in text mode too, which imports locale
+        # helpers on Python 3.9.
+        baseline = imported('-c', 'import time; open(__import__("os").devnull).close()')
+        self.assertEqual(imported(str(TESTS / 'fake_podman.py'), 'version') - baseline, set())
 
 
 if __name__ == '__main__':

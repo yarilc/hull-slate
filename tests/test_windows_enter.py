@@ -63,11 +63,15 @@ os.execvp(command[0], command)
 RECORDER = r'''#!/usr/bin/env python3
 import json, os, sys
 names = ('HOME', 'TERM', 'LANG', 'KEPT', 'LARGE', 'XDG_RUNTIME_DIR', 'SUDO_USER', 'TEST_RECORD')
+env = {name: os.environ.get(name) for name in names}
+for extra in ('WRAPPER_WINDOWS_SANDBOX_CONFIG', 'WRAPPER_WINDOWS_SANDBOX_STATE',
+              'WRAPPER_WINDOWS_SANDBOX_TRUSTED', 'WRAPPER_HOST_SANDBOX_DIR', 'WRAPPER_HOST_SANDBOX_DRVFS'):
+    if extra in os.environ:
+        env[extra] = os.environ[extra]
 data = sys.stdin.read() if os.environ.get('READ_STDIN') else None
 sys.stderr.write('to-stderr\n')
 with open(os.environ['TEST_RECORD'], 'w') as output:
-    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': data,
-               'env': {name: os.environ.get(name) for name in names}}, output)
+    json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'stdin': data, 'env': env}, output)
 sys.exit(int(os.environ.get('TEST_EXIT', '0')))
 '''
 
@@ -254,6 +258,51 @@ class WindowsEnterTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=20)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn('usage: bash enter.sh <prefix> <command> [args...]', result.stderr)
+
+    def test_setup_translates_windows_sandbox_paths_and_promotes_trusted_drvfs(self):
+        fake_wslpath = self.bin / 'wslpath'
+        fake_wslpath.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "assert sys.argv[1:3] == ['-a', '-u']\n"
+            "raw = sys.argv[3]\n"
+            "print('/mnt/' + raw[0].lower() + '/' + raw[3:].replace('\\\\', '/').strip('/'))\n"
+        )
+        fake_wslpath.chmod(0o700)
+        for direct in (False, True):
+            with self.subTest(direct=direct):
+                if direct:
+                    (self.proc / '1/comm').write_text('systemd\n')
+                result = self.run_helper(
+                    str(self.bin / 'recorder'),
+                    WRAPPER_WINDOWS_SETUP='1',
+                    WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+                    WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\sandboxes',
+                    WRAPPER_WINDOWS_SANDBOX_TRUSTED='1',
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rec = self.recorded()['env']
+                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_CONFIG'], '/mnt/c/Users/me/.config/sandboxes')
+                self.assertEqual(rec['WRAPPER_HOST_SANDBOX_DIR'], '/mnt/c/Users/me/.config/sandboxes')
+                self.assertEqual(rec['WRAPPER_HOST_SANDBOX_DRVFS'], '1')
+                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_STATE'], '/mnt/c/Users/me/AppData/Local/sandboxes')
+                self.assertNotIn('WRAPPER_WINDOWS_SANDBOX_TRUSTED', rec)
+        # Untrusted setup never promotes WRAPPER_HOST_SANDBOX_DRVFS.
+        untrusted = self.run_helper(
+            str(self.bin / 'recorder'),
+            WRAPPER_WINDOWS_SETUP='1',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+            WRAPPER_HOST_SANDBOX_DRVFS='1',
+        )
+        self.assertEqual(untrusted.returncode, 0, untrusted.stderr)
+        self.assertNotIn('WRAPPER_HOST_SANDBOX_DRVFS', self.recorded()['env'])
+        bad = self.run_helper(
+            str(self.bin / 'recorder'),
+            WRAPPER_WINDOWS_SETUP='1',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\sandboxes',
+        )
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn('not a Windows file system path', bad.stderr)
 
 
 if __name__ == '__main__':

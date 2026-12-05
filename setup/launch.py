@@ -23,7 +23,7 @@ def main():
     launcher = None
     if len(args) >= 2 and args[0] == '--managed-launcher':
         launcher, args = args[1], args[2:]
-    if '--container-help' in args or '--container-setup' in args:
+    if any(option in args for option in ('--container-help', '--container-setup', '--container-advanced-setup')):
         os.execv('/bin/bash', ['bash', str(wrapper), *args])
     if not launcher:
         raise SetupError('The managed launcher needs an update; rerun --container-setup.')
@@ -47,6 +47,13 @@ def main():
     host_command = bool(args) and args[0] in HOST_COMMANDS
     if value['worktree'] and '--container-qualify' not in args and not host_command:
         args = ['--container-git-worktree', *args]
+    if not host_command and not any(option in args for option in
+                                    ('--container-qualify', '--container-qualify-probe')):
+        # Select managed qualification in the Bash process that sources the
+        # actual entry. An exported variable cannot select this policy.
+        env.pop('managed_qualification', None)
+        entry = 'readonly managed_qualification=1; export -n managed_qualification; source "$0" "$@"'
+        os.execve('/bin/bash', ['bash', '-c', entry, str(wrapper), *args], env)
     os.execve('/bin/bash', ['bash', str(wrapper), *args], env)
 
 

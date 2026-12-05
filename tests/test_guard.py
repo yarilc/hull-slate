@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import AGENT_COMMAND, AGENT_HOME, AGENT_IMAGE, PROFILE, ROOT, env as profile_env
-from revisions import GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
 from qualification_records import ipv6_state
 from guard_terminal_probe import terminal_skip_reason
 ENABLED = os.environ.get('SANDBOX_GUARD_TESTS') == '1'
@@ -36,6 +36,14 @@ class GuardRevisionSource(unittest.TestCase):
                             (ROOT / 'network/guard.c').read_text())
         self.assertIsNotNone(version, 'guard --version format changed')
         self.assertEqual(int(version[1]), GUARD_REQUIRED_ABI)
+
+    def test_native_filter_checks_both_audit_architectures(self):
+        source = (ROOT / 'network/guard_seccomp.h').read_text()
+        architectures = re.findall(r'#define GUARD_AUDIT_ARCH (0x[0-9a-f]+)U\n#define GUARD_NATIVE_ARCH "([^"]+)"',
+                                   source)
+        self.assertEqual({name: int(number, 16) for number, name in architectures},
+                         {'x86_64': 0xC000003E, 'aarch64': 0xC00000B7})
+        self.assertIn('BPF_JMP | BPF_JEQ | BPF_K, GUARD_AUDIT_ARCH, 0, DENY - 2', source)
 
 
 @unittest.skipUnless(ENABLED, 'run tests/run-runtime.sh --guard with a prepared toolchain')
@@ -92,6 +100,7 @@ class GuardTests(unittest.TestCase):
     def test_static_identity_and_repeatable_build(self):
         data = self.binary.read_bytes()
         self.assertEqual(data[:6], b'\x7fELF\x02\x01')
+        self.assertEqual(struct.unpack_from('<H', data, 18)[0], ELF_MACHINES[os.uname().machine])
         phoff = struct.unpack_from('<Q', data, 32)[0]
         phentsize, phnum = struct.unpack_from('<HH', data, 54)
         types = {struct.unpack_from('<I', data, phoff + i * phentsize)[0] for i in range(phnum)}
@@ -102,6 +111,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(data).digest(), hashlib.sha256(repeated.read_bytes()).digest())
         result = subprocess.run([str(self.binary), '--version'], capture_output=True, text=True, check=True)
         self.assertIn(f'{GUARD_REVISION} required-abi={GUARD_REQUIRED_ABI} ', result.stdout)
+        self.assertIn('seccomp=native-' + os.uname().machine, result.stdout)
         print('production guard sha256=' + hashlib.sha256(data).hexdigest(), flush=True)
 
     def test_actual_kernel_query_refuses_unsupported_abi(self):
@@ -512,7 +522,7 @@ class GuardTests(unittest.TestCase):
         from policy import revision
         manifest = {'sha256': hashlib.sha256(self.binary.read_bytes()).hexdigest(),
                     'revision': GUARD_REVISION, 'required_abi': GUARD_REQUIRED_ABI,
-                    'filter': 'native-x86_64-v1', 'protocol': MUX_PROTOCOL,
+                    'filter': GUARD_FILTERS[os.uname().machine], 'protocol': MUX_PROTOCOL,
                     'tls_enforcement': TLS_ENFORCEMENT,
                     'policy': revision(json.loads((config / 'policy.json').read_text())),
                     'profile': 'controlled-test', 'session': 'guarded-synthetic'}

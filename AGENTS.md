@@ -19,15 +19,16 @@
 `test_qualification.py`, `test_guard.py`, `test_session.py`,
 `test_network_feasibility.py`, `test_toolchains.py`, `test_engine.py`,
 `test_dependency_mirror.py`, `test_mirror_profiles.py`,
-`test_windows_bootstrap.py`, `test_windows_enter.py`, `guard_terminal_probe.py`,
+`test_windows_bootstrap.py`, `test_windows_enter.py`, `test_macos_launcher.py`,
+`guard_terminal_probe.py`,
 `tests/windows/shim_tests.ps1` and their fixtures) are copied unchanged from
-`sandbox-container` at tag `sandbox-ref-38`. Never edit them here, and never add
+`sandbox-container` at tag `sandbox-ref-59`. Never edit them here, and never add
 an agent identifier (`opencode`, `anthropic`, `openai`, `openrouter`) to them.
-The shared `setup/toolchains.py` (with `setup/toolchain-catalog/`) manages the
-operator toolchain library, mounted read-only at `/toolchains`, and its
-read-only `.images` store; `setup/mirrors.py` (with `setup/mirror-catalog/`)
-manages the operator dependency mirror library (`--container-mirror`, shared at
-`${XDG_DATA_HOME:-$HOME/.local/share}/sandbox-mirrors`); `setup/engine.py` and `launcher/engine/` define the
+The shared `setup/toolchains.py` manages the operator toolchain library,
+mounted read-only at `/toolchains`, and its read-only `.images` store.
+`setup/mirrors.py` manages the shared operator dependency mirror library.
+Add entries to either library from explicit recipe or profile paths.
+`setup/engine.py` and `launcher/engine/` define the
 private per-session container engine for image toolchains. The launcher owns
 only their dispatch, mounts, lifecycle and environment. Fix a defect in
 `sandbox-container` first, then copy the files again and update the manifest in
@@ -141,7 +142,6 @@ Run the suites through `tests/run-runtime.sh`, which uses private native Linux s
 
 ```bash
 bash tests/run-runtime.sh --wrapper   # wrapper contracts, fake engine
-bash tests/run-runtime.sh --shared    # shared suites from sandbox-container
 bash tests/run-runtime.sh --setup     # shared setup suite
 bash tests/run-runtime.sh --setup-runtime  # guided setup with real rootless Podman
 bash tests/run-runtime.sh             # unrestricted runtime suite

@@ -5,20 +5,103 @@ Every call is appended to FAKE_LOG as a JSON list. FAKE_* variables select
 responses and failures. An engine command this fake does not implement fails
 with status 99, so a test never passes on an unexpected engine call.
 """
-import json, os, pathlib, sys, time, signal
+# Every launch makes about a dozen engine calls, so the fake starts with only
+# os, sys and time: json (which imports re), pathlib and signal are imported
+# only where a call needs them. Records keep json.dumps's default output.
+import os, sys, time
+
+
+class Path(str):
+    """The few pathlib.Path methods the fake uses, on a plain string."""
+
+    def exists(self):
+        return os.path.exists(self)
+
+    def read_text(self):
+        with open(self) as handle:
+            return handle.read()
+
+    def write_text(self, text):
+        with open(self, 'w') as handle:
+            return handle.write(text)
+
+    def open(self, mode='r'):
+        return open(self, mode)
+
+    def stat(self):
+        return os.stat(self)
+
+    def touch(self):
+        open(self, 'a').close()
+
+    def unlink(self, missing_ok=False):
+        try:
+            os.unlink(self)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+
+
+# json.dumps with its defaults: ensure_ascii, ', ' and ': ' separators.
+ESCAPES = {code: '\\u%04x' % code for code in (*range(0x20), 0x7f)}
+ESCAPES.update({ord('\\'): '\\\\', ord('"'): '\\"', ord('\b'): '\\b', ord('\f'): '\\f', ord('\n'): '\\n',
+                ord('\r'): '\\r', ord('\t'): '\\t'})
+
+
+def quote(text):
+    text = text.translate(ESCAPES)
+    if not text.isascii():
+        wide = []
+        for char in text:
+            code = ord(char)
+            if code < 0x80:
+                wide.append(char)
+            elif code > 0xffff:
+                code -= 0x10000
+                wide.append('\\u%04x\\u%04x' % (0xd800 | code >> 10, 0xdc00 | code & 0x3ff))
+            else:
+                wide.append('\\u%04x' % code)
+        text = ''.join(wide)
+    return '"' + text + '"'
+
+
+def dumps(value):
+    if isinstance(value, str):
+        return quote(value)
+    if value is True or value is False or value is None:
+        return {True: 'true', False: 'false', None: 'null'}[value]
+    if isinstance(value, int):
+        return str(int(value))
+    if isinstance(value, (list, tuple)):
+        return '[' + ', '.join(map(dumps, value)) + ']'
+    if isinstance(value, dict):
+        return '{' + ', '.join(quote(key) + ': ' + dumps(item) for key, item in value.items()) + '}'
+    raise TypeError('fake podman: cannot encode ' + type(value).__name__)
+
+
+def loads(text):
+    import json
+    return json.loads(text)
+
+
+def signals():
+    import signal
+    return signal
+
+
 args = sys.argv[1:]
-log = pathlib.Path(os.environ['FAKE_LOG'])
+log = Path(os.environ['FAKE_LOG'])
 if os.environ.get('FAKE_UMASK_LOG'):
     mask = os.umask(0)
     os.umask(mask)
-    with pathlib.Path(os.environ['FAKE_UMASK_LOG']).open('a') as f:
-        f.write(json.dumps([args[0], mask]) + '\n')
+    with Path(os.environ['FAKE_UMASK_LOG']).open('a') as f:
+        f.write(dumps([args[0], mask]) + '\n')
 with log.open('a') as f:
-    f.write(json.dumps(args) + '\n')
-state = pathlib.Path(str(log) + '.container')
+    f.write(dumps(args) + '\n')
+state = Path(str(log) + '.container')
 # The session container engine: its fixed ID, and the budgets it was created with.
 ENGINE_ID = 'e' * 64
-engine_budgets = pathlib.Path(str(log) + '.engine-budgets')
+engine_budgets = Path(str(log) + '.engine-budgets')
 command = args[0]
 
 
@@ -44,8 +127,8 @@ def created_command(args, image_index, default_entry):
 
 def report_command(record, override):
     # inspect {{.Path}} or {{index .Args N}} of a created command record.
-    reported = json.loads(os.environ[override]) if override in os.environ else \
-        json.loads(record.read_text()) if record.exists() else []
+    reported = loads(os.environ[override]) if override in os.environ else \
+        loads(record.read_text()) if record.exists() else []
     template = args[args.index('--format') + 1]
     if template == '{{.Path}}' and reported:
         print(reported[0])
@@ -59,9 +142,9 @@ def report_command(record, override):
     sys.exit(125)
 
 
-agent_command = pathlib.Path(str(log) + '.command')
-engine_command = pathlib.Path(str(log) + '.engine-command')
-proxy_command = pathlib.Path(str(log) + '.proxy-command')
+agent_command = Path(str(log) + '.command')
+engine_command = Path(str(log) + '.engine-command')
+proxy_command = Path(str(log) + '.proxy-command')
 # The process rlimit fallback sets the limit inside each container: an engine
 # that applies it at creation shares it across every container of the user.
 if command in ('create', 'run') and any(a == '--ulimit' and args[i + 1].startswith('nproc')
@@ -70,8 +153,9 @@ if command in ('create', 'run') and any(a == '--ulimit' and args[i + 1].startswi
     sys.exit(98)
 
 if command in os.environ.get('FAKE_STALL', '').split(',') and (command != 'ps' or '--filter' in args):
+    signal = signals()
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    pathlib.Path(str(log) + '.stalled-' + command).write_text(str(os.getpid()))
+    Path(str(log) + '.stalled-' + command).write_text(str(os.getpid()))
     while True:
         time.sleep(0.05)
 if command in os.environ.get('FAKE_FAIL', '').split(','):
@@ -79,7 +163,7 @@ if command in os.environ.get('FAKE_FAIL', '').split(','):
     sys.exit(17)
 if args[0] == 'info':
     if args[-1] == '{{json .Host}}':
-        print(os.environ.get('FAKE_PLATFORM',json.dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':'amd64',
+        print(os.environ.get('FAKE_PLATFORM',dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':'amd64',
             'security':{'seccompEnabled':True,'selinuxEnabled':False,'apparmorEnabled':False}})))
         sys.exit(0)
     if args[-1] == '{{.Host.NetworkBackend}}':
@@ -94,6 +178,9 @@ if args[0] == 'info':
         else:
             print(os.environ.get('FAKE_CGROUP_MANAGER', 'systemd'))
         sys.exit(int(os.environ.get('FAKE_CGROUP_MANAGER_STATUS', '0')))
+    if args[-1] == '{{.Host.Security.SELinuxEnabled}}':
+        print(os.environ.get('FAKE_SELINUX', 'false'))
+        sys.exit(int(os.environ.get('FAKE_SELINUX_STATUS', '0')))
     if args[-1] == '{{.Host.Security.SECCOMPProfilePath}}':
         print(os.environ.get('FAKE_SECCOMP', ''))
         sys.exit(0)
@@ -113,6 +200,9 @@ elif args[:2] == ['image', 'exists']:
         sys.exit(int(os.environ.get('FAKE_ENGINE_IMAGE_STATUS', '0')))
     sys.exit(int(os.environ.get('FAKE_IMAGE_STATUS', '0')))
 elif args[:2] == ['image', 'inspect']:
+    if '{{.Os}} {{.Architecture}}' in args:
+        print(os.environ.get('FAKE_IMAGE_PLATFORM', 'linux ' + {'x86_64':'amd64', 'aarch64':'arm64'}[os.uname().machine]))
+        sys.exit(0)
     if '[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]' in args:
         # The proxy image's own program.
         print('[["python3","/opt/sandbox-egress/proxy.py"],null]')
@@ -127,6 +217,11 @@ elif args[:2] == ['image', 'inspect']:
 elif args[0] == 'pull':
     sys.exit(int(os.environ.get('FAKE_PULL_STATUS', '0')))
 elif args[0] == 'build':
+    for i, a in enumerate(args[:-1]):
+        if a == '--secret' and args[i + 1].startswith('id=build-ca,src='):
+            src = Path(args[i + 1].split('src=', 1)[1])
+            with Path(str(log) + '.ca').open('a') as f:
+                f.write(dumps(['build', str(src), oct(src.stat().st_mode & 0o777), src.read_text()]) + '\n')
     time.sleep(float(os.environ.get('FAKE_BUILD_DELAY', '0')))
     sys.exit(int(os.environ.get('FAKE_BUILD_STATUS', '0')))
 elif args[0] == 'ps':
@@ -150,47 +245,64 @@ elif args[0] == 'create':
         image = next(i for i, a in enumerate(args) if a.startswith('EGRESS_SESSION=')) + 1
         while args[image].startswith('--'):
             image += 2
-        proxy_command.write_text(json.dumps(created_command(args, image, ['python3', '/opt/sandbox-egress/proxy.py'])))
-        pathlib.Path(args[args.index('--cidfile') + 1]).write_text('b' * 64 + '\n')
+        proxy_command.write_text(dumps(created_command(args, image, ['python3', '/opt/sandbox-egress/proxy.py'])))
+        Path(args[args.index('--cidfile') + 1]).write_text('b' * 64 + '\n')
         print('b' * 64)
         sys.exit(0)
-    collision = pathlib.Path(str(log) + '.collision')
+    collision = Path(str(log) + '.collision')
     if os.environ.get('FAKE_COLLISION') and (not collision.exists() or os.environ.get('FAKE_ALWAYS_COLLIDE')):
         collision.touch()
         # FAKE_NAME_OWNER=self: the name holds this session's own container.
-        pathlib.Path(str(log) + '.collision-token').write_text(args[args.index('--label') + 1].split('=', 1)[1])
+        Path(str(log) + '.collision-token').write_text(args[args.index('--label') + 1].split('=', 1)[1])
+        sys.exit(125)
+    # FAKE_RELEASED: another session's container held the name and is gone by the
+    # lookup. 1 and inspect fail the first create only, always every create.
+    released = Path(str(log) + '.released')
+    if os.environ.get('FAKE_RELEASED') and (os.environ['FAKE_RELEASED'] == 'always' or not released.exists()):
+        released.touch()
+        print(f'Error: the container name "{args[args.index("--name") + 1]}" is already in use', file=sys.stderr)
         sys.exit(125)
     if os.environ.get('FAKE_CREATE_FAILURE'):
         print('create failed', file=sys.stderr)
         sys.exit(125)
     token = args[args.index('--label') + 1].split('=', 1)[1]
     state.write_text(token)
-    pathlib.Path(str(log) + '.budgets').write_text(requested_budgets(args))
+    Path(str(log) + '.budgets').write_text(requested_budgets(args))
     # The image follows --env CONTAINER_NAME=<name>; the image's entrypoint is the agent's.
     image = next(i for i, a in enumerate(args) if a.startswith('CONTAINER_NAME=') and args[i - 1] == '--env') + 1
-    agent_command.write_text(json.dumps(created_command(args, image, [os.environ.get('FAKE_IMAGE_ENTRYPOINT',
+    agent_command.write_text(dumps(created_command(args, image, [os.environ.get('FAKE_IMAGE_ENTRYPOINT',
                                                                                    'image-entrypoint')])))
     # The private hosts file a session joined to its engine binds, for start to report.
     hosts = [a.rsplit(':', 2)[0] for a in args if a.endswith(':/etc/hosts:ro')]
-    pathlib.Path(str(log) + '.hosts-source').write_text(hosts[0] if hosts else '')
+    Path(str(log) + '.hosts-source').write_text(hosts[0] if hosts else '')
+    for a in args:
+        if a.endswith('/ca/bundle.pem:ro'):
+            src = Path(a.rsplit(':', 2)[0])
+            with Path(str(log) + '.ca').open('a') as f:
+                f.write(dumps(['agent', str(src), oct(src.stat().st_mode & 0o777), src.read_text()]) + '\n')
     pause = os.environ.get('FAKE_CREATE_PAUSE')
     if pause != 'before':
         # FAKE_CID_CONTENT replaces the private creation record (escapes allowed).
         cid = os.environ.get('FAKE_CID_CONTENT', 'a' * 64 + '\\n').encode().decode('unicode_escape')
-        pathlib.Path(args[args.index('--cidfile') + 1]).write_text(cid)
+        Path(args[args.index('--cidfile') + 1]).write_text(cid)
     if pause:
-        pathlib.Path(str(log) + '.create-pid').write_text(str(os.getpid()))
-        pathlib.Path(str(log) + '.creating').touch()
+        Path(str(log) + '.create-pid').write_text(str(os.getpid()))
+        Path(str(log) + '.creating').touch()
         while True:
             time.sleep(0.05)
     print('a' * 64)
     sys.exit(int(os.environ.get('FAKE_CREATED_STATUS', '0')))
 elif args[:2] == ['run', '--detach']:
     # The session container engine.
+    for a in args:
+        if a.endswith(':/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem:ro'):
+            src = Path(a.rsplit(':', 2)[0])
+            with Path(str(log) + '.ca').open('a') as f:
+                f.write(dumps(['engine', str(src), oct(src.stat().st_mode & 0o777), src.read_text()]) + '\n')
     engine_budgets.write_text(requested_budgets(args))
     image = next(i for i, a in enumerate(args)
                  if a.endswith('-engine:latest') or a == os.environ.get('FAKE_ENGINE_IMAGE', '-'))
-    engine_command.write_text(json.dumps(created_command(args, image, ['/usr/local/bin/sandbox-engine-start'])))
+    engine_command.write_text(dumps(created_command(args, image, ['/usr/local/bin/sandbox-engine-start'])))
     if os.environ.get('FAKE_ENGINE_STATUS'):
         print('engine failed to start', file=sys.stderr)
         sys.exit(int(os.environ['FAKE_ENGINE_STATUS']))
@@ -205,7 +317,7 @@ elif args[0] == 'exec' and ENGINE_ID in args[1:4]:
     if inner == ['grep', '^Max processes ', '/proc/1/limits']:
         # The startup program's limits (PID 1): the process limit it was given after
         # the port, or the user's own (FAKE_ENGINE_LIMIT='soft hard', or 'missing').
-        started = json.loads(engine_command.read_text()) if engine_command.exists() else []
+        started = loads(engine_command.read_text()) if engine_command.exists() else []
         limit = os.environ.get('FAKE_ENGINE_LIMIT', ' '.join([started[2]] * 2 if len(started) > 2 else ['63948'] * 2))
         if limit == 'missing':
             sys.exit(1)
@@ -227,7 +339,7 @@ elif args[0] == 'inspect' and args[-1] == 'a' * 64 and ('{{.Path}}' in args or '
 elif args[0] == 'inspect':
     if '{{.HostConfig.Memory}}' in args[-2]:
         # Report the created configuration unless a test overrides it.
-        budgets = pathlib.Path(str(log) + '.budgets')
+        budgets = Path(str(log) + '.budgets')
         if 'FAKE_AGENT_BUDGETS' in os.environ:
             print(os.environ['FAKE_AGENT_BUDGETS'])
         elif budgets.exists():
@@ -237,10 +349,14 @@ elif args[0] == 'inspect':
         print(os.environ.get('FAKE_PROXY_CONFIG', '{"PidsLimit":128,"Memory":268435456}'))
         sys.exit(0)
     if os.environ.get('FAKE_NETWORK') and args[-1] == 'b' * 64 and args[-2] == '[{{json .Path}},{{json .Args}}]':
-        reported = json.loads(proxy_command.read_text()) if proxy_command.exists() else ['']
-        print(json.dumps([reported[0], reported[1:]]))
+        reported = loads(proxy_command.read_text()) if proxy_command.exists() else ['']
+        print(dumps([reported[0], reported[1:]]))
         sys.exit(0)
-    owner = pathlib.Path(str(log) + '.collision-token')
+    if os.environ.get('FAKE_RELEASED') == 'inspect' and args[-1] != 'a' * 64:
+        # The name went away between the existence and ownership lookups.
+        print(f'Error: no such container {args[-1]}', file=sys.stderr)
+        sys.exit(125)
+    owner = Path(str(log) + '.collision-token')
     if os.environ.get('FAKE_NAME_OWNER') == 'self' and owner.exists() and args[-1] != 'a' * 64:
         print(owner.read_text())
     else:
@@ -257,11 +373,19 @@ elif args[:2] == ['container', 'inspect'] and 'sandbox-engine.owner' in args[-2]
 elif args[0] == 'exec' and os.environ.get('FAKE_NETWORK'):
     print(os.environ.get('FAKE_PROXY_EFFECTIVE', '{"pids":128,"memory":268435456,"capabilities":[0,0,0,0,0],"no_new_privs":1,"seccomp":2,"nproc":[63948,63948]}'))
 elif args[:2] == ['container', 'exists']:
+    # FAKE_EXISTS_STATUS models an engine error; FAKE_RELEASED=inspect finds the
+    # name at the first lookup only.
+    if 'FAKE_EXISTS_STATUS' in os.environ:
+        sys.exit(int(os.environ['FAKE_EXISTS_STATUS']))
+    seen = Path(str(log) + '.exists-seen')
+    if os.environ.get('FAKE_RELEASED') == 'inspect' and not seen.exists():
+        seen.touch()
+        sys.exit(0)
     sys.exit(0 if os.environ.get('FAKE_COLLISION') else 1)
 elif args[0] == 'kill':
-    pid = pathlib.Path(str(log) + '.pid')
+    pid = Path(str(log) + '.pid')
     if pid.exists():
-        os.kill(int(pid.read_text()), signal.SIGTERM)
+        os.kill(int(pid.read_text()), signals().SIGTERM)
 elif args[0] == 'rm':
     if os.environ.get('FAKE_NETWORK') and args[-1] == 'b' * 64:
         sys.exit(0)
@@ -271,28 +395,29 @@ elif args[0] == 'rm':
         sys.exit(0)
     assert args[-1] == 'a' * 64, 'refusing to remove unrelated identity'
     state.unlink(missing_ok=True)
-    pid = pathlib.Path(str(log) + '.pid')
+    pid = Path(str(log) + '.pid')
     if pid.exists():
         try:
-            os.kill(int(pid.read_text()), signal.SIGKILL)
+            os.kill(int(pid.read_text()), signals().SIGKILL)
         except ProcessLookupError:
             pass
 elif args[0] == 'start':
     if os.environ.get('FAKE_NETWORK') and args[-1] == 'b' * 64:
         sys.exit(0)
-    source = pathlib.Path(str(log) + '.hosts-source')
+    source = Path(str(log) + '.hosts-source')
     if source.exists() and source.read_text():
-        pathlib.Path(str(log) + '.hosts').write_text(pathlib.Path(source.read_text()).read_text())
+        Path(str(log) + '.hosts').write_text(Path(source.read_text()).read_text())
     if os.environ.get('FAKE_START_STDERR'):
         sys.stderr.write(os.environ['FAKE_START_STDERR'])
         sys.stderr.flush()
     time.sleep(float(os.environ.get('FAKE_START_DELAY', '0')))
     if os.environ.get('FAKE_WAIT'):
+        signal = signals()
         for name in ('TERM', 'INT', 'HUP'):
             signal.signal(getattr(signal, 'SIG' + name),
                           signal.SIG_IGN if os.environ.get('FAKE_IGNORE_SIGNALS') else signal.SIG_DFL)
-        pathlib.Path(str(log) + '.pid').write_text(str(os.getpid()))
-        pathlib.Path(str(log) + '.started').touch()
+        Path(str(log) + '.pid').write_text(str(os.getpid()))
+        Path(str(log) + '.started').touch()
         time.sleep(20)
     if not os.environ.get('FAKE_NO_STDIN'):
         print('stdin:' + sys.stdin.read())
