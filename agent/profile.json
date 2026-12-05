@@ -6,7 +6,7 @@
   "env_prefix": "HULL_SLATE",
   "label_namespace": "io.hull-slate",
   "identifiers": ["hull-slate", "hull_slate", "opencode", "anthropic", "openai", "openrouter"],
-  "harness": {"name": "OpenCode", "vendor": "the OpenCode project"},
+  "harness": {"name": "OpenCode", "vendor": "Anomaly Innovations, Inc."},
   "images": {
     "agent": "localhost/hull-slate",
     "proxy": "localhost/hull-slate-egress",
