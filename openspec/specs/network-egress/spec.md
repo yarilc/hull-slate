@@ -7,11 +7,11 @@ Let the operator select offline, provider-restricted or explicitly unrestricted 
 ## Requirements
 
 ### Requirement: Operator-selected runtime modes
-The wrapper SHALL accept `OPENCODE_CONTAINER_NETWORK=offline|mirror|provider|unrestricted` from explicit configuration or the validated managed launcher. Unset or empty selects `provider`, stopping with setup guidance when provider settings are missing; `mirror` requires explicit selection or a validated saved choice. Other values fail before image operations. Only explicit `unrestricted` removes the destination boundary; writable files SHALL NOT broaden it.
+The wrapper SHALL accept `HULL_SLATE_NETWORK=offline|mirror|provider|unrestricted` from explicit configuration or the validated managed launcher. Unset or empty selects `provider`, stopping with setup guidance when provider settings are missing; `mirror` requires explicit selection or a validated saved choice. Other values fail before image operations. Only explicit `unrestricted` removes the destination boundary; writable files SHALL NOT broaden it.
 
 #### Scenario: Missing and invalid selection
 - **WHEN** an ordinary invocation leaves the mode unset or empty without provider settings
-- **THEN** it exits nonzero with setup-required guidance naming `--container-setup` and `OPENCODE_CONTAINER_NETWORK`, before any engine call or state creation
+- **THEN** it exits nonzero with setup-required guidance naming `--hull-setup` and `HULL_SLATE_NETWORK`, before any engine call or state creation
 - **AND** an unknown nonempty mode fails with an invalid-mode diagnostic without image operations or agent startup
 
 #### Scenario: Provider by default
@@ -34,10 +34,10 @@ The wrapper SHALL accept `OPENCODE_CONTAINER_NETWORK=offline|mirror|provider|unr
 
 #### Scenario: Unrestricted keeps current behavior
 - **WHEN** an operator selects `unrestricted`
-- **THEN** the session has direct networking with the common launcher hardening, refuses exact `OPENCODE_CONTAINER_PODMAN=1`, starts a private session engine only when the library holds images, and needs no host Python, guard or qualification report
+- **THEN** the session has direct networking with the common launcher hardening, refuses exact `HULL_SLATE_PODMAN=1`, starts a private session engine only when the library holds images, and needs no host Python, guard or qualification report
 
 #### Scenario: Qualification is not an ordinary session
-- **WHEN** `--container-qualify` runs with no effective mode
+- **WHEN** `--hull-qualify` runs with no effective mode
 - **THEN** it qualifies the default mode, `provider`, with its protected fixtures, as the launcher and every Python helper resolve it
 - **AND** neither the operation nor its internal probe admits an arbitrary application command or bypasses enforcement
 
@@ -101,7 +101,7 @@ OpenTUI, the local OpenCode server, LSP servers, formatters, plugins and local M
 - **AND** the README and the validation record name the component and the failure
 
 #### Scenario: Permission bypass enabled
-- **WHEN** `OPENCODE_CONTAINER_YOLO` or `OPENCODE_PERMISSION` allows every tool
+- **WHEN** `HULL_SLATE_YOLO` or `OPENCODE_PERMISSION` allows every tool
 - **THEN** the outer guard, network and proxy restrictions remain unchanged
 
 ### Requirement: External Unix endpoints are denied
@@ -290,7 +290,7 @@ Provider mode SHALL set consistent uppercase and lowercase HTTP/HTTPS proxy valu
 #### Scenario: Host CA off and on
 - **WHEN** provider mode runs with host CA trust unset and then enabled with `1`
 - **THEN** the first run has no host CA mount or wrapper CA variables
-- **AND** the second has only the read-only bundle at `/opencode-home/ca/bundle.pem` and the four CA variables pointing there
+- **AND** the second has only the read-only bundle at `/hull-home/ca/bundle.pem` and the four CA variables pointing there
 
 ### Requirement: Separate OpenCode provider profiles
 Provider mode SHALL require a named protected profile that describes the upstream service rather than the model brand. The base profiles SHALL be:
@@ -335,7 +335,7 @@ Offline, mirror and provider sessions SHALL disable automatic updates, default p
 - **THEN** the proxy denies it without adding vendor or CDN wildcards
 
 #### Scenario: Protected values cannot be overridden
-- **WHEN** the operator lists an optional-traffic variable in `OPENCODE_CONTAINER_ENV_VARS` or the host sets it to another value
+- **WHEN** the operator lists an optional-traffic variable in `HULL_SLATE_ENV_VARS` or the host sets it to another value
 - **THEN** the session receives the protected value, and the forwarding list skips the name with a notice
 
 #### Scenario: Toolchain cannot reenable optional traffic
@@ -347,7 +347,7 @@ Offline, mirror and provider sessions SHALL disable automatic updates, default p
 - **THEN** documentation states that this network activity happens at the provider, outside the local boundary
 
 ### Requirement: Session-owned egress resource lifecycle
-Proxy resources, setup channels, transport endpoints, configuration and local clients SHALL have unique recoverable session ownership under `io.opencode-container.*` labels. Setup failure SHALL stop launch and remove only owned resources. Cleanup SHALL share the launcher's bounded shutdown budget and preserve the primary exit status. Proxy failure SHALL leave outbound attempts closed without changing mode.
+Proxy resources, setup channels, transport endpoints, configuration and local clients SHALL have unique recoverable session ownership under `io.hull-slate.*` labels. Setup failure SHALL stop launch and remove only owned resources. Cleanup SHALL share the launcher's bounded shutdown budget and preserve the primary exit status. Proxy failure SHALL leave outbound attempts closed without changing mode.
 
 #### Scenario: Concurrent sessions and setup interruption
 - **WHEN** sessions with different policies start concurrently or setup is interrupted after resource creation
@@ -441,7 +441,7 @@ Restricted preparation SHALL require native Linux x86_64 or aarch64, including a
 - **AND** host-side platform claims or emulated x86_64 binaries cannot satisfy the native architecture check
 
 ### Requirement: Credential-free local enforcement qualification
-`--container-qualify` and an eligible protected managed restricted launch needing fresh evidence SHALL run a bounded credential-free gate through the production launch and guard path and write a protected report. The qualified code identity SHALL include `launcher/core.sh` and `agent/launcher.sh`. Required denial checks SHALL have positive controls or show enforcing syscall rejection; missing fixtures, skipped checks, unrelated connectivity failure, or unavailable transport evidence SHALL fail qualification.
+`--hull-qualify` and an eligible protected managed restricted launch needing fresh evidence SHALL run a bounded credential-free gate through the production launch and guard path and write a protected report. The qualified code identity SHALL include `launcher/core.sh` and `agent/launcher.sh`. Required denial checks SHALL have positive controls or show enforcing syscall rejection; missing fixtures, skipped checks, unrelated connectivity failure, or unavailable transport evidence SHALL fail qualification.
 
 #### Scenario: Mandatory IP and IPC controls
 - **WHEN** offline, mirror or provider mode is qualified
@@ -459,7 +459,7 @@ Restricted preparation SHALL require native Linux x86_64 or aarch64, including a
 
 #### Scenario: Documented requalification triggers
 - **WHEN** the host reboots, or the active SELinux/AppArmor policy cannot be identified
-- **THEN** a protected managed launch qualifies on the new boot before application execution, and a direct manual launch requires `--container-qualify` for that boot
+- **THEN** a protected managed launch qualifies on the new boot before application execution, and a direct manual launch requires `--hull-qualify` for that boot
 - **AND** an unidentifiable policy prevents evidence reuse and forces full qualification before restricted application execution
 - **AND** the shipped release acceptance inventory is empty and the gate cannot add entries, so no installation reports release-measured
 
@@ -523,14 +523,14 @@ All OpenCode-specific values used by the shared network components SHALL come fr
 - **THEN** profile validation fails naming the field
 
 ### Requirement: Agent-neutral shared sandbox components
-The shared `launcher/`, `network/` and `setup/` components and shared tests, including the compiled guard, `tests/test_launcher.py` and `tests/fake_podman.py`, SHALL contain no agent identifiers and SHALL stay byte-identical to the reference copies in `sandbox-container`, checked by the unchanged `tests/test_alignment.py` and the per-agent SHA-256 manifest. In-container paths, the guard name and the multiplex protocol marker SHALL be agent-neutral. Host-visible images, labels, variables and installation paths SHALL come from the profile.
+The shared `launcher/`, `network/` and `setup/` components and shared tests, including the compiled guard, `tests/test_launcher.py` and `tests/fake_podman.py`, SHALL contain no agent identifiers and SHALL stay byte-identical to the reference copies in `hull-core`, checked by the unchanged `tests/test_alignment.py` and the per-agent SHA-256 manifest. In-container paths, the guard name and the multiplex protocol marker SHALL be agent-neutral. Host-visible images, labels, variables and installation paths SHALL come from the profile.
 
 #### Scenario: Shared component contains an agent identifier
 - **WHEN** a shared launcher, network or setup file contains an identifier declared by the profile outside the documented allow-list
 - **THEN** the credential-free alignment check fails
 
 #### Scenario: Shared component differs from the reference
-- **WHEN** a copied shared file differs from its SHA-256 recorded for the reference tag, or `diff -r` against a sibling `sandbox-container` checkout at that tag reports a difference
+- **WHEN** a copied shared file differs from its SHA-256 recorded for the reference tag, or `diff -r` against a sibling `hull-core` checkout at that tag reports a difference
 - **THEN** the credential-free alignment check fails
 
 #### Scenario: Unlisted file in a shared directory
@@ -596,10 +596,10 @@ Documentation SHALL map N01–N15 and C01–C13 to implementation and acceptance
 
 #### Scenario: Parity table
 - **WHEN** a reader compares the five wrappers
-- **THEN** `docs/network-contract.md` here and in `sandbox-container` show the same OpenCode row after parity synchronization, with authenticated compatibility recorded as pending until the operator checks run
+- **THEN** `docs/network-contract.md` here and in `hull-core` show the same OpenCode row after parity synchronization, with authenticated compatibility recorded as pending until the operator checks run
 
 ### Requirement: Private runtime hierarchies admit only verified read-only masks
-Before agent code runs, the restricted bootstrap SHALL reject every nested mount below `/tmp`, `/run` and `/var/tmp`, except the engine metadata file `/run/.containerenv`, the provider runtime `/run/sandbox-egress` and `/run/secrets` when it is a `tmpfs` whose per-mount options are read-only. Provider proxies and qualification gate containers SHALL also receive the read-only `/run/secrets` mask.
+Before agent code runs, the restricted bootstrap SHALL reject every nested mount below `/tmp`, `/run` and `/var/tmp`, except the engine metadata file `/run/.containerenv`, the provider runtime `/run/hull-egress` and `/run/secrets` when it is a `tmpfs` whose per-mount options are read-only. Provider proxies and qualification gate containers SHALL also receive the read-only `/run/secrets` mask.
 
 #### Scenario: Read-only secrets mask
 - **WHEN** a restricted session starts with the read-only tmpfs mask at `/run/secrets`

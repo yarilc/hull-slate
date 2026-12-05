@@ -1,13 +1,13 @@
 # Shared Windows Podman Machine lifecycle helper, dot-sourced by
-# launcher/windows/core.ps1. Manages the shared dedicated 'sandboxes' Podman
+# launcher/windows/core.ps1. Manages the shared dedicated 'hull' Podman
 # Machine via podman.exe (inspect, init, set --import-native-ca, start, stop),
-# persists host machine configuration in %USERPROFILE%\.config\sandboxes\machine.json,
+# persists host machine configuration in %USERPROFILE%\.config\hull\machine.json,
 # refuses conflicts when another Podman Machine is running, and coordinates
 # multi-session start/stop with kernel-released exclusive FileStream locks under
-# %LOCALAPPDATA%\sandboxes.
+# %LOCALAPPDATA%\hull.
 # ASCII only: Windows PowerShell 5.1 reads files without a BOM as ANSI.
 
-$script:DefaultWindowsMachine = 'sandboxes'
+$script:DefaultWindowsMachine = 'hull'
 $script:MachineSchemaVersion = 1
 $script:MachineNamePattern = '^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\z'
 $script:Utf8NoBom = New-Object Text.UTF8Encoding($false)
@@ -23,12 +23,12 @@ function Get-SandboxConfigRoot {
     $profileDir = Get-UserProfileFolder
     if ($null -eq $profileDir) { return $null }
     if (-not $onWindows -and $profileDir -cmatch '^[A-Za-z]:[\\/]') { return $null }
-    return [IO.Path]::GetFullPath([IO.Path]::Combine($profileDir, '.config', 'sandboxes'))
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($profileDir, '.config', 'hull'))
 }
 
 function Get-SandboxStateRoot {
     if ([string]::IsNullOrEmpty($localData)) { return $null }
-    return [IO.Path]::GetFullPath([IO.Path]::Combine($localData, 'sandboxes'))
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($localData, 'hull'))
 }
 
 function Test-MachineReparsePoint([string]$Path) {
@@ -505,7 +505,7 @@ function Enter-MachineSession([string]$MachineName) {
         $target = Find-PodmanMachineConflict $MachineName $list
         if ($null -eq $target) {
             Exit-Entry ('Podman machine ''' + $MachineName + ''' does not exist; run .\' + $entryName +
-                ' --container-setup to initialize it')
+                ' --hull-setup to initialize it')
         }
         $sessionPath = [IO.Path]::Combine($lifecycle.Folders.Sessions,
             ([string]$PID + '-' + [guid]::NewGuid().ToString('N') + '.lock'))

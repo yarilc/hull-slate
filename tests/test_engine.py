@@ -133,10 +133,10 @@ class EngineRecipeTests(unittest.TestCase):
     def test_startup_program_is_the_entrypoint(self):
         # support-nested-systemd-containers, design D1: the image starts the startup
         # program, which runs the services; any other use starts as podman.
-        self.assertIn('ENTRYPOINT ["/usr/local/bin/sandbox-engine-start"]', self.recipe)
-        for line in ('COPY --chmod=0755 start.sh /usr/local/bin/sandbox-engine-start',
-                     'COPY --chmod=0755 cgroup.sh /usr/local/bin/sandbox-engine-cgroup',
-                     'COPY --chmod=0755 entrypoint.sh /usr/local/bin/sandbox-engine'):
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/hull-engine-start"]', self.recipe)
+        for line in ('COPY --chmod=0755 start.sh /usr/local/bin/hull-engine-start',
+                     'COPY --chmod=0755 cgroup.sh /usr/local/bin/hull-engine-cgroup',
+                     'COPY --chmod=0755 entrypoint.sh /usr/local/bin/hull-engine'):
             self.assertIn(line, self.recipe)
         # The build fails when the base image loses the programs of the hand-over.
         self.assertIn('test -x /usr/libexec/podman/catatonit && command -v capsh', self.recipe)
@@ -150,12 +150,12 @@ class EngineRecipeTests(unittest.TestCase):
                     'row = next(line for line in open("/proc/self/limits") if line.startswith("Max processes"))\n'
                     'with open(os.environ["LOG"], "a") as log:\n'
                     '    log.write(" ".join([*row.split()[2:4], os.path.basename(sys.argv[0]), *sys.argv[1:]]) + "\\n")\n')
-        for name in ('catatonit', 'sandbox-engine', 'sandbox-engine-cgroup'):
+        for name in ('catatonit', 'hull-engine', 'hull-engine-cgroup'):
             (base / 'bin' / name).write_text(recorder)
             (base / 'bin' / name).chmod(0o700)
         start = (ENGINE / 'start.sh').read_text()
-        for constant in ('engine_cgroup=/usr/local/bin/sandbox-engine-cgroup', 'catatonit=/usr/libexec/podman/catatonit',
-                         'services=/usr/local/bin/sandbox-engine'):
+        for constant in ('engine_cgroup=/usr/local/bin/hull-engine-cgroup', 'catatonit=/usr/libexec/podman/catatonit',
+                         'services=/usr/local/bin/hull-engine'):
             self.assertEqual(start.count(constant + '\n'), 1, constant)
             name, value = constant.split('=')
             start = start.replace(constant + '\n', f'{name}={base / "bin" / Path(value).name}\n')
@@ -171,8 +171,8 @@ class EngineRecipeTests(unittest.TestCase):
             self.skipTest('the process rlimit of this test is below 64')
         root = os.getuid() == 0
         chosen = '999' if hard == resource.RLIM_INFINITY else str(hard - 1)
-        # The stubs must be executable: SANDBOX_TEST_TMPDIR when /tmp is noexec.
-        with tempfile.TemporaryDirectory(dir=os.environ.get('SANDBOX_TEST_TMPDIR')) as temporary:
+        # The stubs must be executable: HULL_TEST_TMPDIR when /tmp is noexec.
+        with tempfile.TemporaryDirectory(dir=os.environ.get('HULL_TEST_TMPDIR')) as temporary:
             base = Path(temporary)
             self.stubs(base)
             for shell in ('sh', 'bash'):
@@ -200,7 +200,7 @@ class EngineRecipeTests(unittest.TestCase):
                         # Not root: nothing is delegated, and catatonit runs the services.
                         self.assertIn('not started as root; nothing delegated', result.stderr)
                         soft, hard_value, program, *rest = log.read_text().split()
-                        self.assertEqual((program, rest), ('catatonit', ['--', str(base / 'bin/sandbox-engine'), port]))
+                        self.assertEqual((program, rest), ('catatonit', ['--', str(base / 'bin/hull-engine'), port]))
                         if limit:
                             self.assertEqual((soft, hard_value), (limit, limit))
                         else:
@@ -225,14 +225,14 @@ class EngineRecipeTests(unittest.TestCase):
         # The engine's three capabilities, as ambient ones; no others.
         self.assertIn("--caps='cap_setuid,cap_setgid,cap_sys_chroot+eip'", start)
         self.assertIn('--addamb=cap_setuid,cap_setgid,cap_sys_chroot', start)
-        self.assertIn('exec "$1" -- "$2" "$3"\' sandbox-engine-start "$catatonit" "$services" "$port"', start)
+        self.assertIn('exec "$1" -- "$2" "$3"\' hull-engine-start "$catatonit" "$services" "$port"', start)
         # A failed delegation stops the engine; it never falls back.
         self.assertIn("fail 'cannot enable the cgroup controllers for nested containers'", start)
         self.assertIn('*)\n        fail "unexpected cgroup state: $state"', start)
 
     def test_entrypoint_serves_only_the_port(self):
         # The startup program sets the process limit; the services take the port only.
-        with tempfile.TemporaryDirectory(dir=os.environ.get('SANDBOX_TEST_TMPDIR')) as temporary:
+        with tempfile.TemporaryDirectory(dir=os.environ.get('HULL_TEST_TMPDIR')) as temporary:
             base = Path(temporary)
             (base / 'bin').mkdir()
             podman = base / 'bin/podman'
@@ -276,8 +276,8 @@ class EngineCgroupTests(unittest.TestCase):
     MOUNT = '1297 1296 0:25 {root} {point} {options} - {fstype} cgroup2 {super}\n'
 
     def setUp(self):
-        # The stub must be executable: SANDBOX_TEST_TMPDIR when /tmp is noexec.
-        self.base = Path(tempfile.mkdtemp(dir=os.environ.get('SANDBOX_TEST_TMPDIR')))
+        # The stub must be executable: HULL_TEST_TMPDIR when /tmp is noexec.
+        self.base = Path(tempfile.mkdtemp(dir=os.environ.get('HULL_TEST_TMPDIR')))
         self.addCleanup(shutil.rmtree, self.base, True)
         self.root = self.base / 'cgroup'
         (self.root / 'engine').mkdir(parents=True)
@@ -419,7 +419,7 @@ class EngineSeccompTests(unittest.TestCase):
 class EngineOptionsTests(unittest.TestCase):
     def options(self, **extra):
         values = dict(name='project-0-engine', seccomp='/release/launcher/engine/seccomp.json',
-                      store='/home/user/.local/share/sandbox-toolchains/.images')
+                      store='/home/user/.local/share/hull-toolchains/.images')
         return engine.container_options(**(values | extra))
 
     def test_options_hold_exactly_the_documented_exceptions(self):
@@ -434,8 +434,8 @@ class EngineOptionsTests(unittest.TestCase):
             '--security-opt=seccomp=/release/launcher/engine/seccomp.json', '--device=/dev/fuse',
             '--device=/dev/net/tun', '--http-proxy=false', '--mount', 'type=tmpfs,destination=/run/secrets,ro=true',
             '--volume', engine.STORAGE,
-            '--volume', '/home/user/.local/share/sandbox-toolchains/.images/storage:/var/lib/shared:ro',
-            '--label', engine.STORE_LABEL + '=/home/user/.local/share/sandbox-toolchains/.images'])
+            '--volume', '/home/user/.local/share/hull-toolchains/.images/storage:/var/lib/shared:ro',
+            '--label', engine.STORE_LABEL + '=/home/user/.local/share/hull-toolchains/.images'])
         self.assertNotIn('--init', options)
         for forbidden in ('--privileged', '--env', '--env-host', '--pid=host', '--network=host', '--userns=host'):
             self.assertFalse([value for value in options if value.startswith(forbidden)], forbidden)
@@ -450,11 +450,11 @@ class EngineOptionsTests(unittest.TestCase):
         volumes = [options[i + 1] for i, value in enumerate(options) if value == '--volume']
         self.assertEqual(volumes, [
             engine.STORAGE,
-            '/home/user/.local/share/sandbox-toolchains/.images/storage:/var/lib/shared:ro',
+            '/home/user/.local/share/hull-toolchains/.images/storage:/var/lib/shared:ro',
             '/home/user/project:/home/user/project:rw', '/home/user:/home/user:rw',
             '/etc/ssl/ca.pem:' + engine.CA + ':ro'])
         labels = [options[i + 1] for i, value in enumerate(options) if value == '--label']
-        self.assertEqual(labels, [engine.STORE_LABEL + '=/home/user/.local/share/sandbox-toolchains/.images',
+        self.assertEqual(labels, [engine.STORE_LABEL + '=/home/user/.local/share/hull-toolchains/.images',
                                   'io.example.session=token'])
         with self.assertRaises(engine.EngineError):
             self.options(mounts=['/work\nspace'])

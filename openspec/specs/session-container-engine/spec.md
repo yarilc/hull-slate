@@ -7,7 +7,7 @@ Give OpenCode sessions a private, rootless container engine that runs operator-i
 ## Requirements
 
 ### Requirement: Engine for sessions with library images
-A session SHALL get a private container engine when the toolchain library is mounted and its image store holds at least one image. This SHALL apply in every network mode, to OpenCode and `--container-shell` sessions alike. Otherwise the launcher SHALL create no engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL be absent from the session.
+A session SHALL get a private container engine when the toolchain library is mounted and its image store holds at least one image. This SHALL apply in every network mode, to OpenCode and `--hull-shell` sessions alike. Otherwise the launcher SHALL create no engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL be absent from the session.
 
 #### Scenario: Library with an image
 - **GIVEN** the operator added a toolchain with an image
@@ -19,7 +19,7 @@ A session SHALL get a private container engine when the toolchain library is mou
 - **THEN** no engine container exists for it, and `CONTAINER_HOST` and `DOCKER_HOST` are absent
 
 #### Scenario: Library mount disabled
-- **WHEN** a session starts with `OPENCODE_CONTAINER_TOOLCHAINS=0`
+- **WHEN** a session starts with `HULL_SLATE_TOOLCHAINS=0`
 - **THEN** no engine container exists for it, even if the library holds images
 
 #### Scenario: First image added during a session

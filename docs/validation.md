@@ -1,5 +1,25 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-1` (2026-12-05)
+
+Adopted `sandbox-ref-59` through `hull-ref-1`, commit `e4a84058fdcea5df4059d3fb49b1bbb5c6efb9dd`, and renamed the wrapper to `hull-slate` (workspace change `rename-to-hull`). The propagation tool updated the changed shared files and moved the manifest to `hull-ref-1` with the `hull-core` sibling. The README and six guides match the tag's rendered output with the new profile, which declares the OpenCode harness.
+
+The checks ran in a Claude Code session on Linux aarch64 with independent Haiku subagents and private workspace scratch storage. Every report was checked against its log. The Rocky Linux 9 container and the runner attempts shared the session's Podman engine; the runner attempts stopped at their image preflight. The adoption checklist used map SHA-256 `85139f0882425b96bd06d0f75f257ac9a3650d982489aaa0488e06d7f8a61857`.
+
+| Check | Result |
+| --- | --- |
+| `python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile tests.test_wrapper tests.test_setup_wrapper tests.test_image_pins` on the host (npm absent from `PATH`) | 83 tests: 13 `RestrictedTests` failures. Each fails because the synthetic control process gets `EPERM` for its `AF_UNIX` socket in the session. |
+| Same modules on `main` (`28e19eb`, exported, `SANDBOX_` test variables) | 81 tests, the same 13 failures, and 2 skips (no siblings beside the export). The adoption adds no failure. |
+| `tests.test_wrapper` and `tests.test_setup_wrapper` on Rocky Linux 9.8 (offline, named non-root user, private `/work`) | Passed: 25 tests, including every restricted wrapper case and the four provider profiles. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Before archiving, it reported only main specs, which this change's deltas rename. After the sync it passed (exit 0). |
+| `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-1 --check`, `bash -n`, `git diff --check`, `openspec validate adopt-hull-ref-1 --strict`, `openspec validate --specs` | Passed. |
+| `bash tests/run-runtime.sh` modes `--setup-runtime`, `--qualification`, `--wrapper`, default and `--network` | Unavailable (125). With a TCP `CONTAINER_HOST`, the runner looks for the launch service socket under `XDG_RUNTIME_DIR`. The session sets that variable to `/tmp/sandbox-runtime`, because it was started by the wrapper's pre-rename installation, and opening the socket was not permitted. The runtime image `localhost/hull-slate:latest` is absent as well. The Rocky Linux container shared the engine with the cobalt and quartz checks. |
+
+### Follow-up after closure
+
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate sandbox-ref-59 hull-ref-1`: pending.
+- On Apple Silicon, the Darwin dispatch checklist of `docs/macos.md` and a first `--hull-setup`: pending.
+- On Windows PowerShell 5.1, `tools/windows-validate.ps1` from `hull-core` and a first `--hull-install`: pending.
 ## Adoption of `sandbox-ref-59` (2026-12-05)
 
 Adopted `sandbox-ref-38` through `sandbox-ref-59`, commit `413bca58abcb01c87d5c9d28a5608884f1cbec02`.

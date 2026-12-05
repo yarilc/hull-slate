@@ -283,7 +283,7 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse((drive / 'lib').exists())
 
     def test_host_sandbox_shared_mirrors_library_persists_and_uses_runtime_lock(self):
-        host_root = self.base / 'host-sandboxes'
+        host_root = self.base / 'host-hull'
         host_root.mkdir(mode=0o700)
         runtime = self.base / 'runtime'
         runtime.mkdir(mode=0o700)
@@ -297,7 +297,7 @@ class LibraryTests(unittest.TestCase):
                 self.assertEqual(mirrors.main(['add', str(source)], env), 0)
             # Host shares use a guest-local runtime lockfile instead of <library>/.lock.
             self.assertFalse((expected / '.lock').exists())
-            self.assertTrue(list(runtime.glob('sandbox-mirrors-*.lock')))
+            self.assertTrue(list(runtime.glob('hull-mirrors-*.lock')))
             # Simulate Podman Machine recreation with a brand-new guest HOME.
             fresh_guest = env | {'HOME': str(self.base / 'guest-home-2')}
             with redirect_stdout(io.StringIO()) as out:
@@ -310,7 +310,7 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse((expected / 'pypi.json').exists())
 
     def test_host_verified_drvfs_mirror_library_admitted_and_unverified_refused(self):
-        host_root = self.base / 'win-sandboxes'
+        host_root = self.base / 'win-hull'
         host_root.mkdir(mode=0o777)
         host_root.chmod(0o777)
         runtime = self.base / 'win-runtime'

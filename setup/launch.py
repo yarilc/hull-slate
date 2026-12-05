@@ -9,11 +9,11 @@ try:
                         runtime_environment, trusted)
 except ValueError as error:
     # Invalid profile: there is no trustworthy wrapper name to report.
-    print('sandbox-egress: invalid managed installation (' + str(error) + '); rerun --container-setup.', file=sys.stderr)
+    print('hull-egress: invalid managed installation (' + str(error) + '); rerun --hull-setup.', file=sys.stderr)
     sys.exit(1)
 
 # Options that run on the host without a session and must come first.
-HOST_COMMANDS = ('--container-toolchain', '--container-mirror')
+HOST_COMMANDS = ('--hull-toolchain', '--hull-mirror')
 
 
 def main():
@@ -23,10 +23,10 @@ def main():
     launcher = None
     if len(args) >= 2 and args[0] == '--managed-launcher':
         launcher, args = args[1], args[2:]
-    if any(option in args for option in ('--container-help', '--container-setup', '--container-advanced-setup')):
+    if any(option in args for option in ('--hull-help', '--hull-setup', '--hull-advanced-setup')):
         os.execv('/bin/bash', ['bash', str(wrapper), *args])
     if not launcher:
-        raise SetupError('The managed launcher needs an update; rerun --container-setup.')
+        raise SetupError('The managed launcher needs an update; rerun --hull-setup.')
     actual_launcher = trusted(Path(launcher).absolute())
     if not actual_launcher.is_file():
         raise SetupError('The invoked managed launcher must be a protected file.')
@@ -45,10 +45,10 @@ def main():
     # The saved workspace scope applies to sessions only: a host management
     # command must stay the first argument the wrapper receives.
     host_command = bool(args) and args[0] in HOST_COMMANDS
-    if value['worktree'] and '--container-qualify' not in args and not host_command:
-        args = ['--container-git-worktree', *args]
+    if value['worktree'] and '--hull-qualify' not in args and not host_command:
+        args = ['--hull-git-worktree', *args]
     if not host_command and not any(option in args for option in
-                                    ('--container-qualify', '--container-qualify-probe')):
+                                    ('--hull-qualify', '--hull-qualify-probe')):
         # Select managed qualification in the Bash process that sources the
         # actual entry. An exported variable cannot select this policy.
         env.pop('managed_qualification', None)
@@ -64,5 +64,5 @@ if __name__ == '__main__':
         print(PROFILE.message_prefix + str(error), file=sys.stderr)
         sys.exit(1)
     except (SetupError, OSError, ValueError):
-        print(PROFILE.message_prefix + 'invalid or unsafe managed configuration; rerun --container-setup or use a different workspace.', file=sys.stderr)
+        print(PROFILE.message_prefix + 'invalid or unsafe managed configuration; rerun --hull-setup or use a different workspace.', file=sys.stderr)
         sys.exit(1)

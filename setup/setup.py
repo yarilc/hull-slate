@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import common  # noqa: F401  (validates the checkout's agent profile first)
 except ValueError as error:
-    print('sandbox-egress: setup incomplete: ' + str(error), file=sys.stderr)
+    print('hull-egress: setup incomplete: ' + str(error), file=sys.stderr)
     sys.exit(1)
 from common import (BUDGETS, IMAGE_ID, MANIFEST, PROFILE, SetupError, absolute, allowed_host_sandbox_mount,
                     container_accessible, default_config_dir, default_state_dir, defaults, endpoint_url,
@@ -36,7 +36,7 @@ RUNTIME_IMAGE = PROFILE.image('agent', 'latest')
 TOOLCHAIN_IMAGE = PROFILE.image('toolchain', 'development')
 PREFIX = PROFILE.message_prefix
 NAME = PROFILE.display_name
-GUARD = 'sandbox-egress-guard'
+GUARD = 'hull-egress-guard'
 import agent_budgets  # noqa: E402  (protected network code beside common.py's path entry)
 from proxy_hardening import PIDS_LIMIT as PROXY_PIDS_LIMIT  # noqa: E402
 import engine  # noqa: E402
@@ -247,7 +247,7 @@ def questionnaire(*, advanced=True):
     previous = load(old / 'setup.json', migrate=True) if old else seed_from_host_preferences(defaults(root), host_prefs)
     if old and saved_delegation(read_preferences(old / 'setup.json')):
         print('The saved host Podman delegation was removed and will not be kept. Sessions get a private '
-              'container engine when the toolchain library holds images (--container-toolchain add).')
+              'container engine when the toolchain library holds images (--hull-toolchain add).')
     value = previous.copy()
     value['installation'] = str(root)
     if not advanced:
@@ -333,7 +333,7 @@ def basic_questionnaire(value, root, saved_auth):
         value['config_dir'] = str(default_config_dir())
     if value['state_dir'] and os.environ.get(PROFILE.config_dir_env):
         raise SetupError('Unset ' + PROFILE.config_dir_env + ' before using the saved isolated state, '
-                         'or choose shared state in --container-advanced-setup.')
+                         'or choose shared state in --hull-advanced-setup.')
     if PROFILE.prompt_for_provider and len(PROFILE.auth) > 1:
         methods = tuple(PROFILE.auth)
         default = saved_auth if saved_auth in PROFILE.auth else ''
@@ -461,7 +461,7 @@ def run(command, env, *, capture=False, input=None, timeout=20, terminal=False, 
             stop_child(process, grouped)
         raise
     if process.returncode:
-        if capture and '--container-qualify' in command and stderr:
+        if capture and '--hull-qualify' in command and stderr:
             for line in stderr.decode(errors='replace').splitlines():
                 if line.startswith(PREFIX + 'status='):
                     print(''.join(char for char in line[:2048] if char.isprintable()), file=sys.stderr)
@@ -595,7 +595,7 @@ def unavailable_basic_service():
     else:
         print('Start a same-host rootless Podman service or set CONTAINER_HOST to its unix:// endpoint.')
     raise SetupError('No verified same-host Podman launch service is available for basic setup. '
-                     'See docs/setup.md or use --container-advanced-setup for service and network options.')
+                     'See docs/setup.md or use --hull-advanced-setup for service and network options.')
 
 
 def prepare_service(value, changes, *, advanced=True):
@@ -756,7 +756,7 @@ def build_runtime(release, tag, env, ca_bundle=''):
     # session; the mode only admits it. The
     # wrapper receives the trust selection and bundle explicitly and passes the
     # bundle to its own build as a build secret; without trust it gets none.
-    run(['bash', release / PROFILE.wrapper, '--container-build'],
+    run(['bash', release / PROFILE.wrapper, '--hull-build'],
         env | {PROFILE.env('NETWORK'): 'unrestricted', PROFILE.env('IMAGE'): tag,
                PROFILE.env('TRUST_HOST_CA'): '1' if ca_bundle else '0',
                PROFILE.env('CA_BUNDLE'): ca_bundle}, input='', timeout=None)
@@ -783,8 +783,8 @@ def dispatcher(root, *, legacy=False):
             '# Managed by ' + PROFILE.name + ' setup.\n'
             'installation=' + shlex.quote(str(root)) + '\n'
             'for arg in "$@"; do\n'
-            '    if [[ "$arg" == --container-help ]]; then\n'
-            '        exec /bin/bash "$installation/current/' + PROFILE.wrapper + '" --container-help\n'
+            '    if [[ "$arg" == --hull-help ]]; then\n'
+            '        exec /bin/bash "$installation/current/' + PROFILE.wrapper + '" --hull-help\n'
             '    fi\n'
             'done\n'
             'exec python3 -I "$installation/current/setup/launch.py" '
@@ -966,8 +966,8 @@ def prepare_artifacts(value, previous, release, env, images, refresh, changes, o
         value['toolchain_image'] = toolchain
         require_native_image(toolchain, env)
         run(['bash', release / 'network/build-guard.sh', release / 'network/bin'],
-            maintenance | {'SANDBOX_GUARD_TOOLCHAIN': toolchain,
-                           'SANDBOX_GUARD_SETUP_CIDFILE': str(release / 'network/bin' / ('.setup-guard.' + uuid.uuid4().hex))}, timeout=None)
+            maintenance | {'HULL_GUARD_TOOLCHAIN': toolchain,
+                           'HULL_GUARD_SETUP_CIDFILE': str(release / 'network/bin' / ('.setup-guard.' + uuid.uuid4().hex))}, timeout=None)
     value['guard_sources_sha256'] = identity
     if value['network'] in ('mirror', 'provider'):
         proxy = '' if refresh else images['proxy']
@@ -1068,12 +1068,12 @@ def smoke_in(value, release, workspace):
     env = runtime_environment(value, release, overrides=False)
     protect_mounts(value, env, workspace=workspace)
     if value['network'] != 'unrestricted':
-        output = run(['bash', str(release / PROFILE.wrapper), '--container-qualify'],
+        output = run(['bash', str(release / PROFILE.wrapper), '--hull-qualify'],
                      env, capture=True, timeout=360, cwd=workspace)
-        if output.splitlines().count('SANDBOX_QUALIFICATION_OK') != 1:
+        if output.splitlines().count('HULL_QUALIFICATION_OK') != 1:
             raise SetupError('Installed sandbox qualification did not confirm readiness.')
         statuses=[line.split('=',1)[1] for line in output.splitlines()
-                  if line.startswith('SANDBOX_QUALIFICATION_STATUS=')]
+                  if line.startswith('HULL_QUALIFICATION_STATUS=')]
         if len(statuses)!=1 or statuses[0] not in ('locally-qualified','release-measured'):
             raise SetupError('Installed sandbox qualification status is invalid.')
         print('Sandbox qualification: ' + statuses[0])
@@ -1084,12 +1084,12 @@ def smoke_in(value, release, workspace):
                   PROFILE.config_dir_env, PROFILE.command, *expected_budgets(value),
                   ','.join(engine_enforced(env)), *engine_process(env)]
     program = ('set -Eeuo pipefail\npython3 - ' + ' '.join(map(shlex.quote, smoke_args))
-               + " <<'SANDBOX_SETUP_SMOKE'\n" + script + '\nSANDBOX_SETUP_SMOKE\n')
-    args = ['bash', str(release / PROFILE.wrapper), '--container-shell']
+               + " <<'HULL_SETUP_SMOKE'\n" + script + '\nHULL_SETUP_SMOKE\n')
+    args = ['bash', str(release / PROFILE.wrapper), '--hull-shell']
     if value['worktree']:
-        args.append('--container-git-worktree')
+        args.append('--hull-git-worktree')
     output = run(args, env, capture=True, input=program, timeout=90, cwd=workspace, excerpt=True)
-    if output.splitlines().count('SANDBOX_SETUP_SMOKE_OK') != 1:
+    if output.splitlines().count('HULL_SETUP_SMOKE_OK') != 1:
         print_excerpt(getattr(output, 'stderr', ''))
         raise SetupError('Installed sandbox smoke check did not confirm readiness.')
 
@@ -1127,7 +1127,7 @@ def authenticate(value, release, *, offer_login=True):
                 # Inherit the terminal directly. Do not capture/log login output.
                 args = ['bash', release / PROFILE.wrapper]
                 if value['worktree']:
-                    args.append('--container-git-worktree')
+                    args.append('--hull-git-worktree')
                 with scratch_workspace() as workspace:
                     run([*args, *login], runtime_environment(value, release, overrides=False),
                         timeout=None, terminal=True, cwd=workspace)
@@ -1210,11 +1210,11 @@ def reverify_toolchains(value, release):
         lines = (result.stderr or result.stdout or '').strip().splitlines()
         reason = lines[0][:300] if lines else 'status ' + str(result.returncode)
         print('  ' + name + ': check failed (' + reason + '); new sessions give it no default environment until '
-              '--container-toolchain verify ' + name + ' succeeds')
+              '--hull-toolchain verify ' + name + ' succeeds')
 
 
 def run_toolchain_restore(release, env):
-    """Run --container-toolchain restore using the activated release."""
+    """Run --hull-toolchain restore using the activated release."""
     command = [sys.executable, '-I', str(release / 'setup/toolchains.py'), 'restore']
     try:
         return subprocess.run(command, env=env, timeout=None)
@@ -1246,7 +1246,7 @@ def offer_toolchain_restore(value, release):
     if not missing:
         return
     command = (PROFILE.name + '.ps1') if windows_entry() else shlex.quote(macos_command() or value['command'])
-    retry_cmd = command + ' --container-toolchain restore'
+    retry_cmd = command + ' --hull-toolchain restore'
     print('Saved toolchain recipes found on host (not yet installed in this machine): ' + ', '.join(missing))
     try:
         accepted = yes('Restore saved toolchains now?', True)
@@ -1298,7 +1298,7 @@ def next_steps(command):
             print('Start sessions with the macOS entry from a shared project directory.')
         return
     print('Launch from a workspace: ' + shlex.quote(command))
-    print('Review/change setup: ' + shlex.quote(command) + ' --container-advanced-setup')
+    print('Review/change setup: ' + shlex.quote(command) + ' --hull-advanced-setup')
     path_guidance(command)
 
 
@@ -1316,7 +1316,7 @@ def proxy_reusable(previous, old_release, source=None):
 
 def main(*, advanced=True):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        option = '--container-advanced-setup' if advanced else '--container-setup'
+        option = '--hull-advanced-setup' if advanced else '--hull-setup'
         raise SetupError(option + ' requires an interactive terminal.')
     changes = []
     owned_tags = []
@@ -1458,9 +1458,9 @@ if __name__ == '__main__':
     signal.signal(signal.SIGHUP, interrupted)
     try:
         args = sys.argv[1:]
-        if args not in ([], ['--container-setup'], ['--container-advanced-setup']):
-            raise SetupError('Use --container-setup or --container-advanced-setup through the wrapper.')
-        main(advanced=args == ['--container-advanced-setup'])
+        if args not in ([], ['--hull-setup'], ['--hull-advanced-setup']):
+            raise SetupError('Use --hull-setup or --hull-advanced-setup through the wrapper.')
+        main(advanced=args == ['--hull-advanced-setup'])
     except (KeyboardInterrupt, EOFError):
         print('\nSetup interrupted. Any last activated installation is preserved.', file=sys.stderr)
         sys.exit(130)

@@ -17,13 +17,13 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-WRAPPER = ROOT / 'opencode-container.sh'
+WRAPPER = ROOT / 'hull-slate.sh'
 FAKE = (ROOT / 'tests/fake_podman.py').read_text()
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_launcher import build_inputs_hash, synthetic_install  # noqa: E402
 
 EXEC = '/usr/local/bin/opencode'
-RELAY = ['/usr/bin/python3', '-I', '/opt/sandbox-egress/relay.py']
+RELAY = ['/usr/bin/python3', '-I', '/opt/hull-egress/relay.py']
 LABEL_HASH = build_inputs_hash(ROOT)
 BYPASS = 'OPENCODE_PERMISSION={"*":"allow"}'
 TRUE = ('1', 'true', 'TrUe', 'yes', 'YES')
@@ -49,13 +49,13 @@ NATIVE = ('OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'OPENCODE_CONFIG_CONTENT', '
 SWITCHES = ('OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_DEFAULT_PLUGINS', 'OPENCODE_DISABLE_LSP_DOWNLOAD',
             'OPENCODE_DISABLE_MODELS_FETCH')
 RESTRICTED = tuple(name + '=1' for name in SWITCHES + ('OPENCODE_DISABLE_SHARE',))
-XDG = ('XDG_CONFIG_HOME=/opencode-home/.config', 'XDG_DATA_HOME=/opencode-home/.local/share',
-       'XDG_CACHE_HOME=/opencode-home/.cache', 'XDG_STATE_HOME=/opencode-home/.local/state')
+XDG = ('XDG_CONFIG_HOME=/hull-home/.config', 'XDG_DATA_HOME=/hull-home/.local/share',
+       'XDG_CACHE_HOME=/hull-home/.cache', 'XDG_STATE_HOME=/hull-home/.local/state')
 
 
 class WrapperTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='opencode-agent-', dir=os.environ.get('SANDBOX_TEST_TMPDIR'))
+        self.tmp = tempfile.TemporaryDirectory(prefix='opencode-agent-', dir=os.environ.get('HULL_TEST_TMPDIR'))
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.bin = self.base / 'bin'
@@ -68,9 +68,9 @@ class WrapperTests(unittest.TestCase):
         self.log = self.base / 'calls.jsonl'
         self.home = self.base / 'host-home'
         self.home.mkdir()
-        self.library = self.home / '.local/share/sandbox-toolchains'
+        self.library = self.home / '.local/share/hull-toolchains'
         self.env = {'PATH': str(self.bin) + ':' + os.environ['PATH'], 'HOME': str(self.home),
-                    'OPENCODE_CONTAINER_NETWORK': 'unrestricted', 'OPENCODE_CONTAINER_MAINTENANCE': '1',
+                    'HULL_SLATE_NETWORK': 'unrestricted', 'HULL_SLATE_MAINTENANCE': '1',
                     'FAKE_LABEL_HASH': LABEL_HASH, 'FAKE_LOG': str(self.log)}
 
     def run_wrapper(self, *args, wrapper=WRAPPER, **env):
@@ -128,23 +128,23 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(self.engine_calls(), [])
 
     def test_help_documents_the_agent_variables_and_the_provider_hosts(self):
-        result = subprocess.run(['/bin/bash', str(WRAPPER), '--container-help'], cwd=self.project,
+        result = subprocess.run(['/bin/bash', str(WRAPPER), '--hull-help'], cwd=self.project,
                                 env={'PATH': '/usr/bin:/bin', 'HOME': str(self.home)},
                                 text=True, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        for text in ('OPENCODE_CONTAINER_YOLO', 'OPENCODE_CONTAINER_PROVIDER', 'amazon-bedrock', 'azure',
-                     'OPENCODE_CONTAINER_AGENTS_DIR', 'OPENCODE_CONTAINER_SYSTEM_CONFIG', *KEYS.values(),
-                     '--container-mirror', 'Offline, mirror',
+        for text in ('HULL_SLATE_YOLO', 'HULL_SLATE_PROVIDER', 'amazon-bedrock', 'azure',
+                     'HULL_SLATE_AGENTS_DIR', 'HULL_SLATE_SYSTEM_CONFIG', *KEYS.values(),
+                     '--hull-mirror', 'Offline, mirror',
                      'OPENCODE_DISABLE_AUTOUPDATE', *(f'{p}: {h}' for p, h in HOSTS.items())):
             self.assertIn(text, result.stdout)
-        self.assertLess(result.stdout.index('OPENCODE_CONTAINER_NETWORK'), result.stdout.index('OPENCODE_CONTAINER_YOLO'))
+        self.assertLess(result.stdout.index('HULL_SLATE_NETWORK'), result.stdout.index('HULL_SLATE_YOLO'))
         self.assertFalse(self.log.exists())
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_fixed_xdg_bases_and_unrestricted_layout(self):
         # Host XDG bases elsewhere (the data base also moves the default toolchain library).
         result = self.run_wrapper('run', 'x', XDG_CONFIG_HOME='/srv/config', XDG_DATA_HOME=str(self.base / 'srv-data'),
-                                  OPENCODE_CONTAINER_ENV_VARS='XDG_DATA_HOME')
+                                  HULL_SLATE_ENV_VARS='XDG_DATA_HOME')
         self.assertEqual(result.returncode, 0, result.stderr)
         create = self.agent_create()
         environment = self.environment(create)
@@ -154,9 +154,9 @@ class WrapperTests(unittest.TestCase):
         self.assertIn('skipping XDG_DATA_HOME', result.stderr)
         volumes = self.options(create, '--volume')
         for relative in ('.config/opencode', '.local/share/opencode', '.cache/opencode', '.local/state/opencode'):
-            self.assertIn(f'{self.home / relative}:/opencode-home/{relative}:rw', volumes)
+            self.assertIn(f'{self.home / relative}:/hull-home/{relative}:rw', volumes)
         self.assertFalse(any(v.startswith('/srv') or 'srv-data/opencode' in v for v in volumes))
-        self.assertIn('/opencode-home:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
+        self.assertIn('/hull-home:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
         self.assertIn('/tmp:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
         self.assertFalse(any('.claude' in a for a in create))
         self.assertEqual(self.command(create), ['run', 'x'])
@@ -164,13 +164,13 @@ class WrapperTests(unittest.TestCase):
     @staticmethod
     def command(create):
         """Everything after the image: the entrypoint's arguments."""
-        return create[next(i for i, a in enumerate(create) if a.startswith('localhost/opencode-cli')) + 1:]
+        return create[next(i for i, a in enumerate(create) if a.startswith('localhost/hull-slate')) + 1:]
 
     def test_provider_variable_sets_in_unrestricted_mode(self):
         values = {name: 'host-' + name for name in ALL_PROVIDER_NAMES}
         for provider, names in PROVIDERS.items():
             with self.subTest(provider=provider):
-                result = self.run_wrapper(OPENCODE_CONTAINER_PROVIDER=provider, **values)
+                result = self.run_wrapper(HULL_SLATE_PROVIDER=provider, **values)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 create = self.agent_create()
                 self.assertEqual(sorted(e for e in self.environment(create) if e in ALL_PROVIDER_NAMES), sorted(names))
@@ -181,8 +181,8 @@ class WrapperTests(unittest.TestCase):
         self.assertNotIn('not forwarding', result.stderr)
         for value in ('', 'Anthropic', 'gemini', 'none '):
             with self.subTest(invalid=value):
-                result = self.run_fresh(OPENCODE_CONTAINER_PROVIDER=value)
-                self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_PROVIDER must be one of')
+                result = self.run_fresh(HULL_SLATE_PROVIDER=value)
+                self.assert_refused_before_engine(result, 'HULL_SLATE_PROVIDER must be one of')
 
     def test_native_variables_by_name(self):
         values = {name: 'host-' + name for name in NATIVE + SWITCHES}
@@ -201,7 +201,7 @@ class WrapperTests(unittest.TestCase):
         system.mkdir()
         for value in (None, 'true', 'yes', '', '0', '01'):
             with self.subTest(value=value):
-                env = {} if value is None else {'OPENCODE_CONTAINER_AGENTS_DIR': value}
+                env = {} if value is None else {'HULL_SLATE_AGENTS_DIR': value}
                 result = self.run_wrapper(**env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(any('.agents' in a for a in self.options(self.agent_create(), '--volume')))
@@ -209,44 +209,44 @@ class WrapperTests(unittest.TestCase):
         (self.home / '.agents').rename(self.base / 'agents-real')
         link.symlink_to(self.base / 'agents-real')
         (self.home / '.agents').symlink_to(link)
-        result = self.run_wrapper(OPENCODE_CONTAINER_AGENTS_DIR='1')
+        result = self.run_wrapper(HULL_SLATE_AGENTS_DIR='1')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f'{self.base / "agents-real"}:/opencode-home/.agents:ro',
+        self.assertIn(f'{self.base / "agents-real"}:/hull-home/.agents:ro',
                       self.options(self.agent_create(), '--volume'))
-        result = self.run_wrapper(OPENCODE_CONTAINER_SYSTEM_CONFIG='1')
+        result = self.run_wrapper(HULL_SLATE_SYSTEM_CONFIG='1')
         if Path('/etc/opencode').is_dir():
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'{Path("/etc/opencode").resolve()}:/etc/opencode:ro',
                           self.options(self.agent_create(), '--volume'))
         else:
-            self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_SYSTEM_CONFIG=1', '/etc/opencode')
+            self.assert_refused_before_engine(result, 'HULL_SLATE_SYSTEM_CONFIG=1', '/etc/opencode')
 
     def test_missing_integration_stops_before_engine(self):
-        result = self.run_fresh(OPENCODE_CONTAINER_AGENTS_DIR='1')
-        self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_AGENTS_DIR=1', '/.agents')
+        result = self.run_fresh(HULL_SLATE_AGENTS_DIR='1')
+        self.assert_refused_before_engine(result, 'HULL_SLATE_AGENTS_DIR=1', '/.agents')
         (self.home / '.agents').write_text('not a directory')
-        result = self.run_wrapper(OPENCODE_CONTAINER_AGENTS_DIR='1')
-        self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_AGENTS_DIR=1')
+        result = self.run_wrapper(HULL_SLATE_AGENTS_DIR='1')
+        self.assert_refused_before_engine(result, 'HULL_SLATE_AGENTS_DIR=1')
 
     def test_yolo_sets_the_permission_outside_shell_mode(self):
         self.assertEqual(self.run_wrapper('run', 'x').returncode, 0)
         baseline = self.stable(self.agent_create())
         for shell, value in itertools.product((False, True), TRUE + FALSE):
             with self.subTest(shell=shell, value=value):
-                options = ['--container-shell'] if shell else []
-                result = self.run_wrapper(*options, 'run', 'x', OPENCODE_CONTAINER_YOLO=value)
+                options = ['--hull-shell'] if shell else []
+                result = self.run_wrapper(*options, 'run', 'x', HULL_SLATE_YOLO=value)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 create = self.agent_create()
                 self.assertEqual(BYPASS in create, value in TRUE and not shell)
                 if not shell:
                     self.assertEqual(self.stable(create), baseline)
-        result = self.run_wrapper('--container-shell', OPENCODE_CONTAINER_YOLO='1', OPENCODE_PERMISSION='{}')
+        result = self.run_wrapper('--hull-shell', HULL_SLATE_YOLO='1', OPENCODE_PERMISSION='{}')
         self.assertEqual(result.returncode, 0, result.stderr)
         for value in ('maybe', ' true '):
             with self.subTest(invalid=value):
-                result = self.run_fresh(OPENCODE_CONTAINER_YOLO=value)
-                self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_YOLO')
-        result = self.run_fresh(OPENCODE_CONTAINER_YOLO='1', OPENCODE_PERMISSION='{"*":"ask"}')
+                result = self.run_fresh(HULL_SLATE_YOLO=value)
+                self.assert_refused_before_engine(result, 'HULL_SLATE_YOLO')
+        result = self.run_fresh(HULL_SLATE_YOLO='1', OPENCODE_PERMISSION='{"*":"ask"}')
         self.assert_refused_before_engine(result, 'cannot be combined with OPENCODE_PERMISSION')
 
     def test_unrestricted_credentials_only_by_name(self):
@@ -258,7 +258,7 @@ class WrapperTests(unittest.TestCase):
             self.assertNotIn(name, environment)
         for setting in RESTRICTED:
             self.assertNotIn(setting, environment)
-        result = self.run_wrapper(OPENCODE_CONTAINER_ENV_VARS='OPENAI_API_KEY', **keys)
+        result = self.run_wrapper(HULL_SLATE_ENV_VARS='OPENAI_API_KEY', **keys)
         self.assertEqual(result.returncode, 0, result.stderr)
         create = self.agent_create()
         self.assertEqual([e for e in self.environment(create) if e in KEYS.values()], ['OPENAI_API_KEY'])
@@ -285,20 +285,20 @@ class RestrictedTests(WrapperTests):
                            }), **self.keys}
 
     def run_offline(self, *args, **env):
-        return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='offline',
+        return self.run_wrapper(*args, wrapper=self.wrapper, HULL_SLATE_NETWORK='offline',
                                 **(self.restricted | env))
 
     def run_mirror(self, *args, **env):
-        return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='mirror',
-                                OPENCODE_CONTAINER_NETWORK_RUNTIME_DIR=str(self.runtime),
-                                OPENCODE_CONTAINER_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
+        return self.run_wrapper(*args, wrapper=self.wrapper, HULL_SLATE_NETWORK='mirror',
+                                HULL_SLATE_NETWORK_RUNTIME_DIR=str(self.runtime),
+                                HULL_SLATE_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
 
     def run_provider(self, *args, profile='anthropic-api', **env):
-        return self.run_wrapper(*args, wrapper=self.wrapper, OPENCODE_CONTAINER_NETWORK='provider',
-                                OPENCODE_CONTAINER_NETWORK_PROFILE=profile,
-                                OPENCODE_CONTAINER_NETWORK_POLICY=str(self.policy),
-                                OPENCODE_CONTAINER_NETWORK_RUNTIME_DIR=str(self.runtime),
-                                OPENCODE_CONTAINER_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
+        return self.run_wrapper(*args, wrapper=self.wrapper, HULL_SLATE_NETWORK='provider',
+                                HULL_SLATE_NETWORK_PROFILE=profile,
+                                HULL_SLATE_NETWORK_POLICY=str(self.policy),
+                                HULL_SLATE_NETWORK_RUNTIME_DIR=str(self.runtime),
+                                HULL_SLATE_EGRESS_IMAGE='sha256:' + 'e' * 64, **(self.restricted | env))
 
     def tail(self, create):
         """The application after the guard's mode separator and, in mirror/provider mode, the relay."""
@@ -331,7 +331,7 @@ class RestrictedTests(WrapperTests):
         for run in (self.run_offline, self.run_mirror, self.run_provider):
             with self.subTest(mode=run.__name__):
                 result = run(OPENCODE_DISABLE_SHARE='0',
-                             OPENCODE_CONTAINER_ENV_VARS='OPENCODE_DISABLE_SHARE OPENCODE_DISABLE_AUTOUPDATE')
+                             HULL_SLATE_ENV_VARS='OPENCODE_DISABLE_SHARE OPENCODE_DISABLE_AUTOUPDATE')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 environment = self.environment(self.agent_create())
                 for setting in RESTRICTED:
@@ -343,7 +343,7 @@ class RestrictedTests(WrapperTests):
     def test_offline_forwards_no_provider_variable(self):
         for run in (self.run_offline, self.run_mirror):
             with self.subTest(mode=run.__name__):
-                result = run(OPENCODE_CONTAINER_PROVIDER='anthropic')
+                result = run(HULL_SLATE_PROVIDER='anthropic')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 create = self.agent_create()
                 self.assertFalse(any(e in ALL_PROVIDER_NAMES for e in self.environment(create)))
@@ -353,7 +353,7 @@ class RestrictedTests(WrapperTests):
         for profile, key in KEYS.items():
             with self.subTest(profile=profile):
                 other = next(name for name in KEYS.values() if name != key)
-                result = self.run_provider(profile=profile, OPENCODE_CONTAINER_ENV_VARS=other, OPENAI_BASE_URL='x')
+                result = self.run_provider(profile=profile, HULL_SLATE_ENV_VARS=other, OPENAI_BASE_URL='x')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f'network profile={profile}', result.stderr)
                 create = self.agent_create()
@@ -364,27 +364,27 @@ class RestrictedTests(WrapperTests):
     def test_provider_selection_must_match_the_network_profile(self):
         for provider in ('anthropic', 'none'):
             with self.subTest(provider=provider):
-                result = self.run_provider(OPENCODE_CONTAINER_PROVIDER=provider)
+                result = self.run_provider(HULL_SLATE_PROVIDER=provider)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual([e for e in self.environment(self.agent_create()) if e in ALL_PROVIDER_NAMES],
                                  ['ANTHROPIC_API_KEY'])
-        result = self.run_provider(profile='openrouter-api', OPENCODE_CONTAINER_PROVIDER='openai')
-        self.assert_refused_before_engine(result, 'OPENCODE_CONTAINER_PROVIDER=openai',
-                                          'OPENCODE_CONTAINER_NETWORK_PROFILE=openrouter-api')
+        result = self.run_provider(profile='openrouter-api', HULL_SLATE_PROVIDER='openai')
+        self.assert_refused_before_engine(result, 'HULL_SLATE_PROVIDER=openai',
+                                          'HULL_SLATE_NETWORK_PROFILE=openrouter-api')
 
     def test_restricted_shell_and_probe_get_no_bypass(self):
         for run in (self.run_offline, self.run_mirror, self.run_provider):
             with self.subTest(mode=run.__name__):
-                result = run('--container-shell', '-c', 'echo ok', OPENCODE_CONTAINER_YOLO='1')
+                result = run('--hull-shell', '-c', 'echo ok', HULL_SLATE_YOLO='1')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.tail(self.agent_create()), ['/bin/bash', '-c', 'echo ok'])
                 self.assertNotIn(BYPASS, self.agent_create())
-                result = run('run', 'x', OPENCODE_CONTAINER_YOLO='1')
+                result = run('run', 'x', HULL_SLATE_YOLO='1')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(BYPASS, self.agent_create())
         for filename in ('qualification_probe.py', 'qualification_runtime.py'):
             shutil.copyfile(ROOT / 'network' / filename, self.wrapper.parent / 'network' / filename)
-        phase = self.base / ('.opencode-container-qualification-' + 'e' * 32 + '-test') / 'isolated'
+        phase = self.base / ('.hull-slate-qualification-' + 'e' * 32 + '-test') / 'isolated'
         project, home = phase / 'project', phase / 'home'
         for directory in (phase.parent, phase, project, home):
             directory.mkdir(mode=0o700)
@@ -392,12 +392,12 @@ class RestrictedTests(WrapperTests):
         request.write_text('{}')
         request.chmod(0o600)
         self.project = project
-        result = self.run_offline('--container-qualify-probe', OPENCODE_CONTAINER_YOLO='1',
-                                  OPENCODE_CONTAINER_STATE_DIR=str(phase / 'state'),
-                                  OPENCODE_CONTAINER_QUALIFICATION_INPUT=str(request), HOME=str(home))
+        result = self.run_offline('--hull-qualify-probe', HULL_SLATE_YOLO='1',
+                                  HULL_SLATE_STATE_DIR=str(phase / 'state'),
+                                  HULL_SLATE_QUALIFICATION_INPUT=str(request), HOME=str(home))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tail(self.agent_create()), ['/usr/bin/python3', '-I',
-                                                          '/opt/sandbox-egress/qualification_probe.py', 'probe'])
+                                                          '/opt/hull-egress/qualification_probe.py', 'probe'])
         self.assertNotIn(BYPASS, self.agent_create())
 
     # The unrestricted cases of the parent class run once, there.

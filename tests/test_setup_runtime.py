@@ -14,10 +14,10 @@ from test_setup import pty_run
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@unittest.skipUnless(os.environ.get('SANDBOX_RUNTIME_TESTS') == '1', 'requires real rootless WSL engine')
+@unittest.skipUnless(os.environ.get('HULL_RUNTIME_TESTS') == '1', 'requires real rootless WSL engine')
 class SetupRuntime(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='setup-acceptance-', dir=os.environ['SANDBOX_TEST_STATE_ROOT'])
+        self.tmp = tempfile.TemporaryDirectory(prefix='setup-acceptance-', dir=os.environ['HULL_TEST_STATE_ROOT'])
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         self.home = self.base / 'home'
@@ -25,7 +25,7 @@ class SetupRuntime(unittest.TestCase):
         self.workspace = self.base / ('workspace with spaces ' + uuid.uuid4().hex[:12])
         self.workspace.mkdir()
         self.root = self.base / 'installation'
-        self.command = self.base / 'bin/opencode-container'
+        self.command = self.base / 'bin/hull-slate'
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.home),
                     'CONTAINER_HOST': os.environ['CONTAINER_HOST'], 'TMPDIR': str(self.base)}
         self.tags = set()
@@ -35,9 +35,9 @@ class SetupRuntime(unittest.TestCase):
         self.proxy_selection.write_text(self.build_proxy(ROOT / 'network'))
         prepared_proxy = self.proxy_selection.read_text()
         prepared_runtime = subprocess.check_output([self.real_podman, 'image', 'inspect',
-            '--format', '{{.Id}}', os.environ.get('OPENCODE_CONTAINER_IMAGE', 'localhost/opencode-cli:latest')],
+            '--format', '{{.Id}}', os.environ.get('HULL_SLATE_IMAGE', 'localhost/hull-slate:latest')],
             env=self.env, text=True).strip()
-        engine_ref = os.environ.get('OPENCODE_CONTAINER_ENGINE_IMAGE', 'localhost/opencode-cli-engine:latest')
+        engine_ref = os.environ.get('HULL_SLATE_ENGINE_IMAGE', 'localhost/hull-slate-engine:latest')
         engine_lookup = subprocess.run([self.real_podman, 'image', 'inspect', '--format', '{{.Id}}', engine_ref],
                                        env=self.env, capture_output=True, text=True, timeout=60)
         prepared_engine = engine_lookup.stdout.strip() if engine_lookup.returncode == 0 else ''
@@ -49,18 +49,18 @@ class SetupRuntime(unittest.TestCase):
         engine_shim = ''
         if prepared_engine:
             engine_shim = (
-                "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/opencode-cli-engine:latest', prepared_engine)) + ": sys.exit(0)\n"
-                + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/opencode-cli-engine:latest', prepared_engine)) + ":\n"
+                "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/hull-slate-engine:latest', prepared_engine)) + ": sys.exit(0)\n"
+                + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/hull-slate-engine:latest', prepared_engine)) + ":\n"
                 + ' print(' + repr(prepared_engine) + '); sys.exit(0)\n'
             )
         shim.write_text('#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\n'
             + 'args=sys.argv[1:]\n'
-            + "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/opencode-cli:latest', prepared_runtime)) + ": sys.exit(0)\n"
-            + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/opencode-cli:latest', prepared_runtime)) + ":\n"
+            + "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/hull-slate:latest', prepared_runtime)) + ": sys.exit(0)\n"
+            + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/hull-slate:latest', prepared_runtime)) + ":\n"
             + ' print(' + repr(prepared_runtime) + '); sys.exit(0)\n'
             + engine_shim
-            + "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/opencode-egress:local', prepared_proxy)) + ": sys.exit(0)\n"
-            + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/opencode-egress:local', prepared_proxy)) + ":\n"
+            + "if args[:2] == ['image','exists'] and args[-1] in " + repr(('localhost/hull-slate-egress:local', prepared_proxy)) + ": sys.exit(0)\n"
+            + "if args[:2] == ['image','inspect'] and '{{.Id}}' in args and args[-1] in " + repr(('localhost/hull-slate-egress:local', prepared_proxy)) + ":\n"
             + ' print(Path(' + repr(str(self.proxy_selection)) + ').read_text().strip()); sys.exit(0)\n'
             + 'os.execv(' + repr(self.real_podman) + ',[' + repr(self.real_podman) + ',*args])\n')
         shim.chmod(0o700)
@@ -112,7 +112,7 @@ class SetupRuntime(unittest.TestCase):
     def setup_run(self, mode, source=ROOT, login_prompt=True, ca=False):
         answers = self.answers(mode, ca=ca)
         # API-key methods only: setup reports authentication pending without a login prompt.
-        return pty_run(['bash', str(source / 'opencode-container.sh'), '--container-advanced-setup'],
+        return pty_run(['bash', str(source / 'hull-slate.sh'), '--hull-advanced-setup'],
                        self.env, self.workspace, answers, timeout=180)
 
     def test_fresh_provider_new_terminal_rerun_offline_and_failed_update(self):
@@ -142,7 +142,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertRegex(first['engine_image'], r'^(?:sha256:)?[0-9a-f]{64}$')
         self.assertNotIn('podman', first)
         self.assertNotIn('delegation_socket', first)
-        guard = (release / 'network/bin/sandbox-egress-guard').read_bytes()
+        guard = (release / 'network/bin/hull-egress-guard').read_bytes()
         # No exported wrapper/network settings in this fresh launch environment.
         result = subprocess.run([str(self.command), '--version'], cwd=self.workspace,
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
@@ -180,7 +180,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertEqual(code, 0, output)
         second = (self.root / 'current').resolve()
         self.assertNotEqual(release, second)
-        self.assertEqual((second / 'network/bin/sandbox-egress-guard').read_bytes(), guard)
+        self.assertEqual((second / 'network/bin/hull-egress-guard').read_bytes(), guard)
         self.assertNotIn('Packaged guard', output)
         self.assertTrue(release.exists())
         self.assertEqual(report.read_bytes(), original_report)
@@ -193,7 +193,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertEqual(len(offline_reports), 1)
         offline_report = offline_reports[0].read_bytes()
         self.assertEqual(json.loads(offline_report)['identity']['mode'], 'offline')
-        self.assertEqual((active / 'network/bin/sandbox-egress-guard').read_bytes(), guard)
+        self.assertEqual((active / 'network/bin/hull-egress-guard').read_bytes(), guard)
         # A reviewed update with an intentionally failing smoke must not activate.
         source = self.base / 'failed-source'
         shutil.copytree(active, source)
@@ -216,7 +216,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertEqual(code, 0, output)
         release = (self.root / 'current').resolve()
         self.assertFalse((release / 'network/bin').exists())
-        result = subprocess.run([str(self.command), '--container-shell'], cwd=self.workspace,
+        result = subprocess.run([str(self.command), '--hull-shell'], cwd=self.workspace,
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
                                 input='printf SETUP_SHELL_OK\n', capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -224,7 +224,7 @@ class SetupRuntime(unittest.TestCase):
         # Move the managed command through the actual wizard, then verify that
         # no obsolete host entry point is left behind in the former workspace.
         previous_command = self.command
-        self.command = self.base / 'relocated-bin/opencode-container'
+        self.command = self.base / 'relocated-bin/hull-slate'
         code, output = self.setup_run('unrestricted')
         self.assertEqual(code, 0, output)
         self.assertFalse(previous_command.exists())

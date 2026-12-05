@@ -9,7 +9,7 @@
 set -eu
 
 usage() {
-    echo 'usage: sandbox-engine-cgroup [init-cgroup mountinfo cgroup-root]' >&2
+    echo 'usage: hull-engine-cgroup [init-cgroup mountinfo cgroup-root]' >&2
     exit 2
 }
 

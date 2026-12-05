@@ -106,7 +106,7 @@ if __name__ == '__main__':
     try:
         main()
     except (ValueError, TypeError, KeyError, OSError, http.client.HTTPException):
-        prefix = 'sandbox-egress: '
+        prefix = 'hull-egress: '
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from agent_profile import message_prefix

@@ -6,7 +6,7 @@ ARG OPENCODE_VERSION=1.19.5
 ARG OPENSPEC_VERSION=2.0.0
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    HOME=/opencode-home \
+    HOME=/hull-home \
     OPENCODE_DISABLE_AUTOUPDATE=1
 
 # npm verifies the registry integrity of every package; the platform binary
@@ -57,13 +57,13 @@ RUN --mount=type=secret,id=build-ca,required=false \
     && test "$(opencode --version)" = "$OPENCODE_VERSION" \
     && test "$(openspec --version)" = "$OPENSPEC_VERSION" \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache /opencode-home \
-    && mkdir -m 1777 /opencode-home \
+    && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache /hull-home \
+    && mkdir -m 1777 /hull-home \
     && mkdir -p /workspace
 
 # Agent-side relay for restricted sessions; the guard is mounted from the
 # protected installation at launch, never baked into this image.
-COPY network/relay.py network/mux.py network/revisions.py /opt/sandbox-egress/
+COPY network/relay.py network/mux.py network/revisions.py /opt/hull-egress/
 
 # /workspace is created in the package step above: a WORKDIR missing from every
 # layer is created and chowned by the engine at each container start, which

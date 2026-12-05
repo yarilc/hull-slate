@@ -17,7 +17,7 @@ from sandbox_profile import AGENT_COMMAND, AGENT_HOME, AGENT_IMAGE, PROFILE, ROO
 from revisions import ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
 from qualification_records import ipv6_state
 from guard_terminal_probe import terminal_skip_reason
-ENABLED = os.environ.get('SANDBOX_GUARD_TESTS') == '1'
+ENABLED = os.environ.get('HULL_GUARD_TESTS') == '1'
 
 
 class GuardRevisionSource(unittest.TestCase):
@@ -32,7 +32,7 @@ class GuardRevisionSource(unittest.TestCase):
     def test_guard_defines_match_the_shared_revisions(self):
         self.assertEqual(self.define('guard.c', 'GUARD_REVISION'), f'"{GUARD_REVISION}"')
         self.assertEqual(self.define('guard_landlock.h', 'GUARD_REQUIRED_ABI'), str(GUARD_REQUIRED_ABI))
-        version = re.search(r'puts\("sandbox-egress-guard " GUARD_REVISION " required-abi=(\d+) ',
+        version = re.search(r'puts\("hull-egress-guard " GUARD_REVISION " required-abi=(\d+) ',
                             (ROOT / 'network/guard.c').read_text())
         self.assertIsNotNone(version, 'guard --version format changed')
         self.assertEqual(int(version[1]), GUARD_REQUIRED_ABI)
@@ -50,12 +50,12 @@ class GuardRevisionSource(unittest.TestCase):
 class GuardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.storage = tempfile.TemporaryDirectory(prefix='guard-component-', dir=os.environ.get('SANDBOX_TEST_STATE_ROOT'))
+        cls.storage = tempfile.TemporaryDirectory(prefix='guard-component-', dir=os.environ.get('HULL_TEST_STATE_ROOT'))
         cls.addClassCleanup(cls.storage.cleanup)
         cls.base = Path(cls.storage.name)
-        cls.binary = cls.base / 'sandbox-egress-guard'
+        cls.binary = cls.base / 'hull-egress-guard'
         cls.mock = cls.base / 'guard-component-mock'
-        cls.toolchain = os.environ['SANDBOX_GUARD_TOOLCHAIN']
+        cls.toolchain = os.environ['HULL_GUARD_TOOLCHAIN']
         if not re.fullmatch(r'(sha256:)?[a-f0-9]{64}', cls.toolchain):
             raise RuntimeError('test toolchain must be an immutable prepared image ID')
         cls.compile(cls.binary)
@@ -80,18 +80,18 @@ class GuardTests(unittest.TestCase):
     def setUp(self):
         self.fixture = Path(tempfile.mkdtemp(prefix='case-', dir=self.base))
         self.addCleanup(shutil.rmtree, self.fixture)
-        for name in ('tmp', 'run', 'var/tmp', 'run/sandbox-egress'):
+        for name in ('tmp', 'run', 'var/tmp', 'run/hull-egress'):
             (self.fixture / name).mkdir(parents=True, exist_ok=True)
         (self.fixture / 'mountinfo').write_text('1 0 0:1 / /tmp rw - tmpfs tmpfs rw\n2 0 0:2 / /run rw - tmpfs tmpfs rw\n3 0 0:3 / /var/tmp rw - tmpfs tmpfs rw\n')
         self.marker = self.fixture / 'agent-started'
-        self.env = os.environ | {'SANDBOX_GUARD_TEST_ROOT': str(self.fixture),
-                                'SANDBOX_GUARD_TEST_MODE': 'offline',
-                                'SANDBOX_GUARD_TEST_ABI': '3', 'SANDBOX_GUARD_TEST_FAULT': ''}
+        self.env = os.environ | {'HULL_GUARD_TEST_ROOT': str(self.fixture),
+                                'HULL_GUARD_TEST_MODE': 'offline',
+                                'HULL_GUARD_TEST_ABI': '3', 'HULL_GUARD_TEST_FAULT': ''}
 
     def run_guard(self, *command, production=False, mode='offline', **environment):
         binary = self.binary if production else self.mock
         return subprocess.run([str(binary), '--' + mode, '--', *command],
-                              env=self.env | {'SANDBOX_GUARD_TEST_MODE': mode} | environment,
+                              env=self.env | {'HULL_GUARD_TEST_MODE': mode} | environment,
                               input='synthetic stdin', capture_output=True, text=True, timeout=10)
 
     def sentinel(self):
@@ -105,7 +105,7 @@ class GuardTests(unittest.TestCase):
         phentsize, phnum = struct.unpack_from('<HH', data, 54)
         types = {struct.unpack_from('<I', data, phoff + i * phentsize)[0] for i in range(phnum)}
         self.assertTrue(types.isdisjoint({2, 3}), 'dynamic or interpreter program header')
-        self.assertNotIn(b'SANDBOX_GUARD_TEST_', data)
+        self.assertNotIn(b'HULL_GUARD_TEST_', data)
         repeated = self.base / 'guard-repeat'
         self.compile(repeated)
         self.assertEqual(hashlib.sha256(data).digest(), hashlib.sha256(repeated.read_bytes()).digest())
@@ -128,17 +128,17 @@ class GuardTests(unittest.TestCase):
 
     def test_old_abi_and_setup_errors_never_execute_program(self):
         for values, stage in (
-            ({'SANDBOX_GUARD_TEST_ABI': '1'}, 'ABI 1 is unsupported'),
-            ({'SANDBOX_GUARD_TEST_ABI': '2'}, 'ABI 2 is unsupported'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'query'}, 'ABI query'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'descriptors'}, 'descriptor cleanup'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'filesystem'}, 'private runtime directory validation'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'oci-profile'}, 'existing OCI seccomp validation'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'privileges'}, 'no_new_privs'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'create'}, 'ruleset creation'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'rule'}, 'path rule installation'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'restrict'}, 'Landlock enforcement'),
-            ({'SANDBOX_GUARD_TEST_FAULT': 'filter'}, 'seccomp filter installation'),
+            ({'HULL_GUARD_TEST_ABI': '1'}, 'ABI 1 is unsupported'),
+            ({'HULL_GUARD_TEST_ABI': '2'}, 'ABI 2 is unsupported'),
+            ({'HULL_GUARD_TEST_FAULT': 'query'}, 'ABI query'),
+            ({'HULL_GUARD_TEST_FAULT': 'descriptors'}, 'descriptor cleanup'),
+            ({'HULL_GUARD_TEST_FAULT': 'filesystem'}, 'private runtime directory validation'),
+            ({'HULL_GUARD_TEST_FAULT': 'oci-profile'}, 'existing OCI seccomp validation'),
+            ({'HULL_GUARD_TEST_FAULT': 'privileges'}, 'no_new_privs'),
+            ({'HULL_GUARD_TEST_FAULT': 'create'}, 'ruleset creation'),
+            ({'HULL_GUARD_TEST_FAULT': 'rule'}, 'path rule installation'),
+            ({'HULL_GUARD_TEST_FAULT': 'restrict'}, 'Landlock enforcement'),
+            ({'HULL_GUARD_TEST_FAULT': 'filter'}, 'seccomp filter installation'),
         ):
             with self.subTest(values=values):
                 result = self.run_guard(*self.sentinel(), **values)
@@ -150,11 +150,11 @@ class GuardTests(unittest.TestCase):
         command = [sys.executable, '-c', 'import os,sys,json; print(json.dumps([sys.argv[1:],sys.stdin.read(),os.environ["XDG_RUNTIME_DIR"]])); sys.exit(37)', 'space value', '']
         result = self.run_guard(*command, XDG_RUNTIME_DIR='/unsafe/state')
         self.assertEqual(result.returncode, 37, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [['space value', ''], 'synthetic stdin', '/tmp/sandbox-runtime'])
+        self.assertEqual(json.loads(result.stdout), [['space value', ''], 'synthetic stdin', '/tmp/hull-runtime'])
         self.assertIn('COMPONENT MOCK', result.stderr)
 
     def test_provider_requires_exact_private_socket_on_readonly_mount(self):
-        endpoint = self.fixture / 'run/sandbox-egress/proxy.sock'
+        endpoint = self.fixture / 'run/hull-egress/proxy.sock'
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
         directory_fd = os.open(endpoint.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -173,7 +173,7 @@ class GuardTests(unittest.TestCase):
         for permission, fault, stage in ((0o777, '', 'proxy identity/read-only mount validation'),
                                          (0o700, 'writable-proxy', 'proxy identity/read-only mount validation')):
             endpoint.chmod(permission)
-            result = self.run_guard(*self.sentinel(), mode='provider', SANDBOX_GUARD_TEST_FAULT=fault)
+            result = self.run_guard(*self.sentinel(), mode='provider', HULL_GUARD_TEST_FAULT=fault)
             self.assertEqual(result.returncode, 78, result.stderr)
             self.assertIn(stage, result.stderr)
             self.assertFalse(self.marker.exists())
@@ -202,7 +202,7 @@ class GuardTests(unittest.TestCase):
         self.assertIn('standard I/O validation', result.stderr)
 
     def test_runtime_symlink_and_unsafe_mode_are_rejected(self):
-        runtime = self.fixture / 'tmp/sandbox-runtime'
+        runtime = self.fixture / 'tmp/hull-runtime'
         runtime.symlink_to(self.fixture / 'run', target_is_directory=True)
         result = self.run_guard('/bin/true')
         self.assertEqual(result.returncode, 78)
@@ -455,7 +455,7 @@ class GuardTests(unittest.TestCase):
 
     def test_real_provider_preconnect_and_descriptor_contract(self):
         import threading
-        endpoint = self.fixture / 'run/sandbox-egress/proxy.sock'
+        endpoint = self.fixture / 'run/hull-egress/proxy.sock'
         endpoint.parent.chmod(0o700)
         listener = socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
@@ -479,7 +479,7 @@ class GuardTests(unittest.TestCase):
         # The waiting guard keeps only standard error: fd 3 belongs to the application.
         script = "import os,socket; assert sorted(os.listdir('/proc/1/fd'))==['2'], os.listdir('/proc/1/fd'); s=socket.socket(fileno=3); s.setblocking(True); s.sendall(b'approved-channel'); assert s.recv(32)==b'policy-channel-only'; print('provider-channel-ok')"
         result = self.production_container(script, mode='provider', extra=(
-            '--volume', f'{endpoint.parent}:/run/sandbox-egress:ro'))
+            '--volume', f'{endpoint.parent}:/run/hull-egress:ro'))
         worker.join(12)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(received, [b'approved-channel'])
@@ -493,7 +493,7 @@ class GuardTests(unittest.TestCase):
     def test_guarded_multiplex_control_pressure_preserves_tls(self):
         self.guarded_multiplex(fault='pressure')
 
-    @unittest.skipUnless(os.environ.get('SANDBOX_IDLE_TESTS') == '1',
+    @unittest.skipUnless(os.environ.get('HULL_IDLE_TESTS') == '1',
                          'run tests/run-runtime.sh --guard-idle for the 305-second idle check')
     def test_guarded_multiplex_idle_resume(self):
         self.guarded_multiplex(idle=True)
@@ -504,7 +504,7 @@ class GuardTests(unittest.TestCase):
         harness = NetworkRuntime('test_provider_uses_real_proxy_and_cleans_resources')
         harness.guard_output = type('Output', (), {'name': str(self.base)})()
         # setUp expects packaged assets; provide the component's real digest.
-        (self.base / 'sandbox-egress-guard.sha256').write_text(hashlib.sha256(self.binary.read_bytes()).hexdigest() + '  sandbox-egress-guard\n')
+        (self.base / 'hull-egress-guard.sha256').write_text(hashlib.sha256(self.binary.read_bytes()).hexdigest() + '  hull-egress-guard\n')
         harness.setUp()
         self.addCleanup(harness.doCleanups)
         context, environment = harness.provider_fixture()
@@ -558,14 +558,14 @@ class GuardTests(unittest.TestCase):
         if idle:
             script += '\n' + (ROOT / 'tests/idle_mux_fixture.py').read_text()
         (self.fixture / 'client.py').write_text(script)
-        extra = ['--volume', f'{selected_transport}:/run/sandbox-egress:ro',
-                 '--volume', f'{ROOT / "network/relay.py"}:/opt/sandbox-egress/relay.py:ro',
-                 '--volume', f'{ROOT / "network/mux.py"}:/opt/sandbox-egress/mux.py:ro',
-                 '--volume', f'{ROOT / "network/revisions.py"}:/opt/sandbox-egress/revisions.py:ro',
+        extra = ['--volume', f'{selected_transport}:/run/hull-egress:ro',
+                 '--volume', f'{ROOT / "network/relay.py"}:/opt/hull-egress/relay.py:ro',
+                 '--volume', f'{ROOT / "network/mux.py"}:/opt/hull-egress/mux.py:ro',
+                 '--volume', f'{ROOT / "network/revisions.py"}:/opt/hull-egress/revisions.py:ro',
                  '--env', 'HTTPS_PROXY=http://127.0.0.1:18080',
                  '--env', 'https_proxy=http://127.0.0.1:18080']
         result = self.production_container('', mode='provider', extra=extra, program=[
-            '/usr/bin/python3', '-I', '/opt/sandbox-egress/relay.py',
+            '/usr/bin/python3', '-I', '/opt/hull-egress/relay.py',
             '/usr/bin/python3', '-I', '/workspace/client.py'], timeout=420 if idle else 120 if fault else 60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr + harness.podman('logs', name))
         self.assertIn('guarded-mux-stream-failure-recovered' if fault else 'guarded-mux-tls-ok', result.stdout)
@@ -580,12 +580,12 @@ class GuardTests(unittest.TestCase):
         destination = self.fixture / 'packaged'
         destination.mkdir(mode=0o700)
         result = subprocess.run(['bash', str(ROOT / 'network/build-guard.sh'), str(destination)],
-            env=os.environ | {profile_env('MAINTENANCE'): '1', 'SANDBOX_GUARD_TOOLCHAIN': self.toolchain},
+            env=os.environ | {profile_env('MAINTENANCE'): '1', 'HULL_GUARD_TOOLCHAIN': self.toolchain},
             capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((destination / 'sandbox-egress-guard').read_bytes(), self.binary.read_bytes())
-        self.assertEqual((destination / 'sandbox-egress-guard.sha256').read_text(),
-                         hashlib.sha256(self.binary.read_bytes()).hexdigest() + '  sandbox-egress-guard\n')
+        self.assertEqual((destination / 'hull-egress-guard').read_bytes(), self.binary.read_bytes())
+        self.assertEqual((destination / 'hull-egress-guard.sha256').read_text(),
+                         hashlib.sha256(self.binary.read_bytes()).hexdigest() + '  hull-egress-guard\n')
 
     def test_no_runtime_bypass_and_loader_environment_cannot_preempt_guard(self):
         # This launch has no private runtime tmpfs and must reject setup before
@@ -595,7 +595,7 @@ class GuardTests(unittest.TestCase):
         result = self.run_guard(*self.sentinel(), production=True, LD_PRELOAD=str(payload),
                                 LD_AUDIT=str(payload), BASH_ENV=str(payload), ENV=str(payload),
                                 PYTHONSTARTUP=str(payload), NODE_OPTIONS='--require=' + str(payload),
-                                SANDBOX_GUARD_TEST_ABI='999')
+                                HULL_GUARD_TEST_ABI='999')
         self.assertEqual(result.returncode, 78)
         self.assertFalse(self.marker.exists())
         result = subprocess.run([str(self.binary), '--probe', '--', '/bin/true'], capture_output=True, text=True)

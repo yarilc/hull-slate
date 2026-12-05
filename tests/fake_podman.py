@@ -205,7 +205,7 @@ elif args[:2] == ['image', 'inspect']:
         sys.exit(0)
     if '[{{json .Config.Entrypoint}},{{json .Config.Cmd}}]' in args:
         # The proxy image's own program.
-        print('[["python3","/opt/sandbox-egress/proxy.py"],null]')
+        print('[["python3","/opt/hull-egress/proxy.py"],null]')
         sys.exit(0)
     if any('build-inputs-hash' in a for a in args):
         print(os.environ.get('FAKE_LABEL_HASH', ''))
@@ -230,7 +230,7 @@ elif args[0] == 'ps':
         print('Error: template: ps:1:1: executing "ps" at <index .Labels>: error calling index: '
               'cannot index slice/array with type string', file=sys.stderr)
         sys.exit(125)
-    if 'label=sandbox-engine.owner' in args:
+    if 'label=hull-engine.owner' in args:
         # Running engines from '<id> <owner>' lines (FAKE_ENGINES, escapes allowed).
         for line in os.environ.get('FAKE_ENGINES', '').encode().decode('unicode_escape').splitlines():
             if line.split():
@@ -245,7 +245,7 @@ elif args[0] == 'create':
         image = next(i for i, a in enumerate(args) if a.startswith('EGRESS_SESSION=')) + 1
         while args[image].startswith('--'):
             image += 2
-        proxy_command.write_text(dumps(created_command(args, image, ['python3', '/opt/sandbox-egress/proxy.py'])))
+        proxy_command.write_text(dumps(created_command(args, image, ['python3', '/opt/hull-egress/proxy.py'])))
         Path(args[args.index('--cidfile') + 1]).write_text('b' * 64 + '\n')
         print('b' * 64)
         sys.exit(0)
@@ -302,7 +302,7 @@ elif args[:2] == ['run', '--detach']:
     engine_budgets.write_text(requested_budgets(args))
     image = next(i for i, a in enumerate(args)
                  if a.endswith('-engine:latest') or a == os.environ.get('FAKE_ENGINE_IMAGE', '-'))
-    engine_command.write_text(dumps(created_command(args, image, ['/usr/local/bin/sandbox-engine-start'])))
+    engine_command.write_text(dumps(created_command(args, image, ['/usr/local/bin/hull-engine-start'])))
     if os.environ.get('FAKE_ENGINE_STATUS'):
         print('engine failed to start', file=sys.stderr)
         sys.exit(int(os.environ['FAKE_ENGINE_STATUS']))
@@ -322,7 +322,7 @@ elif args[0] == 'exec' and ENGINE_ID in args[1:4]:
         if limit == 'missing':
             sys.exit(1)
         print('Max processes             ' + '                 '.join(limit.split()) + '                processes')
-    elif inner == ['/usr/local/bin/sandbox-engine-cgroup']:
+    elif inner == ['/usr/local/bin/hull-engine-cgroup']:
         # The engine's cgroup delegation state (FAKE_ENGINE_CGROUP, or 'fail').
         state = os.environ.get('FAKE_ENGINE_CGROUP', 'delegated')
         if state == 'fail':
@@ -361,7 +361,7 @@ elif args[0] == 'inspect':
         print(owner.read_text())
     else:
         print(state.read_text() if state.exists() and args[-1] == 'a' * 64 else 'foreign-session')
-elif args[:2] == ['container', 'inspect'] and 'sandbox-engine.owner' in args[-2]:
+elif args[:2] == ['container', 'inspect'] and 'hull-engine.owner' in args[-2]:
     # The owner label of a FAKE_ENGINES engine; other identities are gone.
     owners = {fields[0]: ' '.join(fields[1:]) for fields in
               (line.split() for line in os.environ.get('FAKE_ENGINES', '').encode().decode('unicode_escape').splitlines())

@@ -1,6 +1,6 @@
 """Credential-free checks that the runtime image inputs are pinned (B05).
 
-Same parsing as the claude-container reference. The pinned OpenCode version must
+Same parsing as the hull-amber reference. The pinned OpenCode version must
 equal the policy's ``tested.cli``.
 """
 import ast
@@ -165,8 +165,8 @@ class ImagePinTests(unittest.TestCase):
     def test_workdir_exists_in_the_image(self):
         self.assertEqual(workdir_violations(self.recipe), [])
         self.assertIn('WORKDIR /workspace', self.recipe)
-        mutated = self.recipe.replace('    && mkdir -m 1777 /opencode-home \\\n    && mkdir -p /workspace\n',
-                                      '    && mkdir -m 1777 /opencode-home\n')
+        mutated = self.recipe.replace('    && mkdir -m 1777 /hull-home \\\n    && mkdir -p /workspace\n',
+                                      '    && mkdir -m 1777 /hull-home\n')
         self.assertNotEqual(mutated, self.recipe)
         self.assertEqual(workdir_violations(mutated), ['WORKDIR is not created by a build step: /workspace'])
 

@@ -276,22 +276,22 @@ class WindowsEnterTests(unittest.TestCase):
                 result = self.run_helper(
                     str(self.bin / 'recorder'),
                     WRAPPER_WINDOWS_SETUP='1',
-                    WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
-                    WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\sandboxes',
+                    WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\hull',
+                    WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\hull',
                     WRAPPER_WINDOWS_SANDBOX_TRUSTED='1',
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 rec = self.recorded()['env']
-                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_CONFIG'], '/mnt/c/Users/me/.config/sandboxes')
-                self.assertEqual(rec['WRAPPER_HOST_SANDBOX_DIR'], '/mnt/c/Users/me/.config/sandboxes')
+                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_CONFIG'], '/mnt/c/Users/me/.config/hull')
+                self.assertEqual(rec['WRAPPER_HOST_SANDBOX_DIR'], '/mnt/c/Users/me/.config/hull')
                 self.assertEqual(rec['WRAPPER_HOST_SANDBOX_DRVFS'], '1')
-                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_STATE'], '/mnt/c/Users/me/AppData/Local/sandboxes')
+                self.assertEqual(rec['WRAPPER_WINDOWS_SANDBOX_STATE'], '/mnt/c/Users/me/AppData/Local/hull')
                 self.assertNotIn('WRAPPER_WINDOWS_SANDBOX_TRUSTED', rec)
         # Untrusted setup never promotes WRAPPER_HOST_SANDBOX_DRVFS.
         untrusted = self.run_helper(
             str(self.bin / 'recorder'),
             WRAPPER_WINDOWS_SETUP='1',
-            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\hull',
             WRAPPER_HOST_SANDBOX_DRVFS='1',
         )
         self.assertEqual(untrusted.returncode, 0, untrusted.stderr)
@@ -299,7 +299,7 @@ class WindowsEnterTests(unittest.TestCase):
         bad = self.run_helper(
             str(self.bin / 'recorder'),
             WRAPPER_WINDOWS_SETUP='1',
-            WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\sandboxes',
+            WRAPPER_WINDOWS_SANDBOX_CONFIG='\\\\server\\share\\hull',
         )
         self.assertEqual(bad.returncode, 1)
         self.assertIn('not a Windows file system path', bad.stderr)

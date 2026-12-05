@@ -125,7 +125,7 @@ class RequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             settings(Path(root), profiles)
             cargo = (Path(root) / 'cargo.toml').read_text()
-        self.assertIn('replace-with = "sandbox-mirror"', cargo)
+        self.assertIn('replace-with = "hull-mirror"', cargo)
         self.assertIn('sparse+http://127.0.0.1:18081' + prefix, cargo)
 
     def test_go_versions_and_checksum_lookups_require_an_approved_module(self):

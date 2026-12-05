@@ -19,7 +19,7 @@ import mirror_policy
 from revisions import (ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL,
                        TLS_ENFORCEMENT, linux_architecture)
 
-GUARD = 'sandbox-egress-guard'
+GUARD = 'hull-egress-guard'
 
 
 def verify_guard_elf(data, arch):

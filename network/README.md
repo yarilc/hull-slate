@@ -10,8 +10,8 @@ Shared files in `network/`, `setup/` and `launcher/` contain no agent identifier
 names (wrapper, variables, images, labels, native home/command and provider
 host requirements) come from the protected `agent/profile.json`; provider
 policies live in `agent/policies/`. In-container paths are neutral:
-`/opt/sandbox-egress`, `/run/sandbox-egress`, `/tmp/sandbox-runtime` and the
-`sandbox-egress-guard` binary.
+`/opt/hull-egress`, `/run/hull-egress`, `/tmp/hull-runtime` and the
+`hull-egress-guard` binary.
 
 A profile may declare no authentication method (`"auth": {}`) and no
 `native.approval_bypass_env`, as the reference shell does. Its policy file then
@@ -31,10 +31,10 @@ without methods), never against the checkout's own profile; see
 The guard accepts only:
 
 ```text
-sandbox-egress-guard --version
-sandbox-egress-guard --probe
-sandbox-egress-guard --offline -- /absolute/program [args...]
-sandbox-egress-guard --provider -- /absolute/program [args...]
+hull-egress-guard --version
+hull-egress-guard --probe
+hull-egress-guard --offline -- /absolute/program [args...]
+hull-egress-guard --provider -- /absolute/program [args...]
 ```
 
 `--probe` queries Landlock ABI >= 3 only; it does not attest enforcement.
@@ -169,7 +169,7 @@ Existing connected pairs may bind/autobind private pathname or abstract names;
 they must remain fixed to their original peer and cannot listen or publish into
 host binds. This narrow naming allowance was approved after the real WSL probe.
 Pipes, pairs and own loopback remain supported. Keep HOME/configuration unchanged;
-XDG_RUNTIME_DIR becomes private /tmp/sandbox-runtime for ordinary runtime files.
+XDG_RUNTIME_DIR becomes private /tmp/hull-runtime for ordinary runtime files.
 Host-agent, named-cache and external supervisor workflows remain incompatible.
 
 The launcher still must validate immutable guard hash/ownership, effective binds,
@@ -183,7 +183,7 @@ an independently audited filter. Keep mandatory per-session refusal on failed en
 Guided setup qualifies the candidate before activation. A managed restricted
 launch runs the same gate before opening the session if it lacks current
 matching evidence. For diagnostics or a manually prepared installation, invoke
-`--container-qualify` alone. The fixed gate uses protected fixtures and locally
+`--hull-qualify` alone. The fixed gate uses protected fixtures and locally
 prepared images. Image pulls and builds require separate maintenance authorization.
 
 The gate uses bounded disposable resources and fixed protected programs. An
@@ -274,7 +274,7 @@ needs no credentials or delegated agent socket.
 tag=$(python3 -I network/agent_profile.py image toolchain development)
 podman build --pull=never --tag "$tag" --file network/guard-build.Containerfile network
 toolchain=$(podman image inspect --format '{{.Id}}' "$tag")
-SANDBOX_GUARD_TOOLCHAIN="$toolchain" bash tests/run-runtime.sh --guard
+HULL_GUARD_TOOLCHAIN="$toolchain" bash tests/run-runtime.sh --guard
 ```
 
 The test runner resolves a prepared toolchain to its immutable image ID before
@@ -328,7 +328,7 @@ acceptance. See docs/validation.md and tasks 1.6–1.8 and 4–7.
 ## Multiplex data protocol v2
 
 The only outside channel is the bootstrap's connected AF_UNIX stream FD 3. Both
-peers send and verify `SANDBOX-EGRESS\x00\x02` within 10 seconds. This is an
+peers send and verify `HULL-EGRESS\x00\x02` within 10 seconds. This is an
 identity/version check inside the operator-protected session transport, not a
 replacement for launcher policy/session readiness verification. A proxy accepts
 one channel for its lifetime. Lost channels require a new session.

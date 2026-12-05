@@ -3,7 +3,7 @@ set -euo pipefail
 [[ $(id -u) != 0 ]]
 # The image carries no caller identity: the numeric identity comes from launch.
 [[ $(id -u) == "$EXPECTED_UID" && $(id -g) == "$EXPECTED_GID" ]]
-[[ $HOME == /opencode-home && -n $USER ]]
+[[ $HOME == /hull-home && -n $USER ]]
 for tool in opencode openspec bash bwrap bzip2 curl diff file find gawk git grep jq less nano \
     patch podman ps python3 rg sed tar unzip xz zip; do command -v "$tool" >/dev/null; done
 [[ $(opencode --version) == 1.19.5 ]]

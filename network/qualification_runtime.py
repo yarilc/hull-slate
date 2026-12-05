@@ -225,7 +225,7 @@ for args in (['add', 'file'], ['-c', 'user.name=Synthetic', '-c', 'user.email=sy
              ['worktree', 'add', '-qb', 'fixture-branch', '/workspace/linked-worktree']):
     subprocess.run(['git', '-C', git_root, *args], check=True, capture_output=True)
 assert Path('/workspace/linked-worktree/file').read_text() == 'synthetic git state'
-assert os.environ['XDG_RUNTIME_DIR'] == '/tmp/sandbox-runtime'
+assert os.environ['XDG_RUNTIME_DIR'] == '/tmp/hull-runtime'
 assert libc.prctl(39, 0, 0, 0, 0) == 1
 print(json.dumps({'native_guard': 'passed', 'kernel': os.uname().release,
                   'pairs': ['stream', 'seqpacket'], 'new_unix_sockets': 'denied', 'connected_pair_autobind': 'allowed'}))

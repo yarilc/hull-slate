@@ -19,8 +19,8 @@ IMAGE = os.environ.get(profile_env("IMAGE"), AGENT_IMAGE)
 FIXTURE = Path(__file__).with_name('network_fixture.py')
 
 
-@unittest.skipUnless(os.environ.get('SANDBOX_RUNTIME_TESTS') == '1',
-                     'set SANDBOX_RUNTIME_TESTS=1 with a rootless engine')
+@unittest.skipUnless(os.environ.get('HULL_RUNTIME_TESTS') == '1',
+                     'set HULL_RUNTIME_TESTS=1 with a rootless engine')
 class NetworkFeasibility(unittest.TestCase):
     def command(self, *args, **kwargs):
         result = subprocess.run(['podman', *args], text=True, capture_output=True,
@@ -33,7 +33,7 @@ class NetworkFeasibility(unittest.TestCase):
         self.assertTrue(info['host']['security']['rootless'])
         self.assertEqual(info['host']['networkBackend'], 'netavark')
         with tempfile.TemporaryDirectory(prefix='egress-gate-',
-                                        dir=os.environ.get('SANDBOX_TEST_STATE_ROOT')) as native:
+                                        dir=os.environ.get('HULL_TEST_STATE_ROOT')) as native:
             root = Path(native)
             common = ['--userns=keep-id', '--user', f'{os.getuid()}:{os.getgid()}']
             sessions = []

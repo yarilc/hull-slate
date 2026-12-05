@@ -35,9 +35,9 @@ WINDOWS_SANDBOX_PATHS = (
     (WINDOWS_SANDBOX_STATE, 'The Windows sandbox state directory'),
 )
 # Set by the macOS or Windows host entry when host-backed persistence under
-# ${HOME}/.config/sandboxes is active. HOST_SANDBOX_DRVFS is set to '1' only
+# ${HOME}/.config/hull is active. HOST_SANDBOX_DRVFS is set to '1' only
 # after the Windows host verifies user-only NTFS ACLs and non-reparse-point
-# safety on %USERPROFILE%\.config\sandboxes.
+# safety on %USERPROFILE%\.config\hull.
 HOST_SANDBOX_DIR = 'WRAPPER_HOST_SANDBOX_DIR'
 HOST_SANDBOX_DRVFS = 'WRAPPER_HOST_SANDBOX_DRVFS'
 DRVFS_FSTYPES = frozenset({'drvfs', '9p'})
@@ -119,7 +119,7 @@ def absolute(value):
 
 
 def host_sandbox_dir(env=None):
-    """Return the active host sandbox data root (${HOME}/.config/sandboxes), or None."""
+    """Return the active host sandbox data root (${HOME}/.config/hull), or None."""
     env = os.environ if env is None else env
     raw = env.get(HOST_SANDBOX_DIR, '')
     if not raw:
@@ -421,7 +421,7 @@ def load(path, *, migrate=False):
     value = read_preferences(path)
     if saved_delegation(value) and not migrate:
         raise SetupError('The saved preferences enable host Podman delegation, which was removed; rerun '
-                         '--container-setup to migrate them. Sessions get a private container engine when '
+                         '--hull-setup to migrate them. Sessions get a private container engine when '
                          'the toolchain library holds images.')
     return validate(upgrade(value))
 
@@ -491,7 +491,7 @@ def runtime_environment(value, release, *, overrides=True):
 
 def writable_mounts(env, args=(), worktree=False, workspace=None):
     workspace = Path(workspace or Path.cwd()).resolve()
-    if worktree or '--container-git-worktree' in args:
+    if worktree or '--hull-git-worktree' in args:
         workspace = workspace.parent
     mounts = [workspace]
     state_name, config_name = PROFILE.env('STATE_DIR'), PROFILE.config_dir_env

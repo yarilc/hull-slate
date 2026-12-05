@@ -22,10 +22,10 @@ INPUTS = ('launcher/engine/Containerfile', 'launcher/engine/.containerignore', '
 SECCOMP = 'launcher/engine/seccomp.json'
 # Every session engine carries this label with its store path, for every wrapper:
 # the toolchain command finds the engines that use the shared library's store.
-STORE_LABEL = 'sandbox-engine.store'
+STORE_LABEL = 'hull-engine.store'
 # The launcher that owns an engine, as <pid>-<start time>: a later launch removes
 # engines whose launcher no longer runs (session-owned engine storage).
-OWNER_LABEL = 'sandbox-engine.owner'
+OWNER_LABEL = 'hull-engine.owner'
 # The engine runs as its image's unprivileged podman user, mapped to the caller,
 # so nested containers' root writes caller-owned files (design D4).
 USERNS = '--userns=keep-id:uid=1000,gid=1000'
@@ -33,17 +33,17 @@ USERNS = '--userns=keep-id:uid=1000,gid=1000'
 # engine's user namespace, never the caller (support-nested-systemd-containers,
 # design D1); every later process runs as ENGINE_USER.
 START_USER = '0:0'
-START_PROGRAM = '/usr/local/bin/sandbox-engine-start'
+START_PROGRAM = '/usr/local/bin/hull-engine-start'
 # The engine's cgroup delegation state: delegated, eligible or "ineligible: <reason>".
-CGROUP_PROGRAM = '/usr/local/bin/sandbox-engine-cgroup'
+CGROUP_PROGRAM = '/usr/local/bin/hull-engine-cgroup'
 ENGINE_USER = 'podman'
 # The engine's graph root lives below a neutral path (launcher/engine/storage.conf)
 # that no workspace mount at the same path can shadow.
-STORAGE = '/var/lib/sandbox-engine'
+STORAGE = '/var/lib/hull-engine'
 CA = '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem'
 # The engine image's skeleton root file system for nested probes, run with the
 # engine's /usr bound read-only (design D10).
-PROBE_ROOTFS = '/opt/sandbox-engine/probe-rootfs'
+PROBE_ROOTFS = '/opt/hull-engine/probe-rootfs'
 # Engine API readiness: the services start within a few seconds.
 READY_SECONDS = 30
 # The only change from the engine host's default profile: nested containers need

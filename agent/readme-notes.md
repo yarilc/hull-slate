@@ -1,13 +1,13 @@
 ## OpenCode session notes
 
 OpenCode can use `~/.agents` and `/etc/opencode` as optional read-only
-integrations. Set `OPENCODE_CONTAINER_AGENTS_DIR=1` or
-`OPENCODE_CONTAINER_SYSTEM_CONFIG=1` to enable the corresponding mount.
+integrations. Set `HULL_SLATE_AGENTS_DIR=1` or
+`HULL_SLATE_SYSTEM_CONFIG=1` to enable the corresponding mount.
 With a desktop Podman Machine, the guest supplies these paths. A missing
 opted-in directory stops the launch.
 
 Unrestricted sessions can forward credentials for one provider selected with
-`OPENCODE_CONTAINER_PROVIDER`. The default is `none`. Listed variables with
+`HULL_SLATE_PROVIDER`. The default is `none`. Listed variables with
 values in the launch environment are forwarded.
 
 | Provider | Variables |
@@ -31,9 +31,9 @@ show whether `registry.npmjs.org:443` was denied. To keep the plugin setup and
 installed packages in their own state, launch with:
 
 ```bash
-OPENCODE_CONTAINER_NETWORK=unrestricted \
-OPENCODE_CONTAINER_STATE_DIR="$HOME/.local/state/opencode-container-plugins" \
-  opencode-container
+HULL_SLATE_NETWORK=unrestricted \
+HULL_SLATE_STATE_DIR="$HOME/.local/state/hull-slate-plugins" \
+  hull-slate
 ```
 
 Authenticate separately in each isolated state. Plugins run with OpenCode's

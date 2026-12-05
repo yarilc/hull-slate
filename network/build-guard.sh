@@ -10,10 +10,10 @@ maintenance_name=$(profile_query env MAINTENANCE) || exit 1
 output_dir=$(realpath -e -- "$1")
 [[ -d $output_dir && -O $output_dir && -w $output_dir ]] || { printf 'Output must be an existing caller-owned writable native directory.\n' >&2; exit 1; }
 default_toolchain=$(profile_query image toolchain development) || exit 1
-toolchain=$(podman image inspect --format '{{.Id}}' "${SANDBOX_GUARD_TOOLCHAIN:-$default_toolchain}")
+toolchain=$(podman image inspect --format '{{.Id}}' "${HULL_GUARD_TOOLCHAIN:-$default_toolchain}")
 [[ $toolchain =~ ^(sha256:)?[a-f0-9]{64}$ ]] || { printf 'A prepared immutable toolchain image ID is required.\n' >&2; exit 1; }
 compiler_args=()
-compiler_cidfile=${SANDBOX_GUARD_SETUP_CIDFILE:-}
+compiler_cidfile=${HULL_GUARD_SETUP_CIDFILE:-}
 if [[ -n "$compiler_cidfile" ]]; then
     [[ "$compiler_cidfile" == "$output_dir/"* && ${compiler_cidfile#"$output_dir/"} =~ ^\.setup-guard\.[a-f0-9]{32}$ && ! -e "$compiler_cidfile" && ! -L "$compiler_cidfile" ]] \
         || { printf 'Invalid setup-owned compiler cidfile.\n' >&2; exit 1; }
@@ -46,14 +46,14 @@ podman run --rm "${compiler_args[@]}" --network=none --read-only --userns=keep-i
     --workdir /guard-input --env LC_ALL=C --env SOURCE_DATE_EPOCH=0 \
     "$toolchain" -std=c11 -O2 -static -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 \
     -fstack-protector-strong -fno-ident -Wl,--build-id=none \
-    -I /guard-input /guard-input/guard.c -o /guard-output/sandbox-egress-guard
-compiled="$build_dir/output/sandbox-egress-guard"
+    -I /guard-input /guard-input/guard.c -o /guard-output/hull-egress-guard
+compiled="$build_dir/output/hull-egress-guard"
 [[ -f "$compiled" && ! -L "$compiled" ]] || { printf 'Guard compiler did not produce a regular executable.\n' >&2; exit 1; }
 # Publish from a host-created file so the compiler mount's SELinux label stays in scratch storage.
 artifact=$(mktemp -- "$output_dir/.guard.XXXXXXXXXXXX")
 cp -- "$compiled" "$artifact"
 chmod 0555 -- "$artifact"
 "$artifact" --version
-mv -f -- "$artifact" "$output_dir/sandbox-egress-guard"
-(cd -- "$output_dir" && sha256sum sandbox-egress-guard > sandbox-egress-guard.sha256)
+mv -f -- "$artifact" "$output_dir/hull-egress-guard"
+(cd -- "$output_dir" && sha256sum hull-egress-guard > hull-egress-guard.sha256)
 printf 'Packaged guard with toolchain %s\n' "$toolchain" >&2

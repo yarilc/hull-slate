@@ -26,7 +26,7 @@ ENGINE_SECCOMP = 'launcher/engine/seccomp.json'
 # The engine's cgroup delegation state the gate measured (support-nested-systemd-containers):
 # recorded with the engine's checks; an ineligible engine is not a failure.
 ENGINE_CGROUP = re.compile(r'delegated|ineligible: [ -~]{1,200}')
-GUARD = 'sandbox-egress-guard'
+GUARD = 'hull-egress-guard'
 # Shared code plus the agent profile and provider policy. The wrapper name comes
 # from the profile, so ``code_files`` binds the profile that selected it.
 SHARED_CODE = ('network/control.py', 'network/platform_check.py', 'network/agent_profile.py', 'network/session.py',
@@ -64,7 +64,7 @@ def decode(data):
 
 
 STALE = ('missing or stale qualification for the current host, engine, code, policy '
-         'or agent budgets/lifetime; rerun --container-qualify or --container-setup')
+         'or agent budgets/lifetime; rerun --hull-qualify or --hull-setup')
 
 
 class MissingReport(PolicyError):

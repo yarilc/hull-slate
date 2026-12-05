@@ -19,35 +19,35 @@ Before image operations the wrapper SHALL privately create missing OpenCode conf
 - **AND** existing permissions, ownership, and credentials remain unchanged
 
 ### Requirement: Consistent effective HOME and XDG layout
-Sessions SHALL use `HOME=/opencode-home` with the four XDG bases below it. Without `OPENCODE_CONTAINER_STATE_DIR`, `/opencode-home` SHALL be an ephemeral tmpfs, and the caller's validated OpenCode directories at fixed native paths or the verified desktop paths SHALL be mounted at fixed paths below it; host `XDG_*_HOME` variables SHALL NOT relocate them. Other host HOME content MUST NOT become writable or be mounted implicitly.
+Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `HULL_SLATE_STATE_DIR`, `/hull-home` SHALL be an ephemeral tmpfs, and the caller's validated OpenCode directories at fixed native paths or the verified desktop paths SHALL be mounted at fixed paths below it; host `XDG_*_HOME` variables SHALL NOT relocate them. Other host HOME content MUST NOT become writable or be mounted implicitly.
 
 #### Scenario: Default layout with host state
-- **WHEN** a native Linux session starts without `OPENCODE_CONTAINER_STATE_DIR`
-- **THEN** `HOME` is `/opencode-home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `/opencode-home/.config`, `/opencode-home/.local/share`, `/opencode-home/.cache` and `/opencode-home/.local/state`
+- **WHEN** a native Linux session starts without `HULL_SLATE_STATE_DIR`
+- **THEN** `HOME` is `/hull-home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `/hull-home/.config`, `/hull-home/.local/share`, `/hull-home/.cache` and `/hull-home/.local/state`
 - **AND** the caller's fixed host OpenCode directories are mounted read/write at the `opencode` subdirectory of each base
-- **AND** files written elsewhere below `/opencode-home` do not survive the session
+- **AND** files written elsewhere below `/hull-home` do not survive the session
 
 #### Scenario: Nonstandard HOME and symlinked XDG base
 - **WHEN** the native Linux HOME is nonstandard and a fixed host OpenCode directory resolves through a symlink
-- **THEN** the physical validated OpenCode directories are mounted at the fixed destinations under `/opencode-home`
+- **THEN** the physical validated OpenCode directories are mounted at the fixed destinations under `/hull-home`
 
 #### Scenario: Host XDG variables are set
 - **WHEN** the native Linux host sets `XDG_CONFIG_HOME=/srv/config` and `XDG_DATA_HOME=/srv/data`
 - **THEN** the session still mounts `~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode` and `~/.local/state/opencode` below the caller's home, and nothing below `/srv` is created or mounted
 
 #### Scenario: Configuration directory override
-- **WHEN** `OPENCODE_CONTAINER_CONFIG_DIR` names a private absolute directory
-- **THEN** that directory is validated like the other state and mounted at `/opencode-home/.config/opencode`, while the data, cache and state directories keep their fixed paths
+- **WHEN** `HULL_SLATE_CONFIG_DIR` names a private absolute directory
+- **THEN** that directory is validated like the other state and mounted at `/hull-home/.config/opencode`, while the data, cache and state directories keep their fixed paths
 - **AND** a relative value fails before engine queries, naming the variable
 
 #### Scenario: Session names the effective configuration directory
-- **WHEN** any session starts, with or without a host `OPENCODE_CONTAINER_CONFIG_DIR`
-- **THEN** the session has `OPENCODE_CONTAINER_CONFIG_DIR=/opencode-home/.config/opencode` and the host value is not forwarded
+- **WHEN** any session starts, with or without a host `HULL_SLATE_CONFIG_DIR`
+- **THEN** the session has `HULL_SLATE_CONFIG_DIR=/hull-home/.config/opencode` and the host value is not forwarded
 
 #### Scenario: Shared state under the verified desktop root
 - **WHEN** a managed macOS or Windows session uses shared state and a verified host sandbox root
-- **THEN** the default configuration source is `<host_root>/opencode-container/config` and the OpenCode data, cache and state directories come from their existing XDG-relative paths under `<host_root>/shared`
-- **AND** the mount destinations retain the four OpenCode XDG paths under `/opencode-home`
+- **THEN** the default configuration source is `<host_root>/hull-slate/config` and the OpenCode data, cache and state directories come from their existing XDG-relative paths under `<host_root>/shared`
+- **AND** the mount destinations retain the four OpenCode XDG paths under `/hull-home`
 
 ### Requirement: Physical bind paths and integration boundaries
 The wrapper SHALL preserve physical absolute workspace and state bind sources, support spaces and commas without argument splitting, and start in the original physical working directory. Only the workspace, four OpenCode state directories, and explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts MUST be read-only.
@@ -69,7 +69,7 @@ The root filesystem SHALL remain read-only. Automatic read-only tmpfs provisioni
 - **THEN** `/tmp` is executable, nosuid/nodev, mode 1777, and limited to 512 MiB
 - **AND** `/var/tmp` is noexec, nosuid/nodev, mode 1777, and limited to 512 MiB
 - **AND** `/run` is noexec, nosuid/nodev, limited to 32 MiB and not writable by the session user
-- **AND** in shared-state mode `/opencode-home` is executable, nosuid/nodev, mode 1777, and limited to 512 MiB
+- **AND** in shared-state mode `/hull-home` is executable, nosuid/nodev, mode 1777, and limited to 512 MiB
 
 #### Scenario: Temporary lifetime and renderer startup
 - **WHEN** files are written to temporary mounts and the session ends
@@ -77,7 +77,7 @@ The root filesystem SHALL remain read-only. Automatic read-only tmpfs provisioni
 - **AND** interactive OpenTUI startup can extract and load its shared library from `/tmp`
 
 ### Requirement: Explicit environment allowlist without credential arguments
-The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, in unrestricted mode the proxy variables (`ALL_PROXY` included), OpenCode native variables, the mode's allowed credential and `OPENCODE_CONTAINER_ENV_VARS`, by name and out of engine arguments. Sessions SHALL set `USER`, `EDITOR=nano`, `VISUAL=nano` explicitly and never override disabled delegation. Restricted modes (`offline`, `mirror`, `provider`) SHALL forward no inherited proxy or CA variable.
+The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, in unrestricted mode the proxy variables (`ALL_PROXY` included), OpenCode native variables, the mode's allowed credential and `HULL_SLATE_ENV_VARS`, by name and out of engine arguments. Sessions SHALL set `USER`, `EDITOR=nano`, `VISUAL=nano` explicitly and never override disabled delegation. Restricted modes (`offline`, `mirror`, `provider`) SHALL forward no inherited proxy or CA variable.
 
 #### Scenario: Credential forwarding
 - **WHEN** a key of the selected provider, `OPENCODE_SERVER_PASSWORD`, a key of another provider and an unlisted variable are set
@@ -110,15 +110,15 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** inside the session `$HOME/.claude` does not exist
 
 ### Requirement: Optional integrations require exact opt-in
-`$HOME/.agents` SHALL be mounted read-only at `/opencode-home/.agents` only when `OPENCODE_CONTAINER_AGENTS_DIR` is exactly `1`. `/etc/opencode` SHALL be mounted read-only at `/etc/opencode` only when `OPENCODE_CONTAINER_SYSTEM_CONFIG` is exactly `1`. Any other value, including empty, `true` or `yes`, SHALL leave the directory unmounted. An opt-in whose directory does not exist SHALL stop with status 1 and name the variable and the path, before any engine query or state creation.
+`$HOME/.agents` SHALL be mounted read-only at `/hull-home/.agents` only when `HULL_SLATE_AGENTS_DIR` is exactly `1`. `/etc/opencode` SHALL be mounted read-only at `/etc/opencode` only when `HULL_SLATE_SYSTEM_CONFIG` is exactly `1`. Any other value, including empty, `true` or `yes`, SHALL leave the directory unmounted. An opt-in whose directory does not exist SHALL stop with status 1 and name the variable and the path, before any engine query or state creation.
 
 #### Scenario: Integration directories exist without opt-in
 - **WHEN** `$HOME/.agents` and `/etc/opencode` exist and neither variable is set
 - **THEN** neither directory is mounted
 
 #### Scenario: Exact opt-in
-- **WHEN** `OPENCODE_CONTAINER_AGENTS_DIR=1` and `OPENCODE_CONTAINER_SYSTEM_CONFIG=1` are set and both directories exist
-- **THEN** both are mounted read-only from their physical sources, at `/opencode-home/.agents` and `/etc/opencode`
+- **WHEN** `HULL_SLATE_AGENTS_DIR=1` and `HULL_SLATE_SYSTEM_CONFIG=1` are set and both directories exist
+- **THEN** both are mounted read-only from their physical sources, at `/hull-home/.agents` and `/etc/opencode`
 - **AND** a write attempt inside the session fails
 
 #### Scenario: Non-exact opt-in value
@@ -126,12 +126,12 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **THEN** the corresponding directory is not mounted and startup continues
 
 #### Scenario: Opt-in for a missing directory
-- **WHEN** `OPENCODE_CONTAINER_AGENTS_DIR=1` is set and `$HOME/.agents` does not exist
+- **WHEN** `HULL_SLATE_AGENTS_DIR=1` is set and `$HOME/.agents` does not exist
 - **THEN** the wrapper exits with status 1 naming the variable and the path
 - **AND** no engine query, state directory or image operation occurs
 
 ### Requirement: Provider credentials follow the selected provider
-`OPENCODE_CONTAINER_PROVIDER` SHALL select the single provider profile whose variables an unrestricted session forwards; accepted values are `anthropic`, `openai`, `google`, `openrouter`, `amazon-bedrock`, `azure`, `opencode` and `none`, the default when unset. Other profiles' variables, `GH_TOKEN` and `GITHUB_TOKEN` SHALL NOT be forwarded unless listed explicitly. Offline mode SHALL forward no provider variable; provider mode SHALL forward only the network profile's credential, and `OPENCODE_CONTAINER_ENV_VARS` SHALL NOT forward another policy profile's credential there.
+`HULL_SLATE_PROVIDER` SHALL select the single provider profile whose variables an unrestricted session forwards; accepted values are `anthropic`, `openai`, `google`, `openrouter`, `amazon-bedrock`, `azure`, `opencode` and `none`, the default when unset. Other profiles' variables, `GH_TOKEN` and `GITHUB_TOKEN` SHALL NOT be forwarded unless listed explicitly. Offline mode SHALL forward no provider variable; provider mode SHALL forward only the network profile's credential, and `HULL_SLATE_ENV_VARS` SHALL NOT forward another policy profile's credential there.
 
 #### Scenario: Profile variable sets
 - **WHEN** a provider value is selected
@@ -146,34 +146,34 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
   - `none`: no variable
 
 #### Scenario: Selected provider
-- **WHEN** `OPENCODE_CONTAINER_PROVIDER=anthropic` is set and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GH_TOKEN` are set on the host
+- **WHEN** `HULL_SLATE_PROVIDER=anthropic` is set and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GH_TOKEN` are set on the host
 - **THEN** only `ANTHROPIC_API_KEY` among them reaches the session, by name
 
 #### Scenario: Profile with several variables
-- **WHEN** `OPENCODE_CONTAINER_PROVIDER=amazon-bedrock` is set and some of its variables are set on the host
+- **WHEN** `HULL_SLATE_PROVIDER=amazon-bedrock` is set and some of its variables are set on the host
 - **THEN** each nonempty variable of that profile reaches the session by name and unset ones are omitted
 
 #### Scenario: No provider selected
-- **WHEN** `OPENCODE_CONTAINER_PROVIDER` is unset or `none`
+- **WHEN** `HULL_SLATE_PROVIDER` is unset or `none`
 - **THEN** no provider variable, `GH_TOKEN` or `GITHUB_TOKEN` reaches the session, and no notice is printed
 - **AND** credentials stored by `opencode auth login` in the mounted OpenCode data directory remain usable
 
 #### Scenario: Unsupported provider value
-- **WHEN** `OPENCODE_CONTAINER_PROVIDER` is empty, differs in case, or names an unsupported provider
+- **WHEN** `HULL_SLATE_PROVIDER` is empty, differs in case, or names an unsupported provider
 - **THEN** the wrapper exits with status 1 naming the variable and listing the accepted values, before any engine query or state creation
 
 #### Scenario: Restricted modes select the credential from the network profile
-- **WHEN** provider mode uses profile `openrouter-api` with `OPENCODE_CONTAINER_PROVIDER` unset, and `OPENROUTER_API_KEY` and `OPENAI_API_KEY` are set
+- **WHEN** provider mode uses profile `openrouter-api` with `HULL_SLATE_PROVIDER` unset, and `OPENROUTER_API_KEY` and `OPENAI_API_KEY` are set
 - **THEN** only `OPENROUTER_API_KEY` reaches the session, by name
 - **AND** `OPENAI_BASE_URL` is not forwarded in restricted modes
-- **AND** the same launch with `OPENCODE_CONTAINER_PROVIDER=openai` fails before engine queries, naming both settings
-- **AND** with `OPENCODE_CONTAINER_ENV_VARS=OPENAI_API_KEY` the name is skipped with a notice
+- **AND** the same launch with `HULL_SLATE_PROVIDER=openai` fails before engine queries, naming both settings
+- **AND** with `HULL_SLATE_ENV_VARS=OPENAI_API_KEY` the name is skipped with a notice
 
 ### Requirement: Operator-listed extra variables
-`OPENCODE_CONTAINER_ENV_VARS` SHALL accept whitespace-separated valid variable names (`[A-Za-z_][A-Za-z0-9_]*`), forwarding each nonempty value by name and failing with status 1 on invalid tokens before engine queries or state creation. Launcher-set names SHALL be skipped with one stderr notice each. Restricted modes (`offline`, `mirror`, `provider`) SHALL also reserve proxy, CA and protected optional-traffic names, and `provider` mode every other policy profile's credential.
+`HULL_SLATE_ENV_VARS` SHALL accept whitespace-separated valid variable names (`[A-Za-z_][A-Za-z0-9_]*`), forwarding each nonempty value by name and failing with status 1 on invalid tokens before engine queries or state creation. Launcher-set names SHALL be skipped with one stderr notice each. Restricted modes (`offline`, `mirror`, `provider`) SHALL also reserve proxy, CA and protected optional-traffic names, and `provider` mode every other policy profile's credential.
 
 #### Scenario: Extra names forwarded
-- **WHEN** `OPENCODE_CONTAINER_ENV_VARS="GH_TOKEN DATABASE_URL"` is set and both variables are nonempty
+- **WHEN** `HULL_SLATE_ENV_VARS="GH_TOKEN DATABASE_URL"` is set and both variables are nonempty
 - **THEN** both reach the session by name and their values are absent from engine arguments
 
 #### Scenario: Invalid name
@@ -186,28 +186,28 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** with delegation disabled the session still has `CONTAINER_HOST` unset
 
 #### Scenario: Restricted mode reserves network variables
-- **WHEN** offline, mirror or provider mode runs with `OPENCODE_CONTAINER_ENV_VARS="HTTPS_PROXY SSL_CERT_FILE OPENCODE_DISABLE_AUTOUPDATE"`
+- **WHEN** offline, mirror or provider mode runs with `HULL_SLATE_ENV_VARS="HTTPS_PROXY SSL_CERT_FILE OPENCODE_DISABLE_AUTOUPDATE"`
 - **THEN** the wrapper warns that each name is skipped, and the session keeps the helper, CA and protected values
 
 #### Scenario: Native variables from the Windows entry
-- **WHEN** a session starts from `opencode-container.ps1` with `$env:OPENCODE_CONFIG_CONTENT` set in PowerShell
-- **THEN** the session has no `OPENCODE_CONFIG_CONTENT` while `OPENCODE_CONTAINER_ENV_VARS` does not list it
-- **AND** with `$env:OPENCODE_CONTAINER_ENV_VARS = 'OPENCODE_CONFIG_CONTENT'` the session receives it by name, as on Linux
+- **WHEN** a session starts from `hull-slate.ps1` with `$env:OPENCODE_CONFIG_CONTENT` set in PowerShell
+- **THEN** the session has no `OPENCODE_CONFIG_CONTENT` while `HULL_SLATE_ENV_VARS` does not list it
+- **AND** with `$env:HULL_SLATE_ENV_VARS = 'OPENCODE_CONFIG_CONTENT'` the session receives it by name, as on Linux
 
 ### Requirement: Exposure controls are documented
-Wrapper help and the README SHALL list `OPENCODE_CONTAINER_PROVIDER` with its accepted values, `OPENCODE_CONTAINER_ENV_VARS`, `OPENCODE_CONTAINER_AGENTS_DIR` and `OPENCODE_CONTAINER_SYSTEM_CONFIG`. The README SHALL give the provider-to-variable table, state that `~/.claude` is never mounted, state that from the Windows entry OpenCode's native variables and the variables of `OPENCODE_CONTAINER_PROVIDER` reach a session only when `OPENCODE_CONTAINER_ENV_VARS` lists them, and describe the migration for users who relied on the earlier mounts and forwarding. Help SHALL remain free of engine queries and state creation.
+Wrapper help and the README SHALL list `HULL_SLATE_PROVIDER` with its accepted values, `HULL_SLATE_ENV_VARS`, `HULL_SLATE_AGENTS_DIR` and `HULL_SLATE_SYSTEM_CONFIG`. The README SHALL give the provider-to-variable table, state that `~/.claude` is never mounted, state that from the Windows entry OpenCode's native variables and the variables of `HULL_SLATE_PROVIDER` reach a session only when `HULL_SLATE_ENV_VARS` lists them, and describe the migration for users who relied on the earlier mounts and forwarding. Help SHALL remain free of engine queries and state creation.
 
 #### Scenario: Operator reads wrapper help
-- **WHEN** the operator runs `--container-help`
+- **WHEN** the operator runs `--hull-help`
 - **THEN** the output names the four variables and the accepted provider values
 - **AND** no engine query or state creation occurs
 
 #### Scenario: Operator reads about variables from Windows
 - **WHEN** the operator reads the README's Windows section
-- **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_PERMISSION`, `OPENCODE_SERVER_USERNAME`, `OPENCODE_SERVER_PASSWORD`, the `OPENCODE_DISABLE_*` controls and the provider variables need `OPENCODE_CONTAINER_ENV_VARS` there, and that path values must be distribution paths
+- **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_PERMISSION`, `OPENCODE_SERVER_USERNAME`, `OPENCODE_SERVER_PASSWORD`, the `OPENCODE_DISABLE_*` controls and the provider variables need `HULL_SLATE_ENV_VARS` there, and that path values must be distribution paths
 
 ### Requirement: Sessions have explicit resource budgets
-Every OpenCode and shell container SHALL be created with a memory limit, a CPU limit and a process limit for each budget whose cgroup v2 controller (`memory`, `cpu`, `pids`) the verified rootless engine delegates. The defaults SHALL be 6 GiB memory, 4 CPUs and 1024 processes. `OPENCODE_CONTAINER_MEMORY_LIMIT`, `OPENCODE_CONTAINER_CPU_LIMIT` and `OPENCODE_CONTAINER_PIDS_LIMIT` SHALL override them. Only an unset variable SHALL select its default; no value SHALL disable a budget, and only a missing controller SHALL leave it unenforced.
+Every OpenCode and shell container SHALL be created with a memory limit, a CPU limit and a process limit for each budget whose cgroup v2 controller (`memory`, `cpu`, `pids`) the verified rootless engine delegates. The defaults SHALL be 6 GiB memory, 4 CPUs and 1024 processes. `HULL_SLATE_MEMORY_LIMIT`, `HULL_SLATE_CPU_LIMIT` and `HULL_SLATE_PIDS_LIMIT` SHALL override them. Only an unset variable SHALL select its default; no value SHALL disable a budget, and only a missing controller SHALL leave it unenforced.
 
 #### Scenario: Accepted formats
 - **WHEN** the operator sets a budget variable
@@ -218,7 +218,7 @@ Every OpenCode and shell container SHALL be created with a memory limit, a CPU l
 - **THEN** the container is created with 6 GiB memory, 4 CPUs and 1024 processes
 
 #### Scenario: Operator overrides budgets
-- **WHEN** the operator sets `OPENCODE_CONTAINER_MEMORY_LIMIT=8g`, `OPENCODE_CONTAINER_CPU_LIMIT=1.5` and `OPENCODE_CONTAINER_PIDS_LIMIT=1024` on an engine delegating all three controllers
+- **WHEN** the operator sets `HULL_SLATE_MEMORY_LIMIT=8g`, `HULL_SLATE_CPU_LIMIT=1.5` and `HULL_SLATE_PIDS_LIMIT=1024` on an engine delegating all three controllers
 - **THEN** the container is created with exactly those limits
 
 #### Scenario: Invalid or unbounded budget value
@@ -254,11 +254,11 @@ Before starting the application, each launch SHALL inspect the created container
 - **AND** a process count beyond the process limit fails inside the session, unless the process budget is unenforced
 
 ### Requirement: Isolated persistent state option
-`OPENCODE_CONTAINER_STATE_DIR` SHALL select a private host directory mounted read/write as the persistent `/opencode-home`, replacing the shared state, or with `OPENCODE_CONTAINER_READONLY_STATE` read-only below an ephemeral home. The wrapper SHALL check it lexically (absolute, no colon, CR or LF) before engine queries, then create and validate it like shared state before image operations, without repairing permissions or importing credentials. Every child the launcher uses below it, and the CA mount parent, SHALL be resolved before creation, SHALL stay inside it and SHALL be private. It SHALL NOT overlap the workspace mount and SHALL conflict with a nonempty `OPENCODE_CONTAINER_CONFIG_DIR`; an empty value selects shared state.
+`HULL_SLATE_STATE_DIR` SHALL select a private host directory mounted read/write as the persistent `/hull-home`, replacing the shared state, or with `HULL_SLATE_READONLY_STATE` read-only below an ephemeral home. The wrapper SHALL check it lexically (absolute, no colon, CR or LF) before engine queries, then create and validate it like shared state before image operations, without repairing permissions or importing credentials. Every child the launcher uses below it, and the CA mount parent, SHALL be resolved before creation, SHALL stay inside it and SHALL be private. It SHALL NOT overlap the workspace mount and SHALL conflict with a nonempty `HULL_SLATE_CONFIG_DIR`; an empty value selects shared state.
 
 #### Scenario: Isolated state selected
-- **WHEN** `OPENCODE_CONTAINER_STATE_DIR` names a missing absolute directory
-- **THEN** the directory and its `.config/opencode`, `.local/share/opencode`, `.cache/opencode` and `.local/state/opencode` subdirectories are created privately and the directory is mounted at `/opencode-home`
+- **WHEN** `HULL_SLATE_STATE_DIR` names a missing absolute directory
+- **THEN** the directory and its `.config/opencode`, `.local/share/opencode`, `.cache/opencode` and `.local/state/opencode` subdirectories are created privately and the directory is mounted at `/hull-home`
 - **AND** the host XDG OpenCode directories are not mounted
 
 #### Scenario: Insecure or overlapping state directory
@@ -271,15 +271,15 @@ Before starting the application, each launch SHALL inspect the created container
 - **THEN** the wrapper exits with status 1 naming the path before any image operation
 
 #### Scenario: State persists
-- **WHEN** a file is written below `/opencode-home` in one session with the same state directory
+- **WHEN** a file is written below `/hull-home` in one session with the same state directory
 - **THEN** the next session with that directory sees it
 
 #### Scenario: Isolated state with a configuration override
-- **WHEN** both `OPENCODE_CONTAINER_STATE_DIR` and a nonempty `OPENCODE_CONTAINER_CONFIG_DIR` are set
+- **WHEN** both `HULL_SLATE_STATE_DIR` and a nonempty `HULL_SLATE_CONFIG_DIR` are set
 - **THEN** the wrapper exits with status 1 naming both variables, before any engine query or state creation
 
 #### Scenario: Empty value selects shared state
-- **WHEN** `OPENCODE_CONTAINER_STATE_DIR` is set to an empty value
+- **WHEN** `HULL_SLATE_STATE_DIR` is set to an empty value
 - **THEN** the session uses the shared state layout, as with an unset variable
 
 #### Scenario: Engine query fails
@@ -288,14 +288,14 @@ Before starting the application, each launch SHALL inspect the created container
 
 #### Scenario: Default isolated state under the verified desktop root
 - **WHEN** managed macOS or Windows setup selects isolated state with the default path
-- **THEN** setup resolves it as `<host_root>/opencode-container/state` and the launcher applies the existing private-child and workspace-overlap checks
+- **THEN** setup resolves it as `<host_root>/hull-slate/state` and the launcher applies the existing private-child and workspace-overlap checks
 
 ### Requirement: Hardening controls are documented
 Wrapper help and the README SHALL document the budget variables with defaults and accepted formats, the lifetime variable, the state directory option, the unsafe-workspace override with the refused directories, and that capabilities are dropped in every mode. They SHALL document the process rlimit fallback, its per-session scope, the condition under which it applies, and that memory and CPU have no fallback. They SHALL state that budgets and tmpfs sizes do not bound workspace or state storage growth. Help SHALL remain free of engine queries and state creation.
 
 #### Scenario: Operator reads wrapper help
-- **WHEN** the operator runs `--container-help`
-- **THEN** the output lists `OPENCODE_CONTAINER_MEMORY_LIMIT`, `OPENCODE_CONTAINER_CPU_LIMIT`, `OPENCODE_CONTAINER_PIDS_LIMIT`, `OPENCODE_CONTAINER_RUN_TIMEOUT`, `OPENCODE_CONTAINER_STATE_DIR` and `OPENCODE_CONTAINER_ALLOW_UNSAFE_WORKSPACE` with their defaults
+- **WHEN** the operator runs `--hull-help`
+- **THEN** the output lists `HULL_SLATE_MEMORY_LIMIT`, `HULL_SLATE_CPU_LIMIT`, `HULL_SLATE_PIDS_LIMIT`, `HULL_SLATE_RUN_TIMEOUT`, `HULL_SLATE_STATE_DIR` and `HULL_SLATE_ALLOW_UNSAFE_WORKSPACE` with their defaults
 - **AND** it states that capabilities are dropped and budgets do not limit persistent storage
 - **AND** no engine query or state creation occurs
 
@@ -338,7 +338,7 @@ Every OpenCode and shell container SHALL keep automatic read-only tmpfs provisio
 - **AND** no writable `/var/log` tmpfs or writable `/dev/shm` is introduced by automatic provisioning
 
 ### Requirement: Read-only persistent state
-With `OPENCODE_CONTAINER_READONLY_STATE` enabled (`1`, `true` or `yes`, any case), the configuration directory and the three shared OpenCode directories, shared or from the isolated home, SHALL be mounted read-only below the ephemeral home after physical-path, read and traverse checks. This mode SHALL NOT create state, require write permission or copy credentials. The isolated home itself SHALL NOT be mounted, and the read-only directories SHALL NOT be writable inputs of restricted preparation.
+With `HULL_SLATE_READONLY_STATE` enabled (`1`, `true` or `yes`, any case), the configuration directory and the three shared OpenCode directories, shared or from the isolated home, SHALL be mounted read-only below the ephemeral home after physical-path, read and traverse checks. This mode SHALL NOT create state, require write permission or copy credentials. The isolated home itself SHALL NOT be mounted, and the read-only directories SHALL NOT be writable inputs of restricted preparation.
 
 #### Scenario: Readable state without write access
 - **WHEN** read-only state is enabled and every state source is readable and traversable
@@ -349,7 +349,7 @@ With `OPENCODE_CONTAINER_READONLY_STATE` enabled (`1`, `true` or `yes`, any case
 - **THEN** startup fails before image operations and does not create or modify the source
 
 #### Scenario: Invalid switch value
-- **WHEN** `OPENCODE_CONTAINER_READONLY_STATE` is set to a value such as `2`
+- **WHEN** `HULL_SLATE_READONLY_STATE` is set to a value such as `2`
 - **THEN** the wrapper exits with status 1 naming the variable before engine queries
 
 ### Requirement: Only the systemd cgroup manager delegates controllers
@@ -457,7 +457,7 @@ On an enforcing SELinux engine the wrapper SHALL verify labels on workspace and 
 - **AND** confined containers read the staged bundle without relabeling the operator's original file, and the staged copy is removed at shutdown
 
 #### Scenario: Image build with host CA bundle on an SELinux engine
-- **WHEN** SELinux is enforcing and `--container-build`, an on-demand build, or setup's guard-toolchain build runs with host CA trust enabled
+- **WHEN** SELinux is enforcing and `--hull-build`, an on-demand build, or setup's guard-toolchain build runs with host CA trust enabled
 - **THEN** the build creates a private temporary stage directory, gives the empty directory the shared container label before writing the `0400` bundle copy, passes the staged copy as `id=build-ca`, and removes the stage directory afterwards
 - **AND** a failure to label the stage directory stops the build before invoking `podman build` and removes the stage directory
 

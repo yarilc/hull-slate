@@ -7,7 +7,7 @@
 # inherits that limit.
 set -eu
 usage() {
-    echo 'usage: sandbox-engine [port]' >&2
+    echo 'usage: hull-engine [port]' >&2
     exit 2
 }
 [ "$#" -le 1 ] || usage

@@ -120,7 +120,7 @@ if __name__ == '__main__':
         else:
             raise ValueError('invalid operation')
     except (OSError, ValueError, KeyError, TypeError, IndexError):
-        prefix = 'sandbox-egress: '
+        prefix = 'hull-egress: '
         if '__file__' in globals():
             # Host-side verification names the wrapper; the in-proxy probe has no profile.
             try:

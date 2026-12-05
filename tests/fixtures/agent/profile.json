@@ -6,6 +6,7 @@
   "env_prefix": "FIXTURE_AGENT",
   "label_namespace": "io.fixture-agent",
   "identifiers": ["fixture-agent"],
+  "harness": {"name": "Fixture Agent CLI", "vendor": "Example Fixture Vendor"},
   "images": {
     "agent": "localhost/fixture-agent",
     "proxy": "localhost/fixture-agent-egress",

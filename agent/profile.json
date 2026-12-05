@@ -1,24 +1,25 @@
 {
   "schema": 1,
-  "name": "opencode-container",
+  "name": "hull-slate",
   "display_name": "OpenCode",
-  "wrapper": "opencode-container.sh",
-  "env_prefix": "OPENCODE_CONTAINER",
-  "label_namespace": "io.opencode-container",
-  "identifiers": ["opencode", "anthropic", "openai", "openrouter"],
+  "wrapper": "hull-slate.sh",
+  "env_prefix": "HULL_SLATE",
+  "label_namespace": "io.hull-slate",
+  "identifiers": ["hull-slate", "hull_slate", "opencode", "anthropic", "openai", "openrouter"],
+  "harness": {"name": "OpenCode", "vendor": "the OpenCode project"},
   "images": {
-    "agent": "localhost/opencode-cli",
-    "proxy": "localhost/opencode-egress",
-    "toolchain": "localhost/opencode-guard-toolchain"
+    "agent": "localhost/hull-slate",
+    "proxy": "localhost/hull-slate-egress",
+    "toolchain": "localhost/hull-slate-guard-toolchain"
   },
   "install": {
-    "state_name": "opencode-egress"
+    "state_name": "hull-slate-egress"
   },
   "native": {
-    "home": "/opencode-home",
+    "home": "/hull-home",
     "command": "opencode",
-    "config_dir_env": "OPENCODE_CONTAINER_CONFIG_DIR",
-    "approval_bypass_env": "OPENCODE_CONTAINER_YOLO",
+    "config_dir_env": "HULL_SLATE_CONFIG_DIR",
+    "approval_bypass_env": "HULL_SLATE_YOLO",
     "config_home": ".config/opencode",
     "shared_dirs": [".local/share/opencode", ".cache/opencode", ".local/state/opencode"],
     "private_shared_dirs": true,

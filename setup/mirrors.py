@@ -21,9 +21,9 @@ import mirror_policy  # noqa: E402
 from mirror import Client, Rejected  # noqa: E402
 from policy import PolicyError, fields, revision  # noqa: E402
 
-LIBRARY = 'sandbox-mirrors'
-SELECTION = '.sandbox-mirrors.json'
-USAGE = 'usage: --container-mirror add <profile.json> | list | remove <name> | verify [<name>]'
+LIBRARY = 'hull-mirrors'
+SELECTION = '.hull-mirrors.json'
+USAGE = 'usage: --hull-mirror add <profile.json> | list | remove <name> | verify [<name>]'
 
 
 def library_path(env):

@@ -5,23 +5,23 @@
 #   1. sets the session's process limit after the port, before anything else,
 #      so that every later engine process inherits it;
 #   2. delegates the engine's own cgroup subtree to the engine user when the
-#      engine is eligible (sandbox-engine-cgroup), and fails otherwise;
+#      engine is eligible (hull-engine-cgroup), and fails otherwise;
 #   3. hands over: catatonit, as the engine user with only the engine's
 #      capabilities as ambient ones, runs the services. Through exec this
 #      process stays PID 1, and no root process remains.
 set -eu
 
-engine_cgroup=/usr/local/bin/sandbox-engine-cgroup
+engine_cgroup=/usr/local/bin/hull-engine-cgroup
 catatonit=/usr/libexec/podman/catatonit
-services=/usr/local/bin/sandbox-engine
+services=/usr/local/bin/hull-engine
 
 usage() {
-    echo 'usage: sandbox-engine-start [port [process limit]]' >&2
+    echo 'usage: hull-engine-start [port [process limit]]' >&2
     exit 2
 }
 
 fail() {
-    echo "sandbox-engine-start: $*" >&2
+    echo "hull-engine-start: $*" >&2
     exit 1
 }
 
@@ -39,7 +39,7 @@ if [ "$#" -eq 2 ]; then
 fi
 
 if [ "$(id -u)" != 0 ]; then
-    echo 'sandbox-engine-start: not started as root; nothing delegated' >&2
+    echo 'hull-engine-start: not started as root; nothing delegated' >&2
     exec "$catatonit" -- "$services" "$port"
 fi
 
@@ -73,7 +73,7 @@ case $state in
         [ "$state" = delegated ] || fail "the delegation did not take effect: $state"
         ;;
     'ineligible: '*)
-        echo "sandbox-engine-start: $state; nothing delegated" >&2
+        echo "hull-engine-start: $state; nothing delegated" >&2
         ;;
     *)
         fail "unexpected cgroup state: $state"
@@ -87,4 +87,4 @@ export HOME=/home/podman USER=podman LOGNAME=podman
 exec capsh --user=podman \
     --caps='cap_setuid,cap_setgid,cap_sys_chroot+eip' \
     --addamb=cap_setuid,cap_setgid,cap_sys_chroot \
-    -- -c 'exec "$1" -- "$2" "$3"' sandbox-engine-start "$catatonit" "$services" "$port"
+    -- -c 'exec "$1" -- "$2" "$3"' hull-engine-start "$catatonit" "$services" "$port"
