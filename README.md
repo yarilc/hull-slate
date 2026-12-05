@@ -3,7 +3,7 @@
 
 *Hardened Unprivileged Landlock Launcher for OpenCode.*
 
-> `hull-slate` is an independent project and is not affiliated with or endorsed by the OpenCode project. OpenCode is named only to identify the software this launcher runs.
+> `hull-slate` is an independent project and is not affiliated with or endorsed by Anomaly Innovations, Inc. or its affiliates. OpenCode is named only to identify the software this launcher runs.
 
 `hull-slate` runs `opencode` (OpenCode) inside a read-only, rootless Podman container with restricted networking (Landlock + seccomp), local qualification, resource budgets, a shared host toolchain library, optional dependency mirroring, and a private container engine for container-based tests.
 
