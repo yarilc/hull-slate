@@ -98,6 +98,14 @@ Each entry in `images` is either a digest-pinned registry reference (`"<ref>@sha
 - Images live in `.images` inside the library (shared across toolchains without duplication, keeping index and platform digests) and are checked offline against a temporary session engine.
 - Removing an image toolchain (or replacing one that drops an image) requires no session engine to be running; use `--hull-toolchain remove` so subordinate-ID layers are cleaned up properly (manual removal requires `podman unshare rm -rf`).
 
+#### Local images on macOS and Windows
+
+On macOS and Windows, `--hull-toolchain add` runs inside the dedicated `hull` machine. It looks for a recipe's local image in that machine's rootless engine, which its errors call the host engine.
+
+- **Where the image must be:** build or load the image in `hull`. An image in another Podman machine, such as `podman-machine-default`, or on the Mac or Windows itself, is not visible there, and `add` stops with `The host engine has no local image sha256:...`.
+- **Recovery:** build the image again in `hull`, which rewrites the recipe with the new image ID, then run `add` again.
+- **Kits that build the image:** because `hull` is stopped while no session uses it, a kit that builds the image starts and stops the machine through the machine lease, exactly as the wrappers do. See [Machine lease for host tools](macos.md#machine-lease-for-host-tools) on macOS and [Machine lease for host tools](windows.md#machine-lease-for-host-tools) on Windows.
+
 ## Container Tests & Session Container Engine
 
 Sessions never receive the host Podman socket (`HULL_SLATE_PODMAN=1` is refused). Instead, whenever the toolchain library holds at least one image, every session receives a **private, rootless Podman engine** reachable at `CONTAINER_HOST=tcp://127.0.0.1:2375` (also exported as `DOCKER_HOST` for tools such as Testcontainers). Without library images (or with `HULL_SLATE_TOOLCHAINS=0`), no engine starts and both variables stay unset.

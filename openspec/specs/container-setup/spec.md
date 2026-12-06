@@ -51,7 +51,7 @@ Advanced setup SHALL explain and collect network mode, provider authentication m
 
 ### Requirement: Optional authority requires deliberate selection
 
-Advanced setup SHALL explain and require explicit selection of unrestricted networking, permission bypass, worktree-parent exposure and host CA trust. Basic setup SHALL enable the existing OpenCode permission bypass, provide its CA trust choice and require selected-mode acknowledgement. Setup SHALL NOT offer host Podman delegation. Enabling the host launch service SHALL NOT implicitly grant its socket to the application.
+Advanced setup SHALL explain and require explicit selection of unrestricted networking, permission bypass, worktree-parent exposure and host CA trust. Basic setup SHALL enable the existing OpenCode permission bypass and provide its CA trust choice. Setup SHALL NOT offer host Podman delegation. Enabling the host launch service SHALL NOT implicitly grant its socket to the application.
 
 #### Scenario: Restricted networking and delegation conflict
 
@@ -313,31 +313,28 @@ Setup SHALL install the agent profile and its provider policy file together with
 - **WHEN** setup restores a previous installation after a failed update
 - **THEN** the restored profile, policy, code and qualification report belong to the same installation
 
-### Requirement: Provider residual exfiltration acknowledgement
-When provider mode is selected, setup SHALL show a residual-exfiltration notice naming allowed hosts before authentication questions and require explicit unstored acknowledgement. When mirror mode is selected, setup SHALL explain that approved upstreams can observe permitted request paths and timing and require explicit unstored acknowledgement. Declining either notice SHALL return to the network-mode choice without silently substituting another mode.
+### Requirement: Provider setup summary
+When setup selects provider networking, both workflows SHALL name the effective protected profile in the setup plan without asking for or recording a provider acknowledgement.
 
-#### Scenario: Operator acknowledges the notice
-- **WHEN** the operator selects provider mode and acknowledges the notice
-- **THEN** setup continues with the authentication question
-- **AND** the setup plan and saved preferences are otherwise unchanged
+#### Scenario: New installation or refresh
+- **WHEN** setup selects a default, explicit or saved provider profile
+- **THEN** the operator sees the profile used for remote inference during normal plan review
+- **AND** setup proceeds without a separate provider consent question
 
-#### Scenario: Operator declines the notice
-- **WHEN** the operator selects provider mode and declines the acknowledgement
-- **THEN** setup asks for the network mode again, with no mode silently substituted
-- **AND** no installation, image or state mutation has occurred
+### Requirement: Mirror upstream visibility acknowledgement
+On first use of mirror mode both workflows SHALL explain upstream visibility of request paths and timing and require explicit acceptance. They SHALL share the protected record across reruns and release changes, including records that also contain a legacy provider entry.
 
-#### Scenario: Rerun or non-provider mode
-- **WHEN** setup is rerun with saved provider mode, or offline or unrestricted mode is selected
-- **THEN** a provider selection asks for the acknowledgement again
-- **AND** offline and unrestricted selections do not show the provider notice
+#### Scenario: First use or legacy provider-only record
+- **WHEN** mirror mode is selected without a stored mirror acceptance
+- **THEN** setup asks the mirror question and records acceptance only after an explicit yes
 
-#### Scenario: Operator acknowledges the mirror notice
-- **WHEN** the operator selects mirror mode and acknowledges its visibility notice
-- **THEN** setup continues without authentication questions and records no acknowledgement flag
+#### Scenario: Operator declines
+- **WHEN** the operator declines the first mirror acknowledgement
+- **THEN** basic setup stops before preparation and advanced setup returns to network selection
 
-#### Scenario: Operator declines the mirror notice
-- **WHEN** the operator selects mirror mode and declines its acknowledgement
-- **THEN** setup asks for the network mode again before mutating installation, image or state resources
+#### Scenario: Existing mirror record
+- **WHEN** either workflow already recorded mirror acceptance
+- **THEN** setup skips the mirror question
 
 ### Requirement: Setup collects agent resource budgets and session lifetime
 Both workflows SHALL validate the budget answers using the launcher's rules and reprompt after an invalid answer. Advanced setup SHALL also ask for session lifetime and offer any saved budget and lifetime values. Basic setup SHALL use the normal lifetime default for the installation without asking. The plan SHALL show all four effective settings.

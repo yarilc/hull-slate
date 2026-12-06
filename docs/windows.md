@@ -41,6 +41,35 @@ icacls "%USERPROFILE%\.config\hull" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)
 
 Only paths strictly inside that host-verified root on a confirmed `drvfs`/`9p` mount are admitted without Linux POSIX mode bits; arbitrary `drvfs` paths and native Linux paths remain strictly `0700`. Workspaces still cannot overlap `%USERPROFILE%\.config\hull`, and each wrapper's state mounts stay isolated from `machine.json`, `preferences.json`, `shared\mirrors\`, `shared\toolchains\`, and sibling wrappers.
 
+### Machine lease for host tools
+
+A program that runs on Windows and needs the `hull` machine outside a sandbox session, such as a toolchain kit whose `build.ps1` builds a local image with `podman.exe machine ssh`, joins the same lease as the wrappers. The lease is a stable interface for such tools: a later change to it breaks them, so it changes only together with this description.
+
+- **Location:** `%LOCALAPPDATA%\hull\machines\<machine>\` and its `sessions\` folder, keyed by machine name (`hull` by default) and shared by every wrapper. No folder on the path is a reparse point, and the folders belong to you or to `Administrators`.
+- **Lifecycle lock:**
+  - Open `lifecycle.lock` with `FileMode.OpenOrCreate`, `FileAccess.ReadWrite` and `FileShare.None` to start or stop the machine.
+  - Hold it only for that transition, never while you use the machine: wrappers retry for about 10 seconds, then fail.
+- **Session lock:**
+  - Each user of the machine holds its own `sessions\<pid>-<guid>.lock` open for as long as it uses the machine. Open it with `FileMode.CreateNew`, `FileAccess.ReadWrite`, `FileShare.None` and `FileOptions.DeleteOnClose`. Any `*.lock` file in `sessions\` counts.
+  - A session file that another process can open with `FileShare.None` is stale and is deleted.
+- **Joining:**
+  1. Open the lifecycle lock.
+  2. Run `podman.exe machine list --format json`, stripping a trailing `*` (the default connection mark) from each `Name`.
+     - If another machine has `Running` or `Starting` set, stop with an error that names it and asks to stop it. Never stop it yourself.
+     - If the machine is missing, stop with an error that points to `--hull-install` or `--hull-setup`.
+  3. Create your session file.
+  4. Run `podman.exe machine start <machine>` when it is not running. "already running" is not an error.
+  5. Close the lifecycle lock.
+- **Leaving**, also after a failure or Ctrl+C:
+  1. Open the lifecycle lock.
+  2. Close your session file, and delete it if it remains.
+  3. When no other session file is held, run `podman.exe machine stop <machine>`. "already stopped" and "not running" are not errors; report other failures as a warning.
+  4. Close the lifecycle lock.
+- **Podman commands:** run every `podman.exe machine` command with standard input closed and without `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `DOCKER_HOST`. With a console on standard input, `podman.exe machine start` can wait for an answer about the default connection.
+- **Effect:**
+  - While your session file is open, a wrapper that exits leaves the machine running, and setup refuses to toggle its host CA import.
+  - If your console is closed, Windows releases the handle and deletes the file, and the next wrapper or tool to leave stops the machine.
+
 ## Install as a Managed Command (Recommended)
 
 From an interactive PowerShell window inside the checkout:

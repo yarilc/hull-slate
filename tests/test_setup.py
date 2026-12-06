@@ -131,7 +131,7 @@ elif args[:2]==['image','exists']:
     sys.exit(125 if os.environ.get('SETUP_TEST_FAIL')=='inspect' else 1 if os.environ.get('SETUP_TEST_MISSING')=='1' else 0)
 elif args[:2]==['image','inspect']:
     if '{{.Os}} {{.Architecture}}' in args:
-        print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + {'x86_64':'amd64','aarch64':'arm64'}[os.uname().machine]))
+        print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + 'amd64'))
     else:
         print(os.environ.get('SETUP_TEST_TAG_COUNT','1') if 'RepoTags' in args[-2] else 'sha256:'+'a'*64)
 elif args[0] in ('build','pull','tag','untag'):
@@ -208,8 +208,6 @@ class SetupTests(unittest.TestCase):
         value = self.value | changes
         result = [('Protected native installation directory', value['installation']),
                   ('Network mode', value['network'])]
-        if value['network'] == 'provider':
-            result += [('Acknowledge that allowed provider hosts', 'yes')]
         if value['network'] != 'offline':
             result += [('Authentication method', value['auth'])]
         result += [('State mode', 'isolated'), ('Private isolated state directory', str(self.base / 'state')),
@@ -319,7 +317,7 @@ class SetupTests(unittest.TestCase):
         label = 'Provider (' + ', '.join(methods) + ') []: '
         self.assertEqual([call.args[0] for call in answer.call_args_list], [label] * 3)
         self.assertEqual(printed.call_args_list.count(call('Choose one of: ' + ', '.join(methods))), 2)
-        acknowledge.assert_called_once()
+        acknowledge.assert_called_once_with('provider', Path(value['installation']))
 
     def test_basic_provider_question_uses_active_or_recovered_method_as_default(self):
         root, release = self.release()
@@ -458,26 +456,30 @@ class SetupTests(unittest.TestCase):
             with self.assertRaisesRegex(common.SetupError, 'WRAPPER_HOST_CA_TRUST'):
                 setup.resource_and_ca_questions(bad_value, advanced=False)
 
-    def test_acknowledgements_are_independent_and_shared_with_advanced_selection(self):
+    def test_legacy_acknowledgements_preserve_mirror_decisions(self):
         root = Path(self.value['installation'])
-        with patch.dict(os.environ, self.env, clear=True), patch('builtins.print'), \
-                patch.object(Path, 'cwd', return_value=self.workspace):
-            with patch.object(setup, 'yes', return_value=False):
-                self.assertFalse(setup.acknowledge_network('provider', root))
-            self.assertFalse(root.exists())
-            with patch.object(setup, 'yes', return_value=True):
-                self.assertTrue(setup.acknowledge_network('mirror', root))
-                self.assertEqual(setup.read_acknowledgements(root), {'mirror'})
-                self.assertTrue(setup.acknowledge_network('provider', root))
-            with patch.object(setup, 'yes', side_effect=AssertionError('accepted mode asked again')), \
-                    patch.object(setup, 'ask', return_value='provider'):
-                self.assertEqual(setup.choose_network('offline', root), 'provider')
-        self.assertEqual(setup.read_acknowledgements(root), {'provider', 'mirror'})
-        self.assertEqual((root / 'network-acknowledgements.json').stat().st_mode & 0o777, 0o600)
-        (root / 'unsafe').symlink_to(root / 'network-acknowledgements.json')
-        (root / 'unsafe').replace(root / 'network-acknowledgements.json')
+        root.mkdir(mode=0o700)
+        record = root / 'network-acknowledgements.json'
+        for saved in ([], ['provider'], ['mirror'], ['provider', 'mirror']):
+            with self.subTest(saved=saved):
+                record.write_text(json.dumps(saved))
+                record.chmod(0o600)
+                with patch.dict(os.environ, self.env, clear=True), patch('builtins.print'), \
+                        patch.object(Path, 'cwd', return_value=self.workspace), \
+                        patch.object(setup, 'yes', return_value=True) as confirm:
+                    self.assertTrue(setup.acknowledge_network('provider', root))
+                    confirm.assert_not_called()
+                    self.assertEqual(json.loads(record.read_text()), saved)
+                    self.assertTrue(setup.acknowledge_network('mirror', root))
+                    self.assertEqual(confirm.call_count, 0 if 'mirror' in saved else 1)
+                self.assertEqual(set(setup.read_acknowledgements(root)), set(saved) | {'mirror'})
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        (root / 'unsafe').symlink_to(record)
+        (root / 'unsafe').replace(record)
         with self.assertRaisesRegex(common.SetupError, 'must not be a symlink'):
             setup.read_acknowledgements(root)
+        with patch.object(setup, 'yes', side_effect=AssertionError('unexpected prompt')):
+            self.assertTrue(setup.acknowledge_network('provider', root))
 
     def questionnaire_output(self, inputs):
         answers, printed = iter(inputs), []
@@ -488,17 +490,14 @@ class SetupTests(unittest.TestCase):
         self.assertRaises(StopIteration, next, answers)
         return value, '\n'.join(printed)
 
-    def test_provider_residual_notice_requires_acknowledgement(self):
-        # Declining returns to the mode question; nothing is substituted or saved.
+    def test_provider_selection_proceeds_without_acknowledgement(self):
         value, output = self.questionnaire_output([
-            str(self.base / 'installed'), 'provider', 'no', 'offline', 'shared', '',
-            'no', 'no', '', '', '', '', 'no', str(self.bin / COMMAND), ''])
-        self.assertEqual(value['network'], 'offline')
-        self.assertEqual(output.count('Residual exfiltration:'), 1)
-        self.assertEqual(output.count('Network mode ['), 2)
-        self.assertIn('Provider mode not acknowledged', output)
-        for method, item in PROFILE.auth.items():
-            self.assertIn(method + ': ' + ', '.join(item['hosts']), output)
+            str(self.base / 'installed'), 'provider', '', 'shared', '', 'no', 'no', '', '', '', '', 'no',
+            str(self.bin / COMMAND), '', str(self.base / 'egress')])
+        self.assertEqual(value['network'], 'provider')
+        self.assertEqual(output.count('Network mode ['), 1)
+        self.assertNotIn('Acknowledge', output)
+        self.assertNotIn('foreign credentials', output)
         self.assertFalse([key for key in value if 'ack' in key])
         self.assertEqual(set(value), set(common.defaults()))
 
@@ -1536,6 +1535,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
                     self.assertEqual(managed[name('NETWORK_PROFILE')], profile)
                     self.assertTrue(any(f'Supply {CREDENTIAL}' in str(item.args)
                                         for item in printed.call_args_list))
+                self.assertEqual(printed.call_args_list.count(call('  Remote inference uses the ' + profile + ' provider profile.')), 1)
                 prompt.assert_called_once_with('Provider (' + ', '.join(PROFILE.auth) + f') [{PROVIDER_METHOD}]: ')
 
     # SELinux engines (support-enforcing-selinux-sessions, design D3 and D4) -----

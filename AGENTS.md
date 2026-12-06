@@ -22,7 +22,7 @@
 `test_windows_bootstrap.py`, `test_windows_enter.py`, `test_macos_launcher.py`,
 `guard_terminal_probe.py`,
 `tests/windows/shim_tests.ps1` and their fixtures) are copied unchanged from
-`hull-core` at tag `hull-ref-1`. Never edit them here, and never add
+`hull-core` at tag `hull-ref-2`. Never edit them here, and never add
 an agent identifier (`opencode`, `anthropic`, `openai`, `openrouter`) to them.
 The shared `setup/toolchains.py` manages the operator toolchain library,
 mounted read-only at `/toolchains`, and its read-only `.images` store.

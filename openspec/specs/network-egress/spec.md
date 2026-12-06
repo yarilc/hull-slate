@@ -564,12 +564,16 @@ Host-side guard probes run by preparation and qualification SHALL NOT depend on 
 - **WHEN** preparation or qualification runs with standard output or error attached to a socket
 - **THEN** the probe result is captured and relayed, and preparation proceeds as from a terminal
 
-### Requirement: Residual exfiltration disclosure
-Provider help, README and the network contract SHALL state that destination and SNI binding cannot distinguish the operator's credentials from attacker-supplied ones, so each allowed host can receive workspace data sent with a foreign API key or account. They SHALL name the hosts of each base profile, state that only offline mode removes the channel, and SHALL NOT present host reduction as preventing it.
+### Requirement: Provider access for remote inference
+For profiles with authentication methods the launcher help and README SHALL explain provider access for remote inference, list the approved hosts of each base profile and identify offline and mirror modes as lacking hosted model access. The network contract SHALL explain the scope of destination filtering within end-to-end TLS.
 
 #### Scenario: Operator reads the provider limits
-- **WHEN** an operator reads the provider help, README or network contract
-- **THEN** the foreign-credential channel is described for every allowed host of the selected profile, including `api.anthropic.com`, `api.openai.com`, `openrouter.ai` and the OpenCode Zen hosts
+- **WHEN** an operator reads the network contract
+- **THEN** it explains that the selected service receives prompts and selected context and that destination filtering does not enforce the account or request contents
+
+#### Scenario: Help follows the policy
+- **WHEN** the default policy lists multiple hosts for a profile
+- **THEN** help lists each of those hosts under that profile
 
 ### Requirement: Accurate provider identity documentation
 Provider help and the network contract SHALL distinguish CONNECT authorization, SNI binding of the initial and retried ClientHellos, and encrypted application routing. They SHALL state that matching SNI does not prove exclusive communication with the operator's provider account, and SHALL name uninspected TLS 1.2 renegotiation as an accepted limitation. Credential-injecting interception SHALL be described as unimplemented.

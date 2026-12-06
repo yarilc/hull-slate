@@ -1,5 +1,11 @@
 # Sandbox Alignment Acceptance
 
+## Provider setup guidance (hull-ref-2)
+
+The wrapper adopts reference commit `ec1c785eb454e9fe041475868368a9ccf3d6ccc6`. The reference copy, alignment and agent profile modules ran 50 tests with one skip and zero failures. The generated documentation, legacy-name scan and diff checks passed. The Rocky Linux PTY setup run against the updated shared inputs recorded 11 passed.
+
+The adoption checklist selected setup runtime, qualification, wrapper, default runtime and network. All five stopped before discovery because the session could not open the launch service socket. Runtime verification on a prepared host remains pending.
+
 ## Adoption of `hull-ref-1` (2026-12-05)
 
 Adopted `sandbox-ref-59` through `hull-ref-1`, commit `e4a84058fdcea5df4059d3fb49b1bbb5c6efb9dd`, and renamed the wrapper to `hull-slate` (workspace change `rename-to-hull`). The propagation tool updated the changed shared files and moved the manifest to `hull-ref-1` with the `hull-core` sibling. The README and six guides match the tag's rendered output with the new profile, which declares the OpenCode harness.
