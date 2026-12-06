@@ -28,7 +28,7 @@ After copying, the install SHALL run basic setup from the installed copy in the 
 - **THEN** the dedicated machine is initialized and started if needed, the machine installation is created from the installed copy, the machine stops when no other wrapper session is active, and the entry says to open a new PowerShell window and run `hull-slate` from a project directory
 
 #### Scenario: Setup declined after the copy
-- **WHEN** the user declines the first acknowledgement for the selected mode during basic setup
+- **WHEN** guest setup fails with status 1 after the installer has copied its files
 - **THEN** the install exits with status 1, the installed copy and the `PATH` entry remain, the dedicated machine stops if no other wrapper session is active, and the message names `hull-slate --hull-setup`
 
 ### Requirement: Command on the user PATH

@@ -118,9 +118,7 @@ class SetupWrapperTests(unittest.TestCase):
         value = self.value | changes
         result = [('Protected native installation directory', value['installation']),
                   ('Network mode', value['network'])]
-        if value['network'] == 'provider':
-            result += [('Acknowledge that allowed provider hosts', 'yes')]
-        elif value['network'] == 'mirror':
+        if value['network'] == 'mirror':
             result += [('Acknowledge that approved mirror upstreams', 'yes')]
         if value['network'] not in ('offline', 'mirror') and PROFILE.auth:
             result += [('Authentication method', value['auth'])]
@@ -214,9 +212,9 @@ class SetupWrapperTests(unittest.TestCase):
 
         code, output = pty_run(command + [json.dumps(request)], env, project,
                                [(self.PROVIDER_QUESTION + ' [opencode-zen]', ''),
-                                (self.PROVIDER_NOTICE, 'yes'), *questions])
+                                *questions])
         self.assertEqual(code, 0, output)
-        for line in ('Loaded portable wrapper preferences', 'protected profile: opencode-zen',
+        for line in ('Loaded portable wrapper preferences', 'Remote inference uses the opencode-zen provider profile.',
                      'Host CA trust (from Podman Machine setup): enabled.',
                      'enforced agent budgets: cpu, memory, pids', 'Sandbox: ready'):
             self.assertIn(line, output)
@@ -238,14 +236,14 @@ class SetupWrapperTests(unittest.TestCase):
         self.assertNotIn('ca_bundle', json.loads(saved))
         releases = set(current.parent.iterdir())
         record = installation / 'network-acknowledgements.json'
-        self.assertEqual(json.loads(record.read_text()), ['provider'])
+        self.assertFalse(record.exists())
 
         changed_budgets = [(self.PROVIDER_QUESTION + ' [opencode-zen]', 'openai'),
                            ('Agent memory limit', '7g'), ('Agent CPU limit', '1'), ('Agent process limit', '256')]
         code, output = pty_run(command + [json.dumps(request | {'fail_smoke': True})],
                                env, project, changed_budgets)
         self.assertEqual(code, 1, output)
-        for line in ('protected profile: openai-api', 'memory_limit: 7g', 'cpu_limit: 1', 'pids_limit: 256', 'synthetic candidate smoke failure'):
+        for line in ('Remote inference uses the openai-api provider profile.', 'memory_limit: 7g', 'cpu_limit: 1', 'pids_limit: 256', 'synthetic candidate smoke failure'):
             self.assertIn(line, output)
         self.assertNotIn(self.PROVIDER_NOTICE, output)
         self.assertEqual((installation / 'current').resolve(strict=True), current)
@@ -269,10 +267,10 @@ class SetupWrapperTests(unittest.TestCase):
                 install = home / '.local/lib' / PROFILE.name
                 code, output = pty_run(command, self.env | {'HOME': str(home)}, self.workspace,
                                        [(question, ''), (question, 'invalid-provider'), (question, method),
-                                        (self.PROVIDER_NOTICE, 'yes'), *self.BASIC_QUESTIONS])
+                                        *self.BASIC_QUESTIONS])
                 self.assertEqual(code, 0, output)
                 self.assertEqual(output.count('Choose one of:'), 2)
-                self.assertIn('protected profile: ' + policy, output)
+                self.assertIn('Remote inference uses the ' + policy + ' provider profile.', output)
                 self.assertIn('Authentication pending. Supply ' + credential, output)
                 saved = json.loads((install / 'current/setup.json').read_text())
                 self.assertEqual((saved['auth'], saved['memory_limit'], saved['cpu_limit'], saved['pids_limit']),

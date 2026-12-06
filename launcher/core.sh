@@ -198,10 +198,8 @@ EOF
   @P@_NETWORK_RUNTIME_DIR private native directory at its host path
   @P@_EGRESS_IMAGE    immutable proxy image ID or registry digest
 
-Provider mode allows only the hosts of the selected policy profile. Destination
-and SNI binding cannot tell your credentials from attacker-supplied ones, so
-each allowed host can receive workspace data sent with a foreign key or
-account. Offline mode starts without external access. Allowed hosts:
+Provider mode connects the harness to approved hosts for remote inference.
+Offline and mirror modes cannot reach a hosted model. Allowed hosts:
 "
         for item in "${AGENT_POLICY_HOSTS[@]}"; do
             hosts=${item#*=}

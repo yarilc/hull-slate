@@ -83,16 +83,6 @@ def current_release(root):
     return release
 
 
-def residual_notice():
-    """Disclose the foreign-credential channel of every provider profile."""
-    print('Residual exfiltration: provider mode binds each tunnel to an approved host, but it cannot tell your')
-    print('credentials from attacker-supplied ones. A prompt-injected agent can send workspace data to an allowed')
-    print('host using a foreign API key or account. Allowed hosts: '
-          + '; '.join(method + ': ' + ', '.join(item['hosts']) for method, item in PROFILE.auth.items()) + '.')
-    print('Offline mode starts without external access. See docs/network-contract.md (Residual exfiltration).')
-    print('Approved mirror upstreams also see allowed request paths and timing.')
-
-
 # Provider mode needs an authentication method; a profile without one offers
 # provider policy only when there are authentication methods.
 NETWORK_MODES = ('offline', 'mirror', *(('provider',) if PROFILE.auth else ()), 'unrestricted')
@@ -112,15 +102,10 @@ def read_acknowledgements(root):
 
 
 def acknowledge_network(mode, root):
-    if mode not in ('provider', 'mirror') or mode in read_acknowledgements(root):
+    if mode != 'mirror' or mode in read_acknowledgements(root):
         return True
-    if mode == 'provider':
-        residual_notice()
-        question = 'Acknowledge that allowed provider hosts can receive data sent with foreign credentials?'
-    else:
-        print('Approved dependency upstreams can see the request paths and timing in this mode.')
-        question = 'Acknowledge that approved mirror upstreams can see request paths and timing?'
-    if not yes(question):
+    print('Approved dependency upstreams can see the request paths and timing in this mode.')
+    if not yes('Acknowledge that approved mirror upstreams can see request paths and timing?'):
         return False
 
     # Record only under protected installation storage outside the current workspace.
@@ -260,9 +245,9 @@ def questionnaire(*, advanced=True):
         confirm_unrestricted(previous['network'] if old else '')
         value['network'] = 'unrestricted'
     elif PROFILE.auth:
-        print('offline: no external network; mirror: read-only approved dependencies; provider: approved CONNECT hosts '
-              'with initial and retried TLS SNI binding and the dependency mirror; unrestricted: ordinary network access.')
-        print('Provider mode rejects ECH/GREASE and unverifiable TLS names; encrypted Host/shared-service routing is not filtered.')
+        print('offline: no external network; mirror: approved read-only dependencies; '
+              'provider: remote inference through approved hosts and the dependency mirror; '
+              'unrestricted: ordinary network access.')
     else:
         print('offline: no external network; mirror: read-only approved dependencies; unrestricted: ordinary network access. '
               'The profile declares no authentication method, so provider mode is unavailable.')
@@ -1350,7 +1335,7 @@ def main(*, advanced=True):
             print('  macOS command: ' + macos_command() + ' (installed copy in ~/.local/lib/' + PROFILE.name
                   + '/current, written on the Mac after activation)')
         if value['network'] == 'provider':
-            print('  protected profile: ' + PROFILE.policy_profile(value['auth']))
+            print(f"  Remote inference uses the {PROFILE.policy_profile(value['auth'])} provider profile.")
         if value['network'] in ('mirror', 'provider'):
             print('  private egress runtime: ' + value['runtime_dir'])
         for name in ('runtime', 'engine', 'toolchain', 'proxy'):

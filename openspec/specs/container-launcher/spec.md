@@ -21,7 +21,7 @@ The wrapper SHALL consume only `--hull-build`, `--hull-shell`, `--hull-git-workt
 #### Scenario: Help describes the network contract
 - **WHEN** `--hull-help` is requested
 - **THEN** the output names `HULL_SLATE_NETWORK` with its four values (`offline`, `mirror`, `provider`, `unrestricted`) and the provider default, `HULL_SLATE_MAINTENANCE`, `HULL_SLATE_CONFIG_DIR`, the CA variables, `--hull-mirror` and `--hull-qualify`
-- **AND** it states the residual exfiltration limit of provider mode with each base profile's hosts and discloses mirror request visibility
+- **AND** it explains remote inference through each base profile's hosts and discloses mirror request visibility
 
 ### Requirement: Explicit image refresh and error handling
 `--hull-build` with OpenCode arguments SHALL rebuild the selected image, using the layer cache, before starting the selected session. Without OpenCode arguments (`--hull-shell` and `--hull-git-worktree` do not count) it SHALL validate every launch setting, build the image and exit without creating a container. Ordinary startup SHALL build only when image inspection returns missing-image status 1 and MUST stop on every other inspection error. Every image SHALL carry a `build-inputs-hash` label over its build inputs; ordinary startup SHALL refuse an image whose label differs, naming the rebuild command. Every build SHALL require exact `HULL_SLATE_MAINTENANCE=1`, or stop before any build or pull, and SHALL pull the exact base first, then run with `--pull=never` and the docker format, without a timeout. All modes except help MUST apply engine, delegation, restricted and state preflights before image operations.

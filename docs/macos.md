@@ -46,6 +46,34 @@ Guest-executed binaries and engine-internal storage stay on fast native Linux st
 - **Group-write prohibition:** the operator needs read/write access through each workspace share, **but the Mac directories used as mount roots must have group write disabled**. The launcher also rejects group or other write access on the machine SSH identity, machine configuration, `~/.config/hull`, `~/.local/state/hull`, local trust state, and their parent directories.
 - **Checkout & worktree layout:** keep the `hull-slate` checkout outside the entire writable project scope (and outside the project parent when using `--hull-git-worktree`). Share the parent directory containing both a Git worktree and its shared Git metadata in the same machine mount.
 
+### Machine lease for host tools
+
+A program that runs on the Mac and needs the `hull` machine outside a sandbox session, such as a toolchain kit that builds a local image with `podman machine ssh`, joins the same lease as the wrappers. The lease is a stable interface for such tools: a later change to it breaks them, so it changes only together with this description.
+
+- **Location:** `~/.local/state/hull/machines/<machine>/` and its `sessions/` directory, keyed by machine name (`hull` by default) and shared by every wrapper. Both directories are yours with mode `0700`. Their ancestors belong to you or root and are not group- or world-writable, and none of them is a symlink.
+- **Files:** `lifecycle.lock`, a private regular file (`0600`), serializes start and stop. Each user of the machine holds its own `sessions/<pid>-<random hex>.lock`, created exclusively with mode `0600`. Any `*.lock` file in `sessions/` counts.
+- **Locks:**
+  - Take an exclusive `flock` on `lifecycle.lock` only to start or stop the machine, never while you use it: wrappers wait for it without a timeout.
+  - Hold an exclusive `flock` (`LOCK_EX | LOCK_NB`) on your session file for as long as you use the machine.
+  - A session file that another process can lock is stale, and any participant may remove it while holding the lifecycle lock.
+- **Joining:**
+  1. Lock `lifecycle.lock`.
+  2. Run `podman machine list --format json`, stripping a trailing `*` (the default connection mark) from each `Name`.
+     - If another machine has `Running` or `Starting` set, stop with an error that names it and asks to stop it. Never stop it yourself.
+     - If the machine is missing, stop with an error that points to `--hull-setup`.
+  3. Create and lock your session file.
+  4. Run `podman machine start <machine>` when it is not running. "already running" is not an error.
+  5. Release the lifecycle lock.
+- **Leaving**, also after a failure or an interrupt:
+  1. Lock `lifecycle.lock`.
+  2. Remove and unlock your session file.
+  3. Remove the stale session files. When no session file is still locked, run `podman machine stop <machine>`. "already stopped" and "not running" are not errors; report other failures as a warning.
+  4. Release the lifecycle lock.
+- **Podman commands:** run every `podman machine` command with standard input closed (`/dev/null`) and without `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `DOCKER_HOST`. With a terminal on standard input, `podman machine start` can wait for an answer about the default connection.
+- **Effect:**
+  - While your session file is locked, a wrapper that exits leaves the machine running, and setup refuses to change its CA import or recreate it.
+  - If your program is killed, the kernel releases its lock, and the next wrapper or tool to leave stops the machine.
+
 ## Add `~/.local/bin` to `~/.zshrc`
 
 Guided setup installs the managed Mac command at `~/.local/bin/hull-slate` and never edits shell startup files. Add `~/.local/bin` to `~/.zshrc` (the default macOS shell) before running setup so the command works immediately afterwards:

@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `hull-core` at tag `hull-ref-1`
+It is copied unchanged from `hull-core` at tag `hull-ref-2`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -118,19 +118,11 @@ Host/authority, shared-service routing and provider forwarding remain opaque;
 this does not guarantee exclusive access to your provider account. Allowed
 services can still receive session data.
 
-Selecting provider mode prints a residual-exfiltration notice listing the hosts
-of each method (`anthropic: api.anthropic.com`; `openai: api.openai.com`;
-`openrouter: openrouter.ai`; `opencode-zen: opencode.ai`) and asks `Acknowledge that allowed provider hosts can
-receive data sent with foreign credentials? (yes/no)`. Destination binding cannot
-tell your credentials from attacker-supplied ones, so a prompt-injected agent can
-send workspace data to an allowed host with a foreign API key or account. Answering
-`no` returns to the network-mode question; no other mode is chosen for you. The acknowledgement is required on every setup run that selects provider mode
-and is not saved. Selecting `mirror` mode similarly prints a mirror visibility
-notice stating that approved upstreams can observe allowed request paths and
-timing and asks for an explicit unstored acknowledgement; declining returns to
-the network-mode question without substituting another mode. Only offline mode
-removes all external channels; see
-[Residual exfiltration](network-contract.md#limits).
+The setup plan names the provider profile used for remote inference.
+For the destinations allowed by each profile, see the README. Scripts that drive
+the setup prompts should omit the former provider acknowledgement answer.
+Both setup commands reuse the first mirror acknowledgement in the protected
+installation. Approved dependency upstreams can observe request paths and timing.
 
 The candidate image and protected release must both implement
 `tls-clienthello-sni-v2`, multiplex protocol `2` (`MUX_PROTOCOL=2`) and guard
@@ -307,7 +299,7 @@ The shared profile library is
 explicit profile JSON path from a protected location. Reviewed profiles live
 in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `hull-ref-1` with
+Refresh installations adopting `hull-ref-2` with
 `hull-slate --hull-advanced-setup` on Linux, WSL or macOS, or
 `hull-slate.ps1 --hull-advanced-setup` on Windows. To refresh the managed
 Windows command from a checkout, run `.\hull-slate.ps1 --hull-install`.
