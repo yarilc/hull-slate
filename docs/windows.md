@@ -136,7 +136,7 @@ Set variables with `$env:NAME = 'value'`:
 | `HULL_SLATE_WSL_USER` | User inside the distribution (default: resolved from the machine, typically `user`) |
 | `HULL_SLATE_WSL_INSTALLATION` | Absolute installation path in the distribution (if non-default) |
 
-The entry forwards valid `HULL_SLATE_*` variables (except `HULL_SLATE_WSL_*` and `HULL_SLATE_WINDOWS_*`), `HULL_SLATE_CONFIG_DIR` when it holds a Linux distribution path starting with `/` (Windows paths are skipped with a notice), and names listed in `HULL_SLATE_ENV_VARS`. It also forwards the declared credential variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`) when set in PowerShell (for example `$env:ANTHROPIC_API_KEY = '...'`). No other Windows environment variable is forwarded.
+The entry forwards valid `HULL_SLATE_*` variables (except `HULL_SLATE_WSL_*` and `HULL_SLATE_WINDOWS_*`), `HULL_SLATE_CONFIG_DIR` when it holds a Linux distribution path starting with `/` (Windows paths are skipped with a notice), and names listed in `HULL_SLATE_ENV_VARS`. This profile declares no provider credential variables. No other Windows environment variable is forwarded.
 
 ## Trusting a Host CA on Windows
 

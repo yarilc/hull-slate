@@ -49,10 +49,10 @@ Intentional differences are limited to per-agent files:
 
 | File | OpenCode value or behavior |
 | --- | --- |
-| `agent/profile.json` | Identity: `hull-slate`, prefix `HULL_SLATE`, labels `io.hull-slate.*`. Images: `localhost/hull-slate` (engine image derived as `localhost/hull-slate-engine`), `localhost/hull-slate-egress`, `localhost/hull-slate-guard-toolchain`. Runtime: home `/hull-home`, command `opencode`. State: configuration `.config/opencode` with override `HULL_SLATE_CONFIG_DIR`, plus shared `.local/share/opencode`, `.cache/opencode` and `.local/state/opencode`. Approval: `HULL_SLATE_YOLO`. Executable temporary storage (`native.exec_tmp`). Four API-key methods, offered in basic setup |
-| `agent/policies/default.json` | `anthropic-api`, `openai-api`, `openrouter-api` and `opencode-zen`, revision `opencode-2026-11-10-v1` |
+| `agent/profile.json` | Identity: `hull-slate`, prefix `HULL_SLATE`, labels `io.hull-slate.*`. Images: `localhost/hull-slate` (engine image derived as `localhost/hull-slate-engine`), `localhost/hull-slate-egress`, `localhost/hull-slate-guard-toolchain`. Runtime: home `/hull-home`, command `opencode`. State: configuration `.config/opencode` with override `HULL_SLATE_CONFIG_DIR`, plus shared `.local/share/opencode`, `.cache/opencode` and `.local/state/opencode`. Approval: `HULL_SLATE_YOLO`. Executable temporary storage (`native.exec_tmp`). Single `opencode` authentication method covering 32 fixed-host HTTPS providers ([docs/providers.md](providers.md)) |
+| `agent/policies/default.json` | Single `opencode` profile with 32 fixed HTTPS:443 destinations, revision `opencode-2026-12-06-v2` |
 | `hull-slate.sh`, `hull-slate.ps1` | Thin macOS, Linux and Windows dispatch entries with the same bytes as the reference |
-| `agent/launcher.sh` | OpenCode's data for the shared core: `AGENT_EXEC=/usr/local/bin/opencode`, executable temporary storage, one credential per policy profile, the fixed XDG bases, protected `OPENCODE_DISABLE_*=1` values in restricted sessions; hooks for `HULL_SLATE_PROVIDER`, the native variables, the read-only integrations, the YOLO permission and the help |
+| `agent/launcher.sh` | OpenCode's data for the shared core: `AGENT_EXEC=/usr/local/bin/opencode`, executable temporary storage, the single `opencode` policy profile (`AGENT_CREDENTIALS=(opencode=)`), the fixed XDG bases, protected `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1` in restricted sessions; hooks for `HULL_SLATE_PROVIDER` (provider and unrestricted modes), the v2 native variables (`OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT`, `OPENCODE_SERVER_PASSWORD`, plus unrestricted `OPENCODE_DISABLE_*`), `--standalone` on server-backed launches, the read-only integrations, the YOLO `OPENCODE_CONFIG_CONTENT` override and the help |
 | `Containerfile`, `.containerignore` | OpenCode image; copies `network/relay.py`, `network/mux.py` and `network/revisions.py` |
 | `tests/test_wrapper.py`, `test_setup_wrapper.py`, `test_setup_runtime.py`, `test_runtime.py`, `image-smoke.sh`, `test_network_runtime.py`, `network_tls_fixture.py`, `run-runtime.sh`, `test_image_pins.py`, `test_reference_copy.py` | OpenCode names, synthetic OpenAI-compatible Chat Completions fixture, provider host inventories |
 
@@ -78,10 +78,10 @@ host/LAN/metadata access or proxy administration access. Every agent
 container, in every mode, drops all capabilities, enables no-new-privileges
 and has verified memory, CPU and process budgets.
 
-The relay sets `NO_PROXY=localhost,127.0.0.1,::1`. OpenTUI and `opencode run
---attach` reach the local OpenCode server over loopback without the relay;
+The relay sets `NO_PROXY=localhost,127.0.0.1,::1`. OpenTUI reaches the private
+`--standalone` in-process OpenCode server over loopback without the relay;
 with an empty `NO_PROXY` that connection fails. Named Unix sockets and host
-services are unavailable. The OpenCode 1.19.5 TUI starts and renders under
+services are unavailable. The OpenCode 2.4.4 TUI starts and renders under
 these constraints. The image provides `bwrap` as a general tool.
 
 Restricted launches follow the Claude wrapper order:
@@ -100,22 +100,15 @@ Restricted launches follow the Claude wrapper order:
 13. owned create and start;
 14. `session.py stop` within the remaining shutdown budget.
 
-## Provider profiles
+## Provider profile
 
-| Profile | Destinations | Credential | Status |
+| Profile | Destinations | Authentication | Status |
 | --- | --- | --- | --- |
-| `anthropic-api` | `api.anthropic.com:443` | `ANTHROPIC_API_KEY` | Measured on 1.19.5 with a dummy key |
-| `openai-api` | `api.openai.com:443` | `OPENAI_API_KEY` | Measured on 1.19.5 with a dummy key |
-| `openrouter-api` | `openrouter.ai:443` | `OPENROUTER_API_KEY` | Measured on 1.19.5 with a dummy key |
-| `opencode-zen` | `opencode.ai:443` (Zen `https://opencode.ai/zen/v1`) | `OPENCODE_API_KEY` | Measured on 1.19.5 with a dummy key |
+| `opencode` | 32 fixed HTTPS:443 provider hosts (see [docs/providers.md](providers.md)) | `hull-slate auth login`, `HULL_SLATE_ENV_VARS`, or `HULL_SLATE_PROVIDER` | Verified against OpenCode `2.4.4` catalog and logging-proxy checks; live `opencode-zen` free model verified |
 
-In provider mode the profile selects the only forwarded credential.
-`HULL_SLATE_PROVIDER` must be unset, `none` or the matching provider,
-and `OPENAI_BASE_URL` is never forwarded. Offline and mirror sessions forward no provider
-variable. A key stored by `opencode auth login` also works, because the profile
-restricts hosts, not credential sources. Cloud providers, custom `baseURL`
-values, other gateways, local model servers and OAuth or browser-callback logins
-have no profile and are unsupported in restricted modes.
+Because the single `opencode` profile declares no fixed `credential_env`, no provider API key is reserved by another profile. In `provider` mode, `HULL_SLATE_PROVIDER` forwards the selected provider's API-key variables by name (`OPENAI_BASE_URL` is forwarded only in `unrestricted` mode), `HULL_SLATE_ENV_VARS` can forward any provider keys explicitly, and keys stored by `hull-slate auth login` work without environment forwarding. Offline and mirror sessions forward no provider variable.
+
+Operators who want single-host egress isolation can supply a narrower custom policy via `HULL_SLATE_NETWORK_POLICY`. Dynamic-host cloud providers (Bedrock, Azure, Vertex, SAP AI Core, Snowflake Cortex), browser-callback OAuth logins, and local inference servers have no base profile and are unsupported in restricted modes (see [docs/providers.md](providers.md)).
 
 ## Dependency mirror
 
@@ -140,22 +133,19 @@ response applies to discovery probes alone. Module downloads and checksum
 lookups still require an approved module prefix. Unknown workspace selections
 warn. Missing profiles suggested only by default toolchains are omitted silently.
 
-Restricted sessions set `OPENCODE_DISABLE_AUTOUPDATE`, `..._DEFAULT_PLUGINS`,
-`..._LSP_DOWNLOAD`, `..._MODELS_FETCH` and `..._SHARE` to `1` after
-forwarding and after the toolchain variables. A toolchain cannot set any
-`OPENCODE_` or provider variable: the launcher leaves it out with a warning.
-In 1.19.5, `OPENCODE_DISABLE_MODELS_FETCH` suppresses requests to
-`models.opencode.ai` and leaves the bundled catalog available.
-`OPENCODE_DISABLE_AUTOUPDATE` suppresses the startup update check even with
-`autoupdate: true`. Starting with 1.19.0, installation of updates requires
-an explicit action.
-`OPENCODE_DISABLE_DEFAULT_PLUGINS` skips built-in plugins and
-`OPENCODE_DISABLE_LSP_DOWNLOAD` blocks automatic LSP downloads.
-
-Session sharing was discontinued in 1.19.1. The wrapper still sets
-`OPENCODE_DISABLE_SHARE` for older releases. A background configuration
-dependency install and explicit `opencode upgrade` still contact
-`registry.npmjs.org`. The proxy denies both requests.
+Restricted sessions set `OPENCODE_DISABLE_AUTOUPDATE=1` and
+`OPENCODE_DISABLE_MODELS_FETCH=1` after forwarding and after the toolchain
+variables. A toolchain cannot set any `OPENCODE_` or provider variable: the
+launcher leaves it out with a warning. In 2.4.4, `OPENCODE_DISABLE_MODELS_FETCH`
+suppresses requests to `models.opencode.ai` and leaves the bundled catalog
+available, and `OPENCODE_DISABLE_AUTOUPDATE` suppresses startup update checks
+even with `autoupdate: true`. The earlier v1 toggles (`..._DEFAULT_PLUGINS`,
+`..._LSP_DOWNLOAD`, `..._SHARE`), `..._PERMISSION`, and `..._SERVER_USERNAME`
+were removed in OpenCode v2 and are not forwarded or set by `hull-slate`.
+`OPENCODE_DISABLE_FREE_MODELS` is forwarded by name in `unrestricted` sessions
+and left unforced in restricted sessions so `opencode-zen` free tiers stay
+available. Explicit `opencode upgrade` or configured plugin downloads target
+hosts outside the four profiles and are denied by the proxy.
 
 ## Limits
 

@@ -135,7 +135,6 @@ class SetupWrapperTests(unittest.TestCase):
 
     BASIC_QUESTIONS = [('Agent memory limit', ''), ('Agent CPU limit', ''),
                        ('Agent process limit', ''), ('Trust a host CA bundle', '')]
-    PROVIDER_QUESTION = 'Provider (' + ', '.join(PROFILE.auth) + ')'
     PROVIDER_NOTICE = 'Acknowledge that allowed provider hosts'
 
     def test_setup_entry_rejects_pipes_and_mixed_arguments_but_help_is_independent(self):
@@ -188,7 +187,7 @@ class SetupWrapperTests(unittest.TestCase):
         self.assertFalse(self.calls())
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_podman_machine_basic_setup_restores_opencode_zen_preferences_and_keeps_them_on_failed_smoke(self):
+    def test_podman_machine_basic_setup_restores_opencode_preferences_and_keeps_them_on_failed_smoke(self):
         installation = self.home / '.local/lib' / PROFILE.name
         project = self.workspace / 'worktree'
         project.mkdir()
@@ -198,7 +197,7 @@ class SetupWrapperTests(unittest.TestCase):
         wrapper_data.mkdir(mode=0o700)
         preferences = wrapper_data / 'preferences.json'
         preferences.write_text(json.dumps({
-            'schema_version': 1, 'wrapper': PROFILE.name, 'network': 'provider', 'auth': 'opencode-zen',
+            'schema_version': 1, 'wrapper': PROFILE.name, 'network': 'provider', 'auth': 'opencode',
             'state_mode': 'isolated', 'yolo': False, 'worktree': True, 'trust_ca': False,
             'memory_limit': '8g', 'cpu_limit': '3', 'pids_limit': '1024', 'run_timeout': '30',
         }))
@@ -206,25 +205,23 @@ class SetupWrapperTests(unittest.TestCase):
         bundle = self.base / 'guest-ca.crt'
         bundle.write_text('synthetic guest CA bundle')
         env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root), 'WRAPPER_HOST_CA_TRUST': '1'}
-        questions = self.BASIC_QUESTIONS[:-1]
+        questions = [q for q in self.BASIC_QUESTIONS if not q[0].startswith('Trust a host CA')]
         command = [sys.executable, '-I', '-c', HARNESS, str(ROOT)]
         request = {'op': 'basic', 'ca_bundle': str(bundle)}
 
-        code, output = pty_run(command + [json.dumps(request)], env, project,
-                               [(self.PROVIDER_QUESTION + ' [opencode-zen]', ''),
-                                *questions])
+        code, output = pty_run(command + [json.dumps(request)], env, project, questions)
         self.assertEqual(code, 0, output)
-        for line in ('Loaded portable wrapper preferences', 'Remote inference uses the opencode-zen provider profile.',
+        for line in ('Loaded portable wrapper preferences', 'Remote inference uses the opencode provider profile.',
                      'Host CA trust (from Podman Machine setup): enabled.',
                      'enforced agent budgets: cpu, memory, pids', 'Sandbox: ready'):
             self.assertIn(line, output)
-        for prompt in ('Authentication method', 'Trust a host CA bundle?', 'CA bundle file'):
+        for prompt in ('Provider (', 'Authentication method', 'Trust a host CA bundle?', 'CA bundle file'):
             self.assertNotIn(prompt, output)
         current = (installation / 'current').resolve(strict=True)
         setup_json = current / 'setup.json'
         settings = setup_json.read_bytes()
         value = json.loads(settings)
-        self.assertEqual((value['network'], value['auth']), ('provider', 'opencode-zen'))
+        self.assertEqual((value['network'], value['auth']), ('provider', 'opencode'))
         self.assertEqual(value['state_dir'], str(wrapper_data / 'state'))
         self.assertTrue(value['worktree'])
         self.assertTrue(value['yolo'])
@@ -232,18 +229,17 @@ class SetupWrapperTests(unittest.TestCase):
         self.assertEqual((value['memory_limit'], value['cpu_limit'], value['pids_limit']), ('6g', '4', '1024'))
         self.assertEqual((value['trust_ca'], value['ca_bundle']), (True, str(bundle)))
         saved = preferences.read_bytes()
-        self.assertEqual(json.loads(saved)['auth'], 'opencode-zen')
+        self.assertEqual(json.loads(saved)['auth'], 'opencode')
         self.assertNotIn('ca_bundle', json.loads(saved))
         releases = set(current.parent.iterdir())
         record = installation / 'network-acknowledgements.json'
         self.assertFalse(record.exists())
 
-        changed_budgets = [(self.PROVIDER_QUESTION + ' [opencode-zen]', 'openai'),
-                           ('Agent memory limit', '7g'), ('Agent CPU limit', '1'), ('Agent process limit', '256')]
+        changed_budgets = [('Agent memory limit', '7g'), ('Agent CPU limit', '1'), ('Agent process limit', '256')]
         code, output = pty_run(command + [json.dumps(request | {'fail_smoke': True})],
                                env, project, changed_budgets)
         self.assertEqual(code, 1, output)
-        for line in ('Remote inference uses the openai-api provider profile.', 'memory_limit: 7g', 'cpu_limit: 1', 'pids_limit: 256', 'synthetic candidate smoke failure'):
+        for line in ('Remote inference uses the opencode provider profile.', 'memory_limit: 7g', 'cpu_limit: 1', 'pids_limit: 256', 'synthetic candidate smoke failure'):
             self.assertIn(line, output)
         self.assertNotIn(self.PROVIDER_NOTICE, output)
         self.assertEqual((installation / 'current').resolve(strict=True), current)
@@ -251,30 +247,20 @@ class SetupWrapperTests(unittest.TestCase):
         self.assertEqual(setup_json.read_bytes(), settings)
         self.assertEqual(preferences.read_bytes(), saved)
 
-    def test_basic_provider_selection_requires_a_first_choice(self):
+    def test_basic_setup_selects_unified_opencode_profile_without_provider_question(self):
         command = [sys.executable, '-I', '-c', HARNESS, str(ROOT), json.dumps({'op': 'basic'})]
-        methods = (
-            ('anthropic', 'anthropic-api', 'ANTHROPIC_API_KEY'),
-            ('openai', 'openai-api', 'OPENAI_API_KEY'),
-            ('openrouter', 'openrouter-api', 'OPENROUTER_API_KEY'),
-            ('opencode-zen', 'opencode-zen', 'OPENCODE_API_KEY'),
-        )
-        question = 'Provider (anthropic, openai, openrouter, opencode-zen) []'
-        for method, policy, credential in methods:
-            with self.subTest(method=method):
-                home = self.base / method
-                home.mkdir(mode=0o700)
-                install = home / '.local/lib' / PROFILE.name
-                code, output = pty_run(command, self.env | {'HOME': str(home)}, self.workspace,
-                                       [(question, ''), (question, 'invalid-provider'), (question, method),
-                                        *self.BASIC_QUESTIONS])
-                self.assertEqual(code, 0, output)
-                self.assertEqual(output.count('Choose one of:'), 2)
-                self.assertIn('Remote inference uses the ' + policy + ' provider profile.', output)
-                self.assertIn('Authentication pending. Supply ' + credential, output)
-                saved = json.loads((install / 'current/setup.json').read_text())
-                self.assertEqual((saved['auth'], saved['memory_limit'], saved['cpu_limit'], saved['pids_limit']),
-                                 (method, '6g', '4', '1024'))
+        home = self.base / 'opencode-basic'
+        home.mkdir(mode=0o700)
+        install = home / '.local/lib' / PROFILE.name
+        code, output = pty_run(command, self.env | {'HOME': str(home)}, self.workspace, self.BASIC_QUESTIONS)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('Provider (', output)
+        self.assertIn('Remote inference uses the opencode provider profile.', output)
+        self.assertIn('Next authentication action:', output)
+        self.assertIn('auth login', output)
+        saved = json.loads((install / 'current/setup.json').read_text())
+        self.assertEqual((saved['auth'], saved['memory_limit'], saved['cpu_limit'], saved['pids_limit']),
+                         ('opencode', '6g', '4', '1024'))
 
     def test_pty_questionnaire_before_invalid_provider_runtime_and_missing_image(self):
         env = self.env | {name('NETWORK'): 'provider', 'SETUP_TEST_MISSING': '1',

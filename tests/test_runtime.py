@@ -535,20 +535,34 @@ bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true && echo BWRAP_OK
         result=subprocess.run([str(WRAPPER),'--version'],env=self.env,cwd=self.project,
                               capture_output=True,text=True,timeout=60)
         self.assert_success(result)
-        self.assertEqual(result.stdout.strip(),'1.19.5')
+        self.assertEqual(result.stdout.strip(),'opencode v2.4.4')
 
-    def resolved_permission(self, **env):
-        result=subprocess.run([str(WRAPPER),'debug','config'],env=self.env|{'OPENCODE_DISABLE_AUTOUPDATE':'1',
-                              'OPENCODE_DISABLE_MODELS_FETCH':'1','OPENCODE_DISABLE_DEFAULT_PLUGINS':'1'}|env,
+    def resolved_permissions(self, **env):
+        result=subprocess.run([str(WRAPPER),'debug','agents'],env=self.env|{'OPENCODE_DISABLE_AUTOUPDATE':'1',
+                              'OPENCODE_DISABLE_MODELS_FETCH':'1'}|env,
                               cwd=self.project,capture_output=True,text=True,timeout=120)
         self.assert_success(result)
         import json
-        return json.loads(result.stdout[result.stdout.index('{'):]).get('permission')
+        agents=json.loads(result.stdout[result.stdout.index('['):])
+        return next(a for a in agents if a['id']=='build')['permissions']
 
     def test_yolo_resolved_permission(self):
-        # The pinned OpenCode merges OPENCODE_PERMISSION into its resolved configuration.
-        self.assertEqual(self.resolved_permission(HULL_SLATE_YOLO='1'),{'*':'allow'})
-        self.assertNotEqual(self.resolved_permission(),{'*':'allow'})
+        # The pinned OpenCode merges OPENCODE_CONFIG_CONTENT permissions after user rules.
+        import json
+        cfg=self.project/'opencode.json'
+        cfg.write_text(json.dumps({'permissions':[
+            {'action':'read','resource':'*','effect':'ask'},
+            {'action':'shell','resource':'*','effect':'deny'},
+        ]}))
+        self.addCleanup(cfg.unlink, missing_ok=True)
+        allow={'action':'*','resource':'*','effect':'allow'}
+        deny={'action':'shell','resource':'*','effect':'deny'}
+        with_yolo=self.resolved_permissions(HULL_SLATE_YOLO='1')
+        without_yolo=self.resolved_permissions()
+        self.assertGreater(len(with_yolo) - 1 - with_yolo[::-1].index(allow),
+                           len(with_yolo) - 1 - with_yolo[::-1].index(deny))
+        self.assertLess(len(without_yolo) - 1 - without_yolo[::-1].index(allow),
+                        len(without_yolo) - 1 - without_yolo[::-1].index(deny))
 
     def owned_ids(self, all_states=False):
         # Sessions carry only the ownership label; the working directory names the workspace,
@@ -596,7 +610,7 @@ printf scratch > "$HOME/scratch"''',HULL_SLATE_READONLY_STATE='1')
 
     def test_opentui_renderer(self):
         env=self.env|{'TERM':'xterm-256color','OPENCODE_DISABLE_AUTOUPDATE':'1',
-                      'OPENCODE_DISABLE_DEFAULT_PLUGINS':'1','OPENCODE_DISABLE_MODELS_FETCH':'1'}
+                      'OPENCODE_DISABLE_MODELS_FETCH':'1'}
         master,slave=pty.openpty()
         import fcntl, struct
         fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',30,110,0,0))

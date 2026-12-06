@@ -131,31 +131,23 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** no engine query, state directory or image operation occurs
 
 ### Requirement: Provider credentials follow the selected provider
-`HULL_SLATE_PROVIDER` SHALL select the single provider profile whose variables an unrestricted session forwards; accepted values are `anthropic`, `openai`, `google`, `openrouter`, `amazon-bedrock`, `azure`, `opencode` and `none`, the default when unset. Other profiles' variables, `GH_TOKEN` and `GITHUB_TOKEN` SHALL NOT be forwarded unless listed explicitly. Offline mode SHALL forward no provider variable; provider mode SHALL forward only the network profile's credential, and `HULL_SLATE_ENV_VARS` SHALL NOT forward another policy profile's credential there.
+`HULL_SLATE_PROVIDER` SHALL optionally select one provider whose API-key variables a `provider` or `unrestricted` session forwards by name; accepted values SHALL include the supported fixed-host providers, `amazon-bedrock`, `azure`, and `none` (the default when unset). Unselected provider variables, `GH_TOKEN`, and `GITHUB_TOKEN` SHALL NOT be forwarded unless listed in `HULL_SLATE_ENV_VARS`. Offline and mirror modes SHALL forward no provider variable.
 
 #### Scenario: Profile variable sets
-- **WHEN** a provider value is selected
-- **THEN** the nonempty variables of exactly its set are forwarded by name:
-  - `anthropic`: `ANTHROPIC_API_KEY`
-  - `openai`: `OPENAI_API_KEY`, `OPENAI_BASE_URL`
-  - `google`: `GOOGLE_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY`
-  - `openrouter`: `OPENROUTER_API_KEY`
-  - `amazon-bedrock`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_BEARER_TOKEN_BEDROCK`
-  - `azure`: `AZURE_RESOURCE_NAME`, `AZURE_API_KEY`
-  - `opencode`: `OPENCODE_API_KEY`
-  - `none`: no variable
+- **WHEN** a supported `HULL_SLATE_PROVIDER` value is selected in `provider` or `unrestricted` mode
+- **THEN** the nonempty variables of that provider's documented set (as listed in `docs/providers.md`) are forwarded by name, with `OPENAI_BASE_URL` forwarded only in `unrestricted` mode and `none` forwarding no variable
 
 #### Scenario: Selected provider
-- **WHEN** `HULL_SLATE_PROVIDER=anthropic` is set and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GH_TOKEN` are set on the host
+- **WHEN** `HULL_SLATE_PROVIDER=anthropic` is set in `provider` or `unrestricted` mode and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `GH_TOKEN` are set on the host
 - **THEN** only `ANTHROPIC_API_KEY` among them reaches the session, by name
 
 #### Scenario: Profile with several variables
-- **WHEN** `HULL_SLATE_PROVIDER=amazon-bedrock` is set and some of its variables are set on the host
+- **WHEN** `HULL_SLATE_PROVIDER=amazon-bedrock` is set in `unrestricted` mode and some of its variables are set on the host
 - **THEN** each nonempty variable of that profile reaches the session by name and unset ones are omitted
 
 #### Scenario: No provider selected
 - **WHEN** `HULL_SLATE_PROVIDER` is unset or `none`
-- **THEN** no provider variable, `GH_TOKEN` or `GITHUB_TOKEN` reaches the session, and no notice is printed
+- **THEN** no provider variable, `GH_TOKEN`, or `GITHUB_TOKEN` reaches the session, and no notice is printed
 - **AND** credentials stored by `opencode auth login` in the mounted OpenCode data directory remain usable
 
 #### Scenario: Unsupported provider value
@@ -163,11 +155,8 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **THEN** the wrapper exits with status 1 naming the variable and listing the accepted values, before any engine query or state creation
 
 #### Scenario: Restricted modes select the credential from the network profile
-- **WHEN** provider mode uses profile `openrouter-api` with `HULL_SLATE_PROVIDER` unset, and `OPENROUTER_API_KEY` and `OPENAI_API_KEY` are set
-- **THEN** only `OPENROUTER_API_KEY` reaches the session, by name
-- **AND** `OPENAI_BASE_URL` is not forwarded in restricted modes
-- **AND** the same launch with `HULL_SLATE_PROVIDER=openai` fails before engine queries, naming both settings
-- **AND** with `HULL_SLATE_ENV_VARS=OPENAI_API_KEY` the name is skipped with a notice
+- **WHEN** `offline` or `mirror` mode runs with `HULL_SLATE_PROVIDER=openai` and `OPENAI_API_KEY` set on the host, or `provider` mode runs with `HULL_SLATE_PROVIDER=openai` and both `OPENAI_API_KEY` and `OPENAI_BASE_URL` set on the host
+- **THEN** `offline` and `mirror` modes forward no provider variable, and `provider` mode forwards `OPENAI_API_KEY` by name while omitting `OPENAI_BASE_URL`
 
 ### Requirement: Operator-listed extra variables
 `HULL_SLATE_ENV_VARS` SHALL accept whitespace-separated valid variable names (`[A-Za-z_][A-Za-z0-9_]*`), forwarding each nonempty value by name and failing with status 1 on invalid tokens before engine queries or state creation. Launcher-set names SHALL be skipped with one stderr notice each. Restricted modes (`offline`, `mirror`, `provider`) SHALL also reserve proxy, CA and protected optional-traffic names, and `provider` mode every other policy profile's credential.
@@ -195,16 +184,20 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** with `$env:HULL_SLATE_ENV_VARS = 'OPENCODE_CONFIG_CONTENT'` the session receives it by name, as on Linux
 
 ### Requirement: Exposure controls are documented
-Wrapper help and the README SHALL list `HULL_SLATE_PROVIDER` with its accepted values, `HULL_SLATE_ENV_VARS`, `HULL_SLATE_AGENTS_DIR` and `HULL_SLATE_SYSTEM_CONFIG`. The README SHALL give the provider-to-variable table, state that `~/.claude` is never mounted, state that from the Windows entry OpenCode's native variables and the variables of `HULL_SLATE_PROVIDER` reach a session only when `HULL_SLATE_ENV_VARS` lists them, and describe the migration for users who relied on the earlier mounts and forwarding. Help SHALL remain free of engine queries and state creation.
+Wrapper help, the README, and `docs/providers.md` SHALL document `HULL_SLATE_PROVIDER`, `HULL_SLATE_ENV_VARS`, `HULL_SLATE_AGENTS_DIR`, `HULL_SLATE_SYSTEM_CONFIG`, and the 32 supported providers with their enabled hosts. The documentation SHALL state that `~/.claude` is never mounted, and that from the Windows entry OpenCode's native variables and provider variables require `HULL_SLATE_ENV_VARS`. Help SHALL remain free of engine queries and state creation.
 
 #### Scenario: Operator reads wrapper help
 - **WHEN** the operator runs `--hull-help`
-- **THEN** the output names the four variables and the accepted provider values
+- **THEN** the output names the four variables, the accepted `HULL_SLATE_PROVIDER` values, and `docs/providers.md`
 - **AND** no engine query or state creation occurs
 
+#### Scenario: Operator reads the provider catalog
+- **WHEN** the operator opens `docs/providers.md`
+- **THEN** it lists every provider included in the `opencode` profile with its enabled HTTPS:443 host and credential variable, and documents why excluded providers (dynamic-host cloud, browser-callback OAuth, local servers) are outside the base profile
+
 #### Scenario: Operator reads about variables from Windows
-- **WHEN** the operator reads the README's Windows section
-- **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_PERMISSION`, `OPENCODE_SERVER_USERNAME`, `OPENCODE_SERVER_PASSWORD`, the `OPENCODE_DISABLE_*` controls and the provider variables need `HULL_SLATE_ENV_VARS` there, and that path values must be distribution paths
+- **WHEN** the operator reads the README's Windows section or session notes
+- **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT`, `OPENCODE_SERVER_PASSWORD`, the active `OPENCODE_DISABLE_*` controls, and provider variables need `HULL_SLATE_ENV_VARS` there, and that path values must be distribution paths
 
 ### Requirement: Sessions have explicit resource budgets
 Every OpenCode and shell container SHALL be created with a memory limit, a CPU limit and a process limit for each budget whose cgroup v2 controller (`memory`, `cpu`, `pids`) the verified rootless engine delegates. The defaults SHALL be 6 GiB memory, 4 CPUs and 1024 processes. `HULL_SLATE_MEMORY_LIMIT`, `HULL_SLATE_CPU_LIMIT` and `HULL_SLATE_PIDS_LIMIT` SHALL override them. Only an unset variable SHALL select its default; no value SHALL disable a budget, and only a missing controller SHALL leave it unenforced.

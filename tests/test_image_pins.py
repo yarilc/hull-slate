@@ -11,11 +11,14 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ('opencode-ai', '@fission-ai/openspec')
+PACKAGES = ('@fission-ai/openspec',)
 TOOLSET = ('bash', 'bubblewrap', 'bzip2', 'ca-certificates', 'coreutils', 'curl', 'diffutils',
            'file', 'findutils', 'gawk', 'git', 'grep', 'jq', 'less', 'nano', 'patch', 'podman',
            'procps', 'python3', 'ripgrep', 'sed', 'tar', 'unzip', 'util-linux', 'xz-utils', 'zip')
 VERSION = re.compile(r'\d+\.\d+\.\d+')
+ARTIFACT = re.compile(r'https://github\.com/anomalyco/opencode/releases/download/'
+                      r'v(\d+\.\d+\.\d+)/opencode-linux-(x64|arm64)\.tar\.gz')
+ARCH_TARGETS = {'AMD64': 'x64', 'ARM64': 'arm64'}
 
 
 def pins(recipe):
@@ -24,7 +27,7 @@ def pins(recipe):
     bases = [line.split()[1] for line in lines if line.startswith('FROM ')]
     if len(bases) != 1:
         raise ValueError('expected exactly one FROM line')
-    args = dict(re.findall(r'^ARG ([A-Z_]+)=(\S+)$', recipe, re.MULTILINE))
+    args = dict(re.findall(r'^ARG ([A-Z0-9_]+)=(\S+)$', recipe, re.MULTILINE))
     installs = []
     for line in lines:
         if 'npm install' in line or 'npm i ' in line:
@@ -46,6 +49,8 @@ def violations(recipe, tested_cli):
     base, args, installs = pins(recipe)
     if not re.fullmatch(r'[a-z0-9./:-]+@sha256:[a-f0-9]{64}', base):
         found.append('base image is not pinned by digest: ' + base)
+    if 'anomalyco/opencode' in base:
+        found.append('third-party OpenCode image is referenced: ' + base)
     seen = {}
     for spec in installs:
         name, _, version = spec.rpartition('@')
@@ -58,14 +63,33 @@ def violations(recipe, tested_cli):
     for package in PACKAGES:
         if package not in seen:
             found.append('required package is not installed with a pinned version: ' + package)
-    if 'anomalyco/opencode' in recipe:
-        found.append('third-party OpenCode image is referenced')
+    instructions = '\n'.join(line for line in recipe.splitlines() if not line.lstrip().startswith('#'))
+    if re.search(r'opencode\.ai/(?:v2/)?install|/releases/latest/', instructions):
+        found.append('opencode must not come from an unpinned install script or latest release URL')
+    cli = args.get('OPENCODE_VERSION', '')
+    if not VERSION.fullmatch(cli):
+        found.append('OPENCODE_VERSION is not an exact version: ' + (cli or '(missing)'))
+    for arch, expected_target in ARCH_TARGETS.items():
+        url = args.get('OPENCODE_URL_' + arch, '')
+        match = ARTIFACT.fullmatch(url)
+        if not match:
+            found.append(f'OPENCODE_URL_{arch} is not a recorded release archive: {url or "(missing)"}')
+        else:
+            if match[1] != cli:
+                found.append(f'OPENCODE_URL_{arch} version {match[1]} differs from OPENCODE_VERSION {cli}')
+            if match[2] != expected_target:
+                found.append(f'OPENCODE_URL_{arch} targets {match[2]}, expected {expected_target}')
+        if not re.fullmatch(r'[a-f0-9]{64}', args.get('OPENCODE_SHA256_' + arch, '')):
+            found.append(f'OPENCODE_SHA256_{arch} is not a SHA-256 value')
+        if f'$OPENCODE_URL_{arch}' not in instructions or f'$OPENCODE_SHA256_{arch}' not in instructions:
+            found.append(f'the {arch} archive is not used by the install step')
+    if 'sha256sum --check --strict' not in instructions:
+        found.append('the opencode archive is not verified with sha256sum --check --strict')
     apt = re.search(r'apt-get\b[^&]*?\binstall\b[^&]*', recipe.replace('\\\n', ' '))
     listed = set(apt[0].split()) if apt else set()
     for tool in TOOLSET:
         if tool not in listed:
             found.append('toolset package is missing: ' + tool)
-    cli = args.get('OPENCODE_VERSION')
     tested = re.match(r'(\d+\.\d+\.\d+)\b', tested_cli)
     if not tested or tested[1] != cli:
         found.append(f'pinned CLI {cli or "(none)"} differs from policy tested.cli {tested_cli!r}')
@@ -127,6 +151,31 @@ def workdir_violations(recipe):
     return found
 
 
+ARTIFACT_CA = '/tmp/opencode-install/ca.pem'
+
+
+def artifact_violations(recipe):
+    """The OpenCode download verifies TLS against image roots plus the optional build-ca secret."""
+    text = recipe.replace('\\\n', ' ')
+    found = []
+    step = next((line for line in text.splitlines() if line.startswith('RUN') and '$opencode_url' in line), '')
+    if not re.search(r'^RUN --mount=type=secret,id=build-ca,required=false\b', step):
+        found.append('artifact step lacks the optional build-ca secret mount')
+    if 'cat /etc/ssl/certs/ca-certificates.crt > ' + ARTIFACT_CA not in step:
+        found.append('artifact CA bundle does not start from the image roots')
+    if 'cat /run/secrets/build-ca >> ' + ARTIFACT_CA not in step:
+        found.append('build-ca secret is not appended to the artifact CA bundle')
+    if not re.search(r'\bcurl\b[^&]*--cacert ' + re.escape(ARTIFACT_CA), step):
+        found.append('opencode download does not verify against the artifact CA bundle')
+    if re.search(r'\bcurl\b[^&]*(?:--insecure|\s-k\b)', step):
+        found.append('opencode download disables TLS verification')
+    if 'sha256sum --check --strict' not in step:
+        found.append('opencode archive is not verified with its recorded SHA-256')
+    if 'rm -rf /tmp/opencode-install' not in step:
+        found.append('artifact CA bundle is not removed in the step that creates it')
+    return found
+
+
 class ImagePinTests(unittest.TestCase):
     def setUp(self):
         self.recipe = (ROOT / 'Containerfile').read_text()
@@ -140,18 +189,33 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(args['OPENCODE_VERSION'], self.tested_cli.split()[0])
 
     def test_mutated_recipes_are_rejected(self):
+        _, args, _ = pins(self.recipe)
         digest = re.search(r'@sha256:[a-f0-9]{64}', self.recipe)
         cases = {
             'tag-only base': self.recipe.replace(digest[0], '') if digest else self.recipe,
             'latest package': self.recipe.replace('"@fission-ai/openspec@${OPENSPEC_VERSION}"',
                                                   '@fission-ai/openspec@latest'),
-            'unversioned package': self.recipe.replace('"opencode-ai@${OPENCODE_VERSION}"', 'opencode-ai'),
-            'version range': self.recipe.replace('ARG OPENSPEC_VERSION=2.0.0', 'ARG OPENSPEC_VERSION=^2.0.0'),
-            'missing package': self.recipe.replace('"opencode-ai@${OPENCODE_VERSION}" \\\n', ''),
+            'unversioned package': self.recipe.replace('"@fission-ai/openspec@${OPENSPEC_VERSION}"',
+                                                       '@fission-ai/openspec'),
+            'version range': self.recipe.replace('ARG OPENSPEC_VERSION=2.3.0', 'ARG OPENSPEC_VERSION=^2.3.0'),
+            'missing package': self.recipe.replace('        "@fission-ai/openspec@${OPENSPEC_VERSION}" \\\n', ''),
             'third-party image': self.recipe.replace('docker.io/library/node:22-bookworm-slim',
                                                      'ghcr.io/anomalyco/opencode'),
+            'install script': self.recipe.replace('# Install the recorded official OpenCode',
+                                                  'RUN curl -fsSL https://opencode.ai/v2/install | bash\n# Install the recorded official OpenCode'),
+            'latest release url': self.recipe.replace(
+                args['OPENCODE_URL_AMD64'],
+                'https://github.com/anomalyco/opencode/releases/latest/download/opencode-linux-x64.tar.gz'),
+            'missing checksum': self.recipe.replace('ARG OPENCODE_SHA256_ARM64=' + args['OPENCODE_SHA256_ARM64'],
+                                                    'ARG OPENCODE_SHA256_ARM64='),
+            'malformed checksum': self.recipe.replace(args['OPENCODE_SHA256_AMD64'], args['OPENCODE_SHA256_AMD64'][:32]),
+            'missing architecture': self.recipe.replace('ARG OPENCODE_URL_ARM64=' + args['OPENCODE_URL_ARM64'] + '\n', ''),
+            'wrong architecture url': self.recipe.replace(args['OPENCODE_URL_ARM64'], args['OPENCODE_URL_AMD64']),
+            'url version mismatch': self.recipe.replace('ARG OPENCODE_VERSION=2.4.4', 'ARG OPENCODE_VERSION=2.4.5'),
+            'no checksum verification': self.recipe.replace('sha256sum --check --strict -', 'cat >/dev/null'),
             'missing toolset package': self.recipe.replace('        nano \\\n', ''),
-            'diverging cli': self.recipe.replace('ARG OPENCODE_VERSION=1.19.5', 'ARG OPENCODE_VERSION=1.19.6'),
+            'diverging cli': self.recipe.replace('ARG OPENCODE_VERSION=2.4.4', 'ARG OPENCODE_VERSION=2.4.5').replace(
+                '/download/v2.4.4/', '/download/v2.4.5/'),
         }
         for name, recipe in cases.items():
             with self.subTest(name=name):
@@ -159,8 +223,23 @@ class ImagePinTests(unittest.TestCase):
                 self.assertTrue(violations(recipe, self.tested_cli))
         message = violations(cases['diverging cli'], self.tested_cli)
         self.assertEqual(len(message), 1)
-        self.assertIn('1.19.6', message[0])
-        self.assertIn('1.19.5', message[0])
+        self.assertIn('2.4.5', message[0])
+        self.assertIn('2.4.4', message[0])
+
+    def test_artifact_download_honors_the_optional_host_ca(self):
+        self.assertEqual(artifact_violations(self.recipe), [])
+        cases = {
+            'secret mount dropped': self.recipe.replace(
+                'RUN --mount=type=secret,id=build-ca,required=false \\\n    case', 'RUN case'),
+            'no cacert': self.recipe.replace('--cacert ' + ARTIFACT_CA + ' ', ''),
+            'insecure': self.recipe.replace('curl --fail', 'curl --insecure --fail'),
+            'secret not appended': self.recipe.replace('cat /run/secrets/build-ca >> ' + ARTIFACT_CA, 'true'),
+            'bundle kept': self.recipe.replace('    && rm -rf /tmp/opencode-install \\\n', ''),
+        }
+        for name, recipe in cases.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(recipe, self.recipe)
+                self.assertTrue(artifact_violations(recipe))
 
     def test_workdir_exists_in_the_image(self):
         self.assertEqual(workdir_violations(self.recipe), [])

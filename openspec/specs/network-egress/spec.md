@@ -89,20 +89,20 @@ Restricted sessions SHALL admit native Linux and Linux guest installations on ma
 - **AND** a policy denial stops preparation without disabling modules, relabeling or adding privileges
 
 ### Requirement: OpenCode local services and tools under the outer boundary
-OpenTUI, the local OpenCode server, LSP servers, formatters, plugins and local MCP servers SHALL run under the guard in offline, mirror and provider modes. Their communication SHALL be limited to own-loopback TCP, pipes and connected socket pairs. A component needing a named Unix socket, host service or unapproved endpoint SHALL fail with documented guidance. OpenCode permissions and YOLO SHALL NOT broaden or weaken the guard.
+OpenTUI, the local OpenCode server, LSP servers, formatters, plugins, and local MCP servers SHALL run under the guard in offline, mirror, and provider modes, limited to own-loopback TCP, pipes, and connected socket pairs. A component needing a named Unix socket, host service, or unapproved endpoint SHALL fail with documented guidance. OpenCode permissions and YOLO SHALL NOT broaden or weaken the guard.
 
 #### Scenario: Interactive session in a restricted mode
-- **WHEN** OpenTUI starts in a PTY in offline, mirror or provider mode, connects to its local server and quits
+- **WHEN** OpenTUI starts in a PTY in offline, mirror, or provider mode, connects to its local server, and quits
 - **THEN** the interface renders and exits cleanly, with the server reached over loopback without the relay
 
 #### Scenario: Component needs an unavailable transport
-- **WHEN** an LSP server, plugin or local MCP server requires a named Unix socket, a host service or an unapproved remote host
+- **WHEN** an LSP server, plugin, or local MCP server requires a named Unix socket, a host service, or an unapproved remote host
 - **THEN** that component fails while the session and its outer restrictions stay unchanged
 - **AND** the README and the validation record name the component and the failure
 
 #### Scenario: Permission bypass enabled
-- **WHEN** `HULL_SLATE_YOLO` or `OPENCODE_PERMISSION` allows every tool
-- **THEN** the outer guard, network and proxy restrictions remain unchanged
+- **WHEN** `HULL_SLATE_YOLO` or `OPENCODE_CONFIG_CONTENT` allows every tool
+- **THEN** the outer guard, network, and proxy restrictions remain unchanged
 
 ### Requirement: External Unix endpoints are denied
 Restricted processes SHALL be unable to connect or explicitly send to unapproved external Unix endpoints through mounts or aliases, including sockets created after startup. Mirror and provider modes SHALL each keep only one bootstrap-verified preconnected proxy data channel as an external Unix exception; offline SHALL keep none. A socket's presence in a permitted mount SHALL NOT authorize its use.
@@ -293,26 +293,20 @@ Provider mode SHALL set consistent uppercase and lowercase HTTP/HTTPS proxy valu
 - **AND** the second has only the read-only bundle at `/hull-home/ca/bundle.pem` and the four CA variables pointing there
 
 ### Requirement: Separate OpenCode provider profiles
-Provider mode SHALL require a named protected profile that describes the upstream service rather than the model brand. The base profiles SHALL be:
-- `anthropic-api`, allowing `api.anthropic.com:443`;
-- `openai-api`, allowing `api.openai.com:443`;
-- `openrouter-api`, allowing `openrouter.ai:443`;
-- `opencode-zen`, allowing the OpenCode Zen hosts measured on the pinned OpenCode version.
-
-Wildcards SHALL NOT be used.
+Provider mode SHALL provide a single base protected profile named `opencode` covering the 32 fixed-host HTTPS:443 inference providers compatible with `hull-slate` (measured against the pinned OpenCode release). Wildcards SHALL NOT be used. The complete list of supported providers and enabled hosts SHALL be documented in `docs/providers.md`.
 
 #### Scenario: API profile
-- **WHEN** `anthropic-api` is selected
-- **THEN** only `api.anthropic.com:443` is reachable, and other providers, the model catalog and unrelated feature hosts are denied
+- **WHEN** the `opencode` provider profile is selected
+- **THEN** only the 32 approved fixed HTTPS:443 provider hosts recorded in `agent/policies/default.json` are reachable
+- **AND** unrelated feature hosts (such as `models.opencode.ai`), unapproved domains, and private or loopback addresses remain denied
 
 #### Scenario: Gateway profile inventory
-- **WHEN** `opencode-zen` is selected
-- **THEN** exactly its measured, dated host list is reachable on 443
-- **AND** the inventory records the OpenCode version and the source documentation date
+- **WHEN** `agent/policies/default.json` is validated
+- **THEN** its `opencode` profile lists the exact measured HTTPS:443 host inventory, records the pinned OpenCode version and source date, and matches `agent/profile.json` and `docs/providers.md`
 
 #### Scenario: Credential follows the profile
-- **WHEN** a provider session uses `openai-api` and the host sets `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `ANTHROPIC_API_KEY`
-- **THEN** only `OPENAI_API_KEY` among them is passed to the container, by name
+- **WHEN** a provider session runs with the `opencode` profile
+- **THEN** credentials stored by `opencode auth login`, operator-listed variables in `HULL_SLATE_ENV_VARS`, and the variable set selected by `HULL_SLATE_PROVIDER` (when set) reach the container by name without exposing values in engine arguments
 - **AND** offline sessions receive no provider credential from the wrapper
 
 ### Requirement: Other upstreams need named profiles
@@ -328,10 +322,10 @@ Cloud providers, custom `baseURL` values, other gateways, local model servers an
 - **AND** documentation names API keys, from the environment or stored by `opencode auth login`, as the supported method
 
 ### Requirement: Optional traffic remains opt-in
-Offline, mirror and provider sessions SHALL disable automatic updates, default plugin downloads, LSP binary downloads, remote model catalog fetches and session sharing where supported. The wrapper SHALL set protected values last so writable configuration, forwarded variables and toolchains cannot override them. Missing controls SHALL NOT broaden the allowlist. Shell and YOLO modes SHALL keep the same outer restrictions.
+Offline, mirror, and provider sessions SHALL disable supported optional background traffic (`OPENCODE_DISABLE_AUTOUPDATE=1` for updates and `OPENCODE_DISABLE_MODELS_FETCH=1` for remote model catalog fetches) by setting protected values last so writable config, forwarded variables, and toolchains cannot override them. Missing upstream controls SHALL NOT broaden the allowlist. Shell and YOLO modes SHALL keep the same outer restrictions.
 
 #### Scenario: Optional feature attempts outbound access
-- **WHEN** a disabled feature or writable setting attempts an update, plugin, LSP, catalog, share, telemetry or MCP request to an unapproved host
+- **WHEN** a disabled feature or writable setting attempts an update, plugin, LSP, catalog, telemetry, or MCP request to an unapproved host
 - **THEN** the proxy denies it without adding vendor or CDN wildcards
 
 #### Scenario: Protected values cannot be overridden
@@ -339,7 +333,7 @@ Offline, mirror and provider sessions SHALL disable automatic updates, default p
 - **THEN** the session receives the protected value, and the forwarding list skips the name with a notice
 
 #### Scenario: Toolchain cannot reenable optional traffic
-- **WHEN** a default toolchain in the shared library sets `OPENCODE_DISABLE_AUTOUPDATE=0` or another disable control, in a restricted mode
+- **WHEN** a default toolchain in the shared library sets `OPENCODE_DISABLE_AUTOUPDATE=0` or `OPENCODE_DISABLE_MODELS_FETCH=0` in a restricted mode
 - **THEN** the session receives the protected value `1`
 
 #### Scenario: Provider-hosted tools

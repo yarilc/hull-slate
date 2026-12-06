@@ -229,11 +229,10 @@ class NetworkRuntime(unittest.TestCase):
         value = json.loads((ROOT / 'agent/policies/default.json').read_text())
         value['profiles']['controlled-test'] = {'authentication': 'custom', 'disable_optional_traffic': True,
             'destinations': [{'host': 'localhost.localdomain', 'port': 8443, 'addresses': ['127.0.0.1', '::1']}]}
-        for name in ('anthropic-api', 'openai-api', 'openrouter-api', 'opencode-zen'):
-            profile = json.loads(json.dumps(value['profiles'][name]))
-            for destination in profile['destinations']:
-                destination['addresses'] = ['127.0.0.1']
-            value['profiles']['controlled-' + name] = profile
+        profile = json.loads(json.dumps(value['profiles']['opencode']))
+        for destination in profile['destinations']:
+            destination['addresses'] = ['127.0.0.1']
+        value['profiles']['controlled-opencode'] = profile
         policy_file = self.install / 'test-policy.json'
         policy_file.write_text(json.dumps(value))
         shutil.copyfile(context / 'cert.pem', self.project / 'cert.pem')
@@ -255,19 +254,16 @@ class NetworkRuntime(unittest.TestCase):
         _, environment = self.provider_fixture()
         shutil.copyfile(ROOT / 'tests/tls_binding_fixture.py', self.project / 'binding.py')
         for profile, hosts in (('controlled-test', 'localhost.localdomain'),
-                               ('controlled-anthropic-api', 'api.anthropic.com'),
-                               ('controlled-openai-api', 'api.openai.com'),
-                               ('controlled-openrouter-api', 'openrouter.ai'),
-                               ('controlled-opencode-zen', 'opencode.ai')):
+                               ('controlled-opencode', 'api.anthropic.com api.openai.com openrouter.ai opencode.ai')):
             result = self.shell('python3 binding.py ' + hosts + '\n', **(environment | {
                 'HULL_SLATE_NETWORK_PROFILE': profile}))
             self.assert_success(result)
             self.assertIn('tls-destination-binding-ok', result.stdout)
-        # Optional OpenCode hosts and other providers are policy denials, even
+        # Optional OpenCode hosts and unlisted domains are policy denials, even
         # though the fixture resolver and certificate would still serve them.
         result = self.shell("""python3 - <<'PY'
 import socket
-for host in ('models.dev', 'opncd.ai', 'registry.npmjs.org', 'api.openai.com'):
+for host in ('models.dev', 'opncd.ai', 'registry.npmjs.org'):
     connection = socket.create_connection(('127.0.0.1', 18080), 5)
     connection.sendall(('CONNECT ' + host + ':443 HTTP/1.1\\r\\n\\r\\n').encode())
     response = connection.recv(64)
@@ -275,7 +271,7 @@ for host in ('models.dev', 'opncd.ai', 'registry.npmjs.org', 'api.openai.com'):
     connection.close()
 print('optional-hosts-denied')
 PY
-""", **(environment | {'HULL_SLATE_NETWORK_PROFILE': 'controlled-opencode-zen'}))
+""", **(environment | {'HULL_SLATE_NETWORK_PROFILE': 'controlled-opencode'}))
         self.assert_success(result)
         self.assertIn('optional-hosts-denied', result.stdout)
         self.assertIn('policy-denied', result.stderr)
@@ -311,7 +307,7 @@ sys.exit(37)
             except subprocess.TimeoutExpired as error:
                 self.fail(f'guarded pipe timed out; isolated={bool(state)} stdout={error.stdout!r} stderr={error.stderr!r}')
             self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
-            self.assertEqual(json.loads(result.stdout), {'argv':arguments, 'stdin':'synthetic stdin\n', 'tty':False})
+            self.assertEqual(json.loads(result.stdout), {'argv':['--standalone', *arguments], 'stdin':'synthetic stdin\n', 'tty':False})
             with self.subTest(terminal=True, isolated=bool(state)):
                 reason = terminal_skip_reason(IMAGE)
                 if reason:
@@ -333,7 +329,7 @@ sys.exit(37)
                         if not data: break
                         output += data
                     records = [json.loads(line) for line in output.decode().splitlines() if line.startswith('{"argv"')]
-                    self.assertEqual(records, [{'argv':['--tty-probe'], 'stdin':'', 'tty':True}])
+                    self.assertEqual(records, [{'argv':['--standalone', '--tty-probe'], 'stdin':'', 'tty':True}])
                 finally:
                     if proc is not None and proc.poll() is None:
                         proc.terminate()
@@ -350,44 +346,48 @@ sys.exit(37)
         keys = {'ANTHROPIC_API_KEY': 'synthetic-a', 'OPENAI_API_KEY': 'synthetic-o',
                 'OPENROUTER_API_KEY': 'synthetic-r', 'OPENCODE_API_KEY': 'synthetic-z',
                 'OPENAI_BASE_URL': 'https://elsewhere.invalid/v1', 'HTTPS_PROXY': 'http://host-proxy.invalid:3128',
-                'OPENCODE_DISABLE_SHARE': '0'}
+                'OPENCODE_DISABLE_MODELS_FETCH': '0'}
         protected = ' '.join(f'test "${{OPENCODE_DISABLE_{flag}}}" = 1;' for flag in
-                             ('AUTOUPDATE', 'DEFAULT_PLUGINS', 'LSP_DOWNLOAD', 'MODELS_FETCH', 'SHARE'))
+                             ('AUTOUPDATE', 'MODELS_FETCH'))
         for state in ('', self.env['HULL_SLATE_STATE_DIR']):
-            # Each key reaches only its exact profile; host proxy settings never do.
-            for profile, credential in (('controlled-test', None), ('anthropic-api', 'ANTHROPIC_API_KEY'),
-                                        ('openai-api', 'OPENAI_API_KEY'), ('openrouter-api', 'OPENROUTER_API_KEY'),
-                                        ('opencode-zen', 'OPENCODE_API_KEY')):
-                with self.subTest(state=state, profile=profile):
-                    checks = [f'test "${{{name}}}" = {value}' if name == credential else f'test -z "${{{name}+x}}"'
-                              for name, value in keys.items() if name not in ('HTTPS_PROXY', 'OPENCODE_DISABLE_SHARE')]
+            # The unified opencode profile forwards keys only when requested via HULL_SLATE_PROVIDER
+            # or HULL_SLATE_ENV_VARS; OPENAI_BASE_URL and host proxy settings never leak in provider mode.
+            for label, extra, expected in (
+                ('default-none', {}, set()),
+                ('provider-anthropic', {'HULL_SLATE_PROVIDER': 'anthropic'}, {'ANTHROPIC_API_KEY'}),
+                ('provider-openai', {'HULL_SLATE_PROVIDER': 'openai'}, {'OPENAI_API_KEY'}),
+                ('env-vars-openrouter', {'HULL_SLATE_ENV_VARS': 'OPENROUTER_API_KEY'}, {'OPENROUTER_API_KEY'}),
+            ):
+                with self.subTest(state=state, case=label):
+                    checks = [f'test "${{{name}}}" = {value}' if name in expected else f'test -z "${{{name}+x}}"'
+                              for name, value in keys.items() if name not in ('HTTPS_PROXY', 'OPENCODE_DISABLE_MODELS_FETCH')]
                     checks.append('test "$HTTPS_PROXY" = http://127.0.0.1:18080')
-                    result = self.shell('\n'.join(checks) + '\n' + protected + '\n', **(environment | keys | {
-                        'HULL_SLATE_STATE_DIR': state, 'HULL_SLATE_NETWORK_PROFILE': profile}))
+                    result = self.shell('\n'.join(checks) + '\n' + protected + '\n', **(environment | keys | extra | {
+                        'HULL_SLATE_STATE_DIR': state, 'HULL_SLATE_NETWORK_PROFILE': 'opencode'}))
                     self.assert_success(result)
-            values = self.env | environment | {'HULL_SLATE_STATE_DIR': state}
+            values = self.env | environment | {'HULL_SLATE_STATE_DIR': state, 'HULL_SLATE_NETWORK_PROFILE': 'opencode'}
             for yolo in ('0', '1'):
                 with self.subTest(state=state, yolo=yolo):
                     result = subprocess.run([str(self.wrapper), '--version'], cwd=self.project,
                                             env=values | {'HULL_SLATE_YOLO': yolo}, input='',
                                             text=True, capture_output=True, timeout=60)
                     self.assert_success(result)
-                    self.assertEqual(result.stdout.strip(), '1.19.5')
+                    self.assertEqual(result.stdout.strip(), 'opencode v2.4.4')
             self.assertFalse(list(self.runtime.iterdir()))
 
-    def test_actual_opencode_bash_tool_with_synthetic_chat_api(self):
+    def test_actual_opencode_shell_tool_with_synthetic_chat_api(self):
         context, environment = self.provider_fixture()
         # The controlled custom profile and fixture CA authorize only this local
         # synthetic API. No account state, real key or external model is involved.
-        configuration = json.dumps({'provider': {'fixture': {
-            'npm': '@ai-sdk/openai-compatible', 'name': 'Fixture',
-            'options': {'baseURL': 'https://localhost.localdomain:8443/v1', 'apiKey': 'synthetic-not-a-real-key'},
-            'models': {'fixture-model': {'name': 'fixture-model', 'tool_call': True}}}}})
+        configuration = json.dumps({'providers': {'fixture': {
+            'name': 'Fixture', 'package': 'aisdk:@ai-sdk/openai-compatible',
+            'settings': {'baseURL': 'https://localhost.localdomain:8443/v1', 'apiKey': 'synthetic-not-a-real-key'},
+            'models': {'fixture-model': {'name': 'fixture-model'}}}}})
         for state in ('', self.env['HULL_SLATE_STATE_DIR']):
             with self.subTest(state=state):
                 sentinel = self.project / 'opencode-tool-sentinel'
                 sentinel.unlink(missing_ok=True)
-                script = ("OPENCODE_CONFIG_CONTENT='" + configuration + "' opencode run -m fixture/fixture-model "
+                script = ("OPENCODE_CONFIG_CONTENT='" + configuration + "' opencode run --standalone -m fixture/fixture-model "
                           "fixture-tool-operation </dev/null\n"
                           "test \"$(cat opencode-tool-sentinel)\" = actual-opencode-tool-ok\n")
                 result = self.shell(script, **environment, HULL_SLATE_STATE_DIR=state, HULL_SLATE_YOLO='1',

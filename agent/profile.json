@@ -25,38 +25,56 @@
     "private_shared_dirs": true,
     "exec_tmp": true,
     "protected_env": [
-      "OPENCODE_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GEMINI_",
-      "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY",
-      "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-      "AWS_REGION", "AWS_BEARER_TOKEN_BEDROCK",
-      "AZURE_RESOURCE_NAME", "AZURE_API_KEY"
+      "OPENCODE_", "ANTHROPIC_", "OPENAI_", "OPENROUTER_", "GEMINI_", "GOOGLE_",
+      "AWS_", "AZURE_",
+      "XAI_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "COHERE_API_KEY",
+      "AI_GATEWAY_API_KEY", "HELICONE_API_KEY", "HF_TOKEN", "LLMGATEWAY_API_KEY",
+      "ZENMUX_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "FIREWORKS_API_KEY",
+      "TOGETHER_API_KEY", "DEEPINFRA_API_KEY", "NVIDIA_API_KEY", "BASETEN_API_KEY",
+      "NEBIUS_API_KEY", "MODAL_PROXY_TOKEN", "VENICE_API_KEY", "OLLAMA_API_KEY",
+      "MOONSHOT_API_KEY", "MINIMAX_API_KEY", "ZHIPU_API_KEY", "SCALEWAY_API_KEY"
     ]
   },
-  "prompt_for_provider": true,
+  "prompt_for_provider": false,
   "auth": {
-    "anthropic": {
-      "description": "uses an Anthropic API key supplied at launch",
-      "policy_profile": "anthropic-api",
-      "hosts": ["api.anthropic.com"],
-      "credential_env": "ANTHROPIC_API_KEY"
-    },
-    "openai": {
-      "description": "uses an OpenAI API key supplied at launch",
-      "policy_profile": "openai-api",
-      "hosts": ["api.openai.com"],
-      "credential_env": "OPENAI_API_KEY"
-    },
-    "openrouter": {
-      "description": "uses an OpenRouter API key supplied at launch",
-      "policy_profile": "openrouter-api",
-      "hosts": ["openrouter.ai"],
-      "credential_env": "OPENROUTER_API_KEY"
-    },
-    "opencode-zen": {
-      "description": "uses an OpenCode Zen API key supplied at launch",
-      "policy_profile": "opencode-zen",
-      "hosts": ["opencode.ai"],
-      "credential_env": "OPENCODE_API_KEY"
+    "opencode": {
+      "description": "includes all 32 fixed-host HTTPS OpenCode providers compatible with hull-slate (see docs/providers.md)",
+      "policy_profile": "opencode",
+      "login_args": ["auth", "login"],
+      "hosts": [
+        "ai-gateway.helicone.ai",
+        "ai-gateway.vercel.sh",
+        "api.302.ai",
+        "api.anthropic.com",
+        "api.cerebras.ai",
+        "api.cohere.com",
+        "api.deepinfra.com",
+        "api.deepseek.com",
+        "api.fireworks.ai",
+        "api.groq.com",
+        "api.llmgateway.io",
+        "api.minimax.io",
+        "api.mistral.ai",
+        "api.moonshot.ai",
+        "api.openai-compat.model-serving.eu01.onstackit.cloud",
+        "api.openai.com",
+        "api.scaleway.ai",
+        "api.together.xyz",
+        "api.tokenfactory.nebius.com",
+        "api.venice.ai",
+        "api.x.ai",
+        "api.z.ai",
+        "generativelanguage.googleapis.com",
+        "inference.baseten.co",
+        "inference.us-west.modal.direct",
+        "integrate.api.nvidia.com",
+        "oai.endpoints.kepler.ai.cloud.ovh.net",
+        "ollama.com",
+        "opencode.ai",
+        "openrouter.ai",
+        "router.huggingface.co",
+        "zenmux.ai"
+      ]
     }
   }
 }

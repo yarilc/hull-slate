@@ -169,10 +169,10 @@ class Endpoint(http.server.BaseHTTPRequestHandler):
                                            'created': 0, 'model': request.get('model', 'fixture-model'),
                                            'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]})
                     + '\n\n')
-        if not results and 'bash' in tools:
+        if not results and 'shell' in tools:
             arguments = json.dumps({'command': command, 'description': 'Write the fixture sentinel'})
             events = [chunk({'role': 'assistant', 'tool_calls': [{'index': 0, 'id': 'call_fixture_shell',
-                      'type': 'function', 'function': {'name': 'bash', 'arguments': arguments}}]}),
+                      'type': 'function', 'function': {'name': 'shell', 'arguments': arguments}}]}),
                       chunk({}, 'tool_calls')]
         else:
             text = 'fixture-tool-complete' if results else 'fixture-title'

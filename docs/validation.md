@@ -1,5 +1,94 @@
 # Sandbox Alignment Acceptance
 
+## Unified `opencode` provider profile (2026-12-06)
+
+Replaced the four separate provider profiles (`anthropic-api`, `openai-api`, `openrouter-api`, `opencode-zen`) with a single protected `opencode` profile (`agent/profile.json`, `agent/policies/default.json` revision `opencode-2026-12-06-v2`, `agent/launcher.sh`) covering 32 verified fixed-host HTTPS (`:443`) inference providers (the `network/agent_profile.py` host cap, with zero modifications to shared `hull-core` files), plus a dedicated [docs/providers.md](providers.md) catalog and re-rendered `README.md`. Local inference servers (`opencode-local`) are deferred to a follow-up change involving `hull-core`.
+
+- **Policy and credential contract**:
+  - `agent/profile.json` declares one auth method (`opencode`, `policy_profile: "opencode"`, `login_args: ["auth", "login"]`, `prompt_for_provider: false`, no fixed `credential_env`, 32 hosts, 32 `native.protected_env` entries).
+  - `agent/policies/default.json` (`opencode-2026-12-06-v2`, SHA-256 `4b56a19d691132770c58409194870362b52b11d2c2075e7f6035f00f2fd675ec`) lists the 32 HTTPS:443 destinations and excludes `models.opencode.ai`, `models.dev`, `opncd.ai`, and `registry.npmjs.org`.
+  - `HULL_SLATE_PROVIDER` works in both `provider` and `unrestricted` modes (omitting `OPENAI_BASE_URL` in `provider` mode and forwarding nothing in `offline`/`mirror`); `hull-slate auth login` and `HULL_SLATE_ENV_VARS` work without per-profile reserved-key conflicts.
+
+### Suite results
+
+Suites ran via Gemini Hydrogen subagents on Linux `aarch64` against `localhost/hull-slate:latest` (`6c7176e8a6d8`) and the session Podman engine (disposable runner containers cleaned up with zero leftover containers or runner volumes):
+
+| Check | Result |
+| --- | --- |
+| `tests.test_reference_copy`, `tests.test_alignment`, `tests.test_image_pins` | 35/35 passed (`test_reference_copy` 5, `test_alignment` 21, `test_image_pins` 9). |
+| `tests.test_setup_wrapper` (inside `localhost/hull-slate:latest` with private `/t` tmpfs) | 11/11 passed (`8.892s`), confirming basic setup selects `opencode` with no multi-provider prompt. |
+| `tests.test_wrapper` (inside `localhost/hull-slate:latest` with private `/t` tmpfs) | 15/15 passed (`69.790s`), confirming `AGENT_CREDENTIALS=(opencode=)`, `HULL_SLATE_PROVIDER` in `provider` and `unrestricted` modes, `OPENAI_BASE_URL` omission in `provider` mode, and unreserved `HULL_SLATE_ENV_VARS`. |
+| `tests.test_qualification` (runner container with `/run/user/1000/podman/podman.sock`) | 54/54 passed (`87.028s`). |
+| `tests.test_network_runtime` (runner container with `/run/user/1000/podman/podman.sock`) | 7/7 passed (`252.391s`), `policy=opencode-2026-12-06-v2`, confirming `controlled-opencode` TLS SNI binding for allowed hosts, `policy-denied` for `models.dev`/`opncd.ai`/`registry.npmjs.org`, credential forwarding, OpenTUI, and v2 `shell` tool execution. |
+| `tests.test_setup_runtime` (runner container with `/run/user/1000/podman/podman.sock`) | 1/2 passed (`121.190s`): `test_unrestricted_fresh_setup_and_shell` passed; `test_fresh_provider_new_terminal_rerun_offline_and_failed_update` completed all `opencode` setup prompts and candidate image builds, then hit the preexisting nested-engine rootless qualification error (`the qualification container engine did not answer as a rootless engine`). |
+| Static checks (`bash -n`, `legacy-names.py`, `render_docs.py --tag hull-ref-2 --check`, `git diff --check`, `openspec validate unify-opencode-provider-profile --strict`) | Passed (exit `0`). `shellcheck.sh` reported 0 warnings on `agent/launcher.sh` and only the preexisting `SC2154` warning in untouched `launcher/core.sh:1379`. |
+
+### Follow-up after closure
+
+- Re-run `./hull-slate.sh --hull-setup` (macOS/Linux/WSL) or `.\hull-slate.ps1 --hull-install` (Windows) on existing developer installations to migrate from the old per-provider profiles to `opencode`.
+- Complete native-host `tests/run-runtime.sh --setup-runtime` on WSL2/Linux and live API-key checks across additional providers from `docs/providers.md`.
+- Plan a follow-up change in `hull-core` + `hull-slate` for controlled local inference (`opencode-local`) and optionally raising the 32-host profile cap in `network/agent_profile.py`.
+
+## OpenCode 2.4.4 and OpenSpec 2.3.0 migration (2026-12-06)
+
+Migrated `hull-slate` from OpenCode `1.19.5` (legacy `opencode-ai` npm package) and OpenSpec `2.0.0` to OpenCode `2.4.4` (official GitHub Release tarballs with strict `sha256sum` verification, published `2026-12-03T00:36:04Z` / `00:37:51Z`, past the 72-hour soak threshold) and OpenSpec `2.3.0` (`@fission-ai/openspec@2.3.0` on npm), with a clean v2-only environment surface (`OPENCODE_CONFIG_CONTENT` YOLO bypass, automatic `--standalone` injection, and policy revision `opencode-2026-12-06-v1`). Shared `hull-core` files and the four provider profile host lists (`api.anthropic.com`, `api.openai.com`, `openrouter.ai`, `opencode.ai`) remain unchanged.
+
+### Built image and artifact digests
+
+- **Runtime image (`localhost/hull-slate:latest`)** built via `HULL_SLATE_MAINTENANCE=1 HULL_SLATE_NETWORK=unrestricted ./hull-slate.sh --hull-build` on Linux `aarch64` against the session Podman `6.2.0` engine (`CONTAINER_HOST=tcp://127.0.0.1:2375`):
+  - Image ID: `6c7176e8a6d813f64ae3ccdf95c3755f49bd6ef232a6dca3e761f6bbb4ae48a0` (`804 MB`)
+  - Label `build-inputs-hash`: `ba471121374a7bf7dc0a91fd1c1c55c6b4713cef039aa86e8bc6dae079d9630d`
+  - Companion test images on the session engine: `localhost/hull-slate-egress:latest` (`f5039bb1aa0c`), `localhost/hull-slate-guard-toolchain:development` / `:latest` (`6f1ecdda37d5`)
+- **Pinned OpenCode `2.4.4` tarballs** (verified via `sha256sum --check --strict` over HTTPS with `/etc/ssl/certs/ca-certificates.crt` plus optional `/run/secrets/build-ca`):
+  - `amd64` (`opencode-linux-x64.tar.gz`, byte-identical to `opencode-linux-x64-baseline.tar.gz`): `c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c`
+  - `arm64` (`opencode-linux-arm64.tar.gz`): `dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a`
+  - Extracted `/usr/local/bin/opencode` (`aarch64` ELF, dynamic deps limited to `libc.so.6`, `libpthread.so.0`, `libdl.so.2`, `libm.so.6`): `e723c791a60d354708fffa446f2201548f0841fb62687dc30662bfdda44e761a` (byte-identical to npm `@opencode/cli-linux-arm64@2.4.4`)
+- **In-image verification**: `opencode --version` -> `opencode v2.4.4`, `openspec --version` -> `2.3.0`, `/hull-home` empty (`1777 0:0`), `/workspace` (`755 0:0`), Debian sources strictly `https://`, no `/tmp/apt-bootstrap-ca.pem` or `/tmp/opencode-install` residue.
+
+### Live behavior and egress measurements
+
+Checks ran inside `localhost/hull-slate:latest` (`--network=none`, `--read-only`, `--cap-drop=all`, `no-new-privileges`, `--user 1000:1000`) by a Gemini Hydrogen subagent against a loopback 403 logging proxy:
+
+- **Provider egress (with `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1`, `--standalone`)**:
+  - `anthropic-api` (`anthropic/claude-fable-5`, 17 models): 5 attempts, `unique_targets=['api.anthropic.com:443']`
+  - `openai-api` (`openai/chat-latest`, 73 models): 6 attempts, `unique_targets=['api.openai.com:443']`
+  - `openrouter-api` (`openrouter/~anthropic/claude-fable-latest`, 339 models): 9 attempts, `unique_targets=['openrouter.ai:443']`
+  - `opencode-zen` (`opencode/gpt-5`, 82 models): 7 attempts, `unique_targets=['opencode.ai:443']`
+- **Optional traffic controls (`models --standalone` and `run --standalone`)**:
+  - `OPENCODE_DISABLE_MODELS_FETCH` unset: 2 requests to `models.opencode.ai:443` (10 models listed)
+  - `OPENCODE_DISABLE_MODELS_FETCH=1`: 0 requests (`[]`, 10 bundled free models listed)
+  - `OPENCODE_DISABLE_MODELS_FETCH=1` + `OPENCODE_DISABLE_FREE_MODELS=1`: 0 requests (`[]`, 0 models listed)
+  - `run --standalone` with controls unset and `{"autoupdate":true}`: contacted only `models.opencode.ai:443` and the configured provider host (no `registry.npmjs.org`)
+- **YOLO bypass (`OPENCODE_CONFIG_CONTENT`) and `--standalone`**:
+  - `opencode debug agents --standalone` confirmed `HULL_SLATE_YOLO=1` appends `{"action":"*","resource":"*","effect":"allow"}` after user `ask` and `deny` rules in the `build` agent's `permissions` array; combining `HULL_SLATE_YOLO=1` with a nonempty host `OPENCODE_CONFIG_CONTENT` fails fast in `agent_validate()`.
+  - `agent_command_args()` prepends `--standalone` on server-backed invocations and skips it when `--standalone` or `--server`/`--server=*` is already present or when invoking local-only/incompatible subcommands (`upgrade`, `update`, `uninstall`, `acp`, `service`, `pair`, `serve`, `machine`, bare `debug`/`mcp`/`plugin`, `debug paths`, `debug heap-dump`, `mcp add`, `plugin add`, `plugin remove`).
+- **`HULL_SLATE_READONLY_STATE=1` / `opencode-pty` finding**:
+  - Cold read-only `.cache/opencode` fails (`rc=1`, `EACCES: permission denied, mkdir '/hull-home/.cache/opencode/bin'`); pre-warmed read-only `.cache/opencode` containing `bin/opencode-pty/0.6.0-7a0f3fa51d79d068/opencode-pty` succeeds (`rc=0`, `ro-ok`). Mounting all four XDG directories read-only fails (`rc=1`) because OpenCode opens `/hull-home/.local/share/opencode/log/opencode.log` even for `--version` and `models`. Documented in `agent/readme-notes.md` and `README.md`.
+- **Offline OpenSpec `2.3.0` round-trip (`--network=none`)**: `openspec init --tools none --force`, `new change test-rt`, `validate test-rt --strict`, `doctor --json` (`healthy: true`), and `archive test-rt --yes` all exited `0`.
+- **`tests/image-smoke.sh`**: Passed (`Image smoke checks passed.`).
+- **Live operator smoke test (`opencode-zen` free model)**: Launched a real `hull-slate` session with OpenCode `2.4.4` using an OpenCode-provided free model. The agent authenticated, invoked the v2 `shell` tool inside the sandbox, and ran `bash -n hull-slate.sh agent/launcher.sh`, `git diff --check`, `openspec validate migrate-opencode-2-4-4 --strict`, `openspec validate --specs` (15 passed), and `unittest` across `test_image_pins`, `test_reference_copy`, `test_alignment`, `test_agent_profile`, and `test_setup_wrapper` (70 tests passed, 3 expected skips), confirming both live inference and sandbox boundary enforcement (host Unix socket unavailable, `1777` paths rejected by protected-path checks).
+
+### Suite results
+
+Suites ran in parallel via Gemini Hydrogen subagents on Linux `aarch64` against the shared session Podman engine (re-verified on `HEAD` `a00c90f` after `hull-ref-2` landed):
+
+| Check | Result |
+| --- | --- |
+| `tests.test_image_pins`, `tests.test_reference_copy`, `tests.test_alignment`, `tests.test_setup_wrapper` (post-`hull-ref-2` `a00c90f`) | 46/46 passed (`test_image_pins` 9, `test_reference_copy` 5, `test_alignment` 21, `test_setup_wrapper` 11). |
+| `tests.test_wrapper` (inside `localhost/hull-slate:latest` with short tmpfs `HULL_TEST_TMPDIR=/t` to stay under the 108-byte `AF_UNIX` path limit) | 15/15 passed (`WrapperTests` 9, `RestrictedTests` 6). |
+| `tests.test_qualification` (against `6c7176e8a6d8`) | 54/54 passed (`QualificationContracts` 46, `QualificationRuntime` 8). |
+| `tests.test_network_runtime` (against `6c7176e8a6d8`) | 7/7 passed, including `test_actual_opencode_shell_tool_with_synthetic_chat_api` (`policy=opencode-2026-12-06-v1`), `test_opentui_starts_and_quits_under_the_guard`, `test_guarded_arguments_stdin_status_and_tty_both_state_modes`, and `test_cli_credentials_permission_and_optional_controls_both_state_modes`. |
+| `tests.test_runtime` (against `6c7176e8a6d8`) | 19/23 passed, 1 skipped (`SessionEngineTests`, `localhost/hull-slate-engine:latest` absent), 3 preexisting failures unrelated to this change: `test_session_carries_only_the_ownership_label` (preexisting `io.opencode` label-prefix typo at line 590), `test_tools_without_capabilities` (nested `bwrap` `EPERM`), `test_containerized_caller_with_remapped_socket` (Podman 6.2 `unix://` prefix in `RemoteSocket.Path`). `test_version`, `test_yolo_resolved_permission`, `test_opentui_renderer` (`rc=0`, `16127 B`), and `test_read_only_state` all passed. |
+| `tests.test_setup_runtime` (post-`hull-ref-2` `a00c90f`, against `6c7176e8a6d8`) | 1/2 passed (`test_unrestricted_fresh_setup_and_shell` passed; `test_fresh_provider_new_terminal_rerun_offline_and_failed_update` completed all `hull-ref-2` prompts and candidate image builds, then hit the preexisting nested-engine rootless qualification check: `the qualification container engine did not answer as a rootless engine`). |
+| Static checks (`bash -n`, `legacy-names.py`, `git diff --check`, `openspec validate migrate-opencode-2-4-4 --strict`) | Passed (exit `0`). `shellcheck.sh` reported 0 warnings on `agent/launcher.sh` and only the preexisting `SC2154` warning in untouched `launcher/core.sh:1381`. |
+
+### Follow-up after closure
+
+- Clear or isolate any pre-release `1.x` OpenCode state (`~/.local/share/opencode`, `~/.config/opencode`) and complete live operator smoke tests with real API keys for the remaining provider profiles (`anthropic-api`, `openai-api`, `openrouter-api`; `opencode-zen` free model verified above).
+- Refresh host installations with `./hull-slate.sh --hull-setup` (macOS/Linux/WSL) and `.\hull-slate.ps1 --hull-install` (Windows).
+- Run native-host `tests/run-runtime.sh` modes on WSL2 and native Linux (`x86_64`), plus `tools/windows-validate.ps1` on Windows PowerShell 5.1/7.
+- Consider a small follow-up pin bump to OpenCode `2.4.5` once it clears 72 hours (`2026-12-07T23:52Z`) and a separate fix for the preexisting `io.opencode` label-prefix check in `tests/test_runtime.py`.
+
 ## Provider setup guidance (hull-ref-2)
 
 The wrapper adopts reference commit `ec1c785eb454e9fe041475868368a9ccf3d6ccc6`. The reference copy, alignment and agent profile modules ran 50 tests with one skip and zero failures. The generated documentation, legacy-name scan and diff checks passed. The Rocky Linux PTY setup run against the updated shared inputs recorded 11 passed.

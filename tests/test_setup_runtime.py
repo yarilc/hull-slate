@@ -89,7 +89,7 @@ class SetupRuntime(unittest.TestCase):
         if mode == 'mirror':
             answers += [('Acknowledge that approved mirror upstreams', 'yes')]
         if mode not in ('offline', 'mirror'):
-            answers += [('Authentication method', 'openrouter')]
+            answers += [('Authentication method', 'opencode')]
         answers += [('State mode', 'isolated'), ('Private isolated state directory', str(self.base / 'state')),
                     ('Enable OpenCode permission bypass', 'no'),
                     ('Use parent-directory worktree scope', 'no'), ('Agent memory limit', ''),
@@ -109,7 +109,8 @@ class SetupRuntime(unittest.TestCase):
 
     def setup_run(self, mode, source=ROOT, login_prompt=True, ca=False):
         answers = self.answers(mode, ca=ca)
-        # API-key methods only: setup reports authentication pending without a login prompt.
+        if login_prompt and mode in ('provider', 'unrestricted'):
+            answers += [('Run OpenCode opencode login now?', 'no')]
         return pty_run(['bash', str(source / 'hull-slate.sh'), '--hull-advanced-setup'],
                        self.env, self.workspace, answers, timeout=180)
 
@@ -146,7 +147,7 @@ class SetupRuntime(unittest.TestCase):
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('1.19.5', result.stdout)
+        self.assertIn('opencode v2.4.4', result.stdout)
         self.assertIn('enforced revision=abi3-seccomp-mux-v2', result.stderr)
         self.assertRegex(result.stderr, r'(INFO\[\d+\] Should restart: false|level=info msg="Should restart: false")')
         self.assertNotRegex(result.stderr, r'ERRO\[\d+\] Should restart: false')
@@ -230,4 +231,4 @@ class SetupRuntime(unittest.TestCase):
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('1.19.5', result.stdout)
+        self.assertIn('opencode v2.4.4', result.stdout)

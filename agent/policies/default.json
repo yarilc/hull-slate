@@ -1,36 +1,55 @@
 {
   "schema_version": 1,
-  "revision": "opencode-2026-11-18-v1",
-  "source_date": "2026-11-18",
+  "revision": "opencode-2026-12-06-v2",
+  "source_date": "2026-12-06",
   "sources": [
-    "https://opencode.ai/docs/providers/",
-    "https://opencode.ai/docs/zen"
+    "https://opencode.ai/v1/docs/providers",
+    "https://opencode.ai/docs/zen",
+    "https://models.opencode.ai/api.json"
   ],
   "tested": {
-    "cli": "1.19.5 (version query, bundled provider metadata, static endpoint inventory and logging-proxy runs on 2026-11-18)",
+    "cli": "2.4.4 (version query, bundled provider metadata, static endpoint inventory and logging-proxy runs on 2026-12-06)",
     "node": "22 (image base; OpenCode runs on its bundled Bun runtime)",
-    "authentication": "unverified: operator API-key requests for the four profiles not yet run"
+    "authentication": "opencode-zen free model verified live; API-key requests for remaining providers pending operator verification"
   },
   "profiles": {
-    "anthropic-api": {
-      "authentication": "anthropic",
+    "opencode": {
+      "authentication": "opencode",
       "disable_optional_traffic": true,
-      "destinations": [{"host": "api.anthropic.com", "port": 443}]
-    },
-    "openai-api": {
-      "authentication": "openai",
-      "disable_optional_traffic": true,
-      "destinations": [{"host": "api.openai.com", "port": 443}]
-    },
-    "openrouter-api": {
-      "authentication": "openrouter",
-      "disable_optional_traffic": true,
-      "destinations": [{"host": "openrouter.ai", "port": 443}]
-    },
-    "opencode-zen": {
-      "authentication": "opencode-zen",
-      "disable_optional_traffic": true,
-      "destinations": [{"host": "opencode.ai", "port": 443}]
+      "destinations": [
+        {"host": "ai-gateway.helicone.ai", "port": 443},
+        {"host": "ai-gateway.vercel.sh", "port": 443},
+        {"host": "api.302.ai", "port": 443},
+        {"host": "api.anthropic.com", "port": 443},
+        {"host": "api.cerebras.ai", "port": 443},
+        {"host": "api.cohere.com", "port": 443},
+        {"host": "api.deepinfra.com", "port": 443},
+        {"host": "api.deepseek.com", "port": 443},
+        {"host": "api.fireworks.ai", "port": 443},
+        {"host": "api.groq.com", "port": 443},
+        {"host": "api.llmgateway.io", "port": 443},
+        {"host": "api.minimax.io", "port": 443},
+        {"host": "api.mistral.ai", "port": 443},
+        {"host": "api.moonshot.ai", "port": 443},
+        {"host": "api.openai-compat.model-serving.eu01.onstackit.cloud", "port": 443},
+        {"host": "api.openai.com", "port": 443},
+        {"host": "api.scaleway.ai", "port": 443},
+        {"host": "api.together.xyz", "port": 443},
+        {"host": "api.tokenfactory.nebius.com", "port": 443},
+        {"host": "api.venice.ai", "port": 443},
+        {"host": "api.x.ai", "port": 443},
+        {"host": "api.z.ai", "port": 443},
+        {"host": "generativelanguage.googleapis.com", "port": 443},
+        {"host": "inference.baseten.co", "port": 443},
+        {"host": "inference.us-west.modal.direct", "port": 443},
+        {"host": "integrate.api.nvidia.com", "port": 443},
+        {"host": "oai.endpoints.kepler.ai.cloud.ovh.net", "port": 443},
+        {"host": "ollama.com", "port": 443},
+        {"host": "opencode.ai", "port": 443},
+        {"host": "openrouter.ai", "port": 443},
+        {"host": "router.huggingface.co", "port": 443},
+        {"host": "zenmux.ai", "port": 443}
+      ]
     }
   }
 }
