@@ -416,6 +416,28 @@ def read_preferences(path):
     return json.loads(path.read_text(), object_pairs_hook=unique_object)
 
 
+def migrate_obsolete_profile_choices(value, *, source='saved preferences'):
+    """Reset auth/yolo values that the current agent profile no longer declares."""
+    if not isinstance(value, dict):
+        return value
+    updated = dict(value)
+    auth = updated.get('auth')
+    if isinstance(auth, str) and auth not in ('none', *PROFILE.auth):
+        replacement = ('none' if updated.get('network') in ('offline', 'mirror')
+                       else next(iter(PROFILE.auth), 'none'))
+        print(f'{PROFILE.message_prefix}notice: {source} references removed auth method {auth!r}; '
+              f'resetting to {replacement!r}', file=sys.stderr)
+        updated['auth'] = replacement
+        if updated.get('network') == 'provider' and replacement == 'none':
+            updated['network'] = ('mirror' if updated.get('runtime_dir') and updated.get('proxy_image')
+                                  else 'offline')
+    if updated.get('yolo') is True and not PROFILE.approval_bypass_env:
+        print(f'{PROFILE.message_prefix}notice: {source} enables yolo without an approval bypass variable; '
+              'resetting to false', file=sys.stderr)
+        updated['yolo'] = False
+    return updated
+
+
 def load(path, *, migrate=False):
     """Validated preferences. Saved delegation stops launches; setup migrates it away."""
     value = read_preferences(path)
@@ -423,7 +445,10 @@ def load(path, *, migrate=False):
         raise SetupError('The saved preferences enable host Podman delegation, which was removed; rerun '
                          '--hull-setup to migrate them. Sessions get a private container engine when '
                          'the toolchain library holds images.')
-    return validate(upgrade(value))
+    upgraded = upgrade(value)
+    if migrate:
+        upgraded = migrate_obsolete_profile_choices(upgraded, source=str(path))
+    return validate(upgraded)
 
 
 def save(path, value):
@@ -776,6 +801,7 @@ def load_host_preferences(env=None):
         data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
     except (UnicodeDecodeError, json.JSONDecodeError, SetupError) as error:
         raise SetupError(f'Invalid host preferences JSON in {path}: {error}') from None
+    data = migrate_obsolete_profile_choices(data, source=str(path))
     return validate_host_preferences(data, path=path)
 
 

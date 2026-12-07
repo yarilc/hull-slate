@@ -84,13 +84,18 @@ def shared_project(path):
     return directory
 
 
-def verify_share_marker(workspace, directory):
+def verify_share_marker(workspace, directory, *, remove=False):
     token = directory.name.rsplit('-', 1)[-1]
     marker = workspace / ('.hull-macos-share-' + token)
     try:
         descriptor = os.open(marker, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(descriptor, 'rb') as handle:
             if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and handle.read(64) == b'hull-macos-share\n':
+                if remove:
+                    try:
+                        marker.unlink()
+                    except FileNotFoundError:
+                        pass
                 return
     except OSError:
         pass
@@ -277,12 +282,15 @@ def consume(directory):
     if PROFILE.name != value['wrapper']:
         raise GuestError('The installed profile does not match the selected wrapper.')
     workspace = shared_project(value['directory'])
-    verify_share_marker(workspace, directory)
+    verify_share_marker(workspace, directory, remove=True)
     os.chdir(workspace)
     root = selected_root(value)
-    env = value['env'] | guest_environment(directory.parent)
-    for key in ('CONTAINER_HOST', 'CONTAINER_CONNECTION', 'BASH_ENV', 'ENV', 'SSH_AUTH_SOCK'):
-        env.pop(key, None)
+    blocked_names = {'CONTAINER_HOST', 'CONTAINER_CONNECTION', 'BASH_ENV', 'ENV', 'SSH_AUTH_SOCK',
+                     'SHELLOPTS', 'BASHOPTS', 'PS4', 'CDPATH', 'GLOBIGNORE', 'TMPDIR'}
+    blocked_prefixes = ('LD_', 'DYLD_', 'CONTAINERS_', 'PODMAN_', 'CONTAINER_')
+    filtered_env = {k: v for k, v in value['env'].items()
+                    if k not in blocked_names and not k.startswith(blocked_prefixes)}
+    env = filtered_env | guest_environment(directory.parent)
     env['WRAPPER_MACOS_INSTALLATION'] = str(root)
     host_root = None
     raw_host_root = value['env'].get('WRAPPER_HOST_SANDBOX_DIR', '')

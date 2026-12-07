@@ -716,6 +716,8 @@ def build_image(release, recipe, tag, env, ca_bundle='', *, selinux=False):
         secret = []
         if ca_bundle:
             stage = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.' + PROFILE.name + '-ca-')))
+            if any(ch in str(stage) for ch in ':,\r\n'):
+                raise SetupError(f'Unsafe temporary staging directory (contains forbidden delimiter): {stage}')
             if selinux and not container_accessible(stage):
                 label_for_containers(stage)
             staged = stage / 'build-ca.pem'

@@ -29,7 +29,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (CONTAINER_FILE_TYPE, CONTAINER_LEVEL, PROFILE, WINDOWS_ENTRY, SetupError, absolute,  # noqa: E402
                     container_accessible, default_config_dir, host_sandbox_dir, host_verified_drvfs,
-                    label_for_containers, overlap, private, shared_dirs_base, unique_object)
+                    label_for_containers, overlap, private, same_or_inside, shared_dirs_base, unique_object)
 import agent_profile  # noqa: E402  (on the path through common)
 import engine  # noqa: E402
 from mirror_policy import names as mirror_profile_names  # noqa: E402
@@ -563,9 +563,33 @@ def registry_names(value):
 
 def load_recipe(path, translate=None):
     """Read and validate a recipe; translate maps local archive paths first (Windows entry)."""
+    recipe_path = Path(path)
     try:
-        value = json.loads(Path(path).read_text())
-    except (OSError, ValueError) as error:
+        descriptor = os.open(recipe_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as error:
+        raise SetupError('Cannot read toolchain recipe ' + str(path) + ': ' + str(error)) from None
+    try:
+        with os.fdopen(descriptor, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise SetupError('Toolchain recipe must be a regular file: ' + str(path))
+            if info.st_nlink != 1:
+                raise SetupError('Toolchain recipe must not have multiple hard links: ' + str(path))
+            if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+                raise SetupError('Toolchain recipe must be owned by caller or root and not group/other writable: '
+                                 + str(path))
+            if info.st_size > RECIPE_MAX_BYTES:
+                raise SetupError(f'Toolchain recipe exceeds {RECIPE_MAX_BYTES} bytes: {path}')
+            raw = handle.read(RECIPE_MAX_BYTES + 1)
+    except SetupError:
+        raise
+    except OSError as error:
+        raise SetupError('Cannot read toolchain recipe ' + str(path) + ': ' + str(error)) from None
+    if len(raw) > RECIPE_MAX_BYTES:
+        raise SetupError(f'Toolchain recipe exceeds {RECIPE_MAX_BYTES} bytes: {path}')
+    try:
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, ValueError, SetupError) as error:
         raise SetupError('Cannot read toolchain recipe ' + str(path) + ': ' + str(error)) from None
     if translate and isinstance(value, dict):
         listed = [value.get('source')] if value.get('schema') == 1 else value.get('sources')
@@ -593,7 +617,7 @@ def check_recipe_location(path, env):
     if saved_worktree_scope():
         workspace = workspace.parent
     for mount in (workspace, *(Path(state).resolve() for state in state_directories(env))):
-        if recipe == mount or mount in recipe.parents:
+        if same_or_inside(recipe, mount):
             raise SetupError('Toolchain recipe ' + str(recipe) + ' is inside ' + str(mount) + ', which a session '
                              'started from here can write; keep operator recipes outside project and state '
                              'directories.')
@@ -1286,7 +1310,7 @@ def publish(library, name, staging):
 def _install_recipe(library, recipe, env, *, persist_snapshot=True):
     """Install or replace a validated toolchain recipe dict."""
     name = recipe['name']
-    library = ensure_selinux_library(library, avoid=(INSTALLATION, *state_directories(env)), env=env, create=True)
+    library = ensure_selinux_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(env)), env=env, create=True)
     with locked(library):
         toolchains = installed(library)
         others = {key: item for key, item in toolchains.items() if key != name}
@@ -1359,7 +1383,7 @@ def add(library, argument, env):
 
 def remove(library, name, env=None):
     effective_env = env or os.environ
-    library = prepare_library(library, avoid=(INSTALLATION, *state_directories(effective_env)), create=False)
+    library = prepare_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(effective_env)), create=False)
     if not library.is_dir():
         raise SetupError('toolchain is not installed: ' + name)
     with locked(library):
@@ -1391,7 +1415,7 @@ def restore(library, name, env):
         return 0
     if name and name not in saved_map:
         raise SetupError('saved toolchain recipe is not found: ' + name)
-    resolved_library = prepare_library(library, avoid=(INSTALLATION, *state_directories(env)), create=False)
+    resolved_library = prepare_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(env)), create=False)
     already = installed(resolved_library) if resolved_library.is_dir() else {}
     combined = {**already, **{key: item[1] for key, item in saved_map.items()}}
     targets = [name] if name else sorted(saved_map)
@@ -1435,7 +1459,7 @@ def restore(library, name, env):
 
 
 def verify(library, name, env):
-    library = ensure_selinux_library(library, avoid=(INSTALLATION, *state_directories(env)), env=env, create=False)
+    library = ensure_selinux_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(env)), env=env, create=False)
     if not library.is_dir():
         if name:
             raise SetupError('toolchain is not installed: ' + name)
@@ -1572,7 +1596,7 @@ def size(path):
 
 def listing(library, env):
     """Installed toolchains."""
-    library = prepare_library(library, avoid=(INSTALLATION, *state_directories(env)), create=False)
+    library = prepare_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(env)), create=False)
     toolchains = installed(library) if library.is_dir() else {}
     lines = ['Toolchain library: ' + str(library)]
     if not toolchains:

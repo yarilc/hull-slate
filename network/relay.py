@@ -112,6 +112,18 @@ if __name__ == '__main__':
     pid = os.fork()
     if pid == 0:
         os.close(ready_read)
+        # Double-fork so PID 1 (hull-egress-guard) adopts the relay worker and the
+        # untrusted application is never its direct parent.
+        worker_pid = os.fork()
+        if worker_pid != 0:
+            os._exit(0)
+        try:
+            import ctypes
+            PR_SET_DUMPABLE = 4
+            if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+                os._exit(78)
+        except OSError:
+            os._exit(78)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         try:
@@ -120,6 +132,7 @@ if __name__ == '__main__':
             pass
         finally:
             os._exit(78)
+    os.waitpid(pid, 0)
     channel_socket.close()
     os.close(ready_write)
     # Bound pre-exec readiness and never execute the application if handshake/bind failed.
@@ -128,7 +141,5 @@ if __name__ == '__main__':
     success = bool(available) and os.read(ready_read, 1) == b'1'
     os.close(ready_read)
     if not success:
-        os.kill(pid, signal.SIGTERM)
-        os.waitpid(pid, 0)
         sys.exit('relay preparation failed; restricted startup stopped')
     os.execv(application[0], application)

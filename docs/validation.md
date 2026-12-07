@@ -1,5 +1,23 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-3`: 2026-12-07
+
+Copied from `hull-core` tag `hull-ref-3` (commit `d86e0c6`): `launcher/core.sh`, `launcher/macos/entry.py`, `launcher/macos/guest.py`, `launcher/windows/core.ps1`, `network/agent_profile.py`, `network/guard.c`, `network/policy.py`, `network/relay.py`, `setup/common.py`, `setup/setup.py`, `setup/toolchains.py`, `tests/test_agent_profile.py`, `tests/test_alignment.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_network_policy.py`, `tests/test_setup.py`, `tests/test_toolchains.py`, `tests/windows/shim_tests.ps1`.
+The `tests/test_reference_copy.py` manifest moved to the tag (checklist map `tools/test-areas.json` SHA-256 `85139f0882425b96bd06d0f75f257ac9a3650d982489aaa0488e06d7f8a61857`).
+
+| Check | Result |
+| --- | --- |
+| `python3 -B -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 51 tests (50 passed, 1 skipped, 0 failed). |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (0 findings after renaming `OPENCODE_*` test vars to `HULL_*` and fixing `io.opencode` -> `io.hull-slate` in `tests/test_runtime.py:590`). |
+| `git diff --check` | Passed. |
+| `bash tests/run-runtime.sh` (`--setup-runtime`, `--qualification`, `--wrapper`, default, `--network`) | Unavailable in the session: `localhost/hull-slate:latest` and `localhost/hull-slate-guard-toolchain:development` are absent in the sandbox engine. |
+
+Follow-up after closure:
+
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-2 hull-ref-3`: pending
+- verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
+- on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
+
 ## Unified `opencode` provider profile (2026-12-06)
 
 Replaced the four separate provider profiles (`anthropic-api`, `openai-api`, `openrouter-api`, `opencode-zen`) with a single protected `opencode` profile (`agent/profile.json`, `agent/policies/default.json` revision `opencode-2026-12-06-v2`, `agent/launcher.sh`) covering 32 verified fixed-host HTTPS (`:443`) inference providers (the `network/agent_profile.py` host cap, with zero modifications to shared `hull-core` files), plus a dedicated [docs/providers.md](providers.md) catalog and re-rendered `README.md`. Local inference servers (`opencode-local`) are deferred to a follow-up change involving `hull-core`.

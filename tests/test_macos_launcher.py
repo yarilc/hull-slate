@@ -992,6 +992,29 @@ class MacOSMachineTests(unittest.TestCase):
             self.assertTrue(any(c[:2] == ['machine', 'init'] for c in podman_calls))
             self.assertEqual(known.read_text(), '')
 
+    def test_host_overrides_blocks_shell_podman_and_tmpdir_and_marker_removed(self):
+        env_var = PROFILE.env('ENV_VARS')
+        blocked = {
+            'SHELLOPTS': 'xtrace', 'BASHOPTS': 'cmdhist', 'PS4': '$(id)',
+            'CDPATH': '/tmp', 'GLOBIGNORE': '*', 'TMPDIR': '/tmp/evil',
+            'CONTAINERS_CONF': '/tmp/c.conf', 'PODMAN_CONNECTIONS_CONF': '/tmp/p.conf',
+            'SAFE_USER_VAR': 'ok',
+            env_var: 'SHELLOPTS BASHOPTS PS4 CDPATH GLOBIGNORE TMPDIR CONTAINERS_CONF PODMAN_CONNECTIONS_CONF SAFE_USER_VAR',
+        }
+        forwarded = entry.host_overrides(blocked)
+        self.assertEqual(forwarded.get('SAFE_USER_VAR'), 'ok')
+        for name in ('SHELLOPTS', 'BASHOPTS', 'PS4', 'CDPATH', 'GLOBIGNORE', 'TMPDIR',
+                     'CONTAINERS_CONF', 'PODMAN_CONNECTIONS_CONF'):
+            self.assertNotIn(name, forwarded)
+        # verify_share_marker(..., remove=True) removes the workspace marker immediately
+        ws = self.home / 'proj'
+        ws.mkdir()
+        lease_dir = self.home / 'hull-macos-abc123'
+        marker = ws / '.hull-macos-share-abc123'
+        marker.write_bytes(b'hull-macos-share\n')
+        guest.verify_share_marker(ws, lease_dir, remove=True)
+        self.assertFalse(marker.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

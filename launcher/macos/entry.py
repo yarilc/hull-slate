@@ -97,9 +97,10 @@ def host_overrides(env):
     allowed.update(env.get(PROFILE.env('ENV_VARS'), '').split())
     return {key: value for key, value in env.items()
             if ENV_NAME.fullmatch(key) and (key in allowed or key.startswith(prefixed))
-            and not key.startswith(('WRAPPER_', 'LD_', 'DYLD_', 'SSH_', 'PODMAN_', 'CONTAINER_', 'XDG_',
-                                    prefixed + 'MACOS_'))
-            and key not in ('HOME', 'PATH', 'BASH_ENV', 'ENV', 'SHELL', 'USER', 'LOGNAME', 'IFS',
+            and not key.startswith(('WRAPPER_', 'LD_', 'DYLD_', 'SSH_', 'PODMAN_', 'CONTAINER_',
+                                    'CONTAINERS_', 'XDG_', prefixed + 'MACOS_'))
+            and key not in ('HOME', 'PATH', 'BASH_ENV', 'ENV', 'SHELL', 'SHELLOPTS', 'BASHOPTS',
+                            'PS4', 'CDPATH', 'GLOBIGNORE', 'TMPDIR', 'USER', 'LOGNAME', 'IFS',
                             'PYTHONPATH', 'PYTHONHOME', 'DOCKER_HOST')}
 
 

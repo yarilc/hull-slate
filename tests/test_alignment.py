@@ -92,7 +92,7 @@ def violations(root, identifiers):
 REAL_READERS = ('tests/sandbox_profile.py', 'tests/test_alignment.py', 'tests/test_agent_profile.py',
                 'tests/test_qualification.py')
 REAL_NAMES = re.compile(r'\bREAL_(?:ROOT|PROFILE|WRAPPER|POLICY_FILE)\b|\breal_env\b')
-NEUTRAL_NAME = re.compile(r'\bSANDBOX_[A-Z0-9_]+')
+NEUTRAL_NAME = re.compile(r'\bHULL_[A-Z0-9_]+')
 
 
 def real_profile_readers(root):
@@ -152,7 +152,7 @@ class SharedComponentAlignment(unittest.TestCase):
             for name in (*SHARED_DIRECTORIES, 'tests'):
                 shutil.copytree(ROOT / name, copy / name, ignore=shutil.ignore_patterns('__pycache__'))
             target = copy / 'network/control.py'
-            prefix = 'SANDBOX' + '_COLLIDING'  # kept apart so this file does not collide itself
+            prefix = 'HULL' + '_COLLIDING'  # kept apart so this file does not collide itself
             self.assertEqual(neutral_collisions(copy, prefix), [])
             target.write_text(target.read_text() + '\n# ' + prefix + '_CASE\n')
             self.assertEqual(neutral_collisions(copy, prefix), [prefix + '_CASE'])
@@ -354,7 +354,7 @@ class LauncherConsistency(unittest.TestCase):
         for path in NEUTRAL:
             self.assertIn(path, helper)
         self.assertIn('/opt/hull-egress/', self.image)
-        legacy = re.compile(r'/(?:opt|run)/(?!hull-egress)[a-z0-9-]+-egress\b|\b(?!sandbox-)[a-z0-9]+-egress-guard\b')
+        legacy = re.compile(r'/(?:opt|run)/(?!hull-egress)[a-z0-9-]+-egress\b|\b(?!hull-)[a-z0-9]+-egress-guard\b')
         self.assertEqual(legacy.findall(self.core), [])
         self.assertEqual(legacy.findall(self.image), [])
 

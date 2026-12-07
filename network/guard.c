@@ -375,6 +375,8 @@ int main(int argc, char **argv)
     if (provider)
         (void)connect_proxy();
     prepare_runtime();
+    if (prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) < 0)
+        fail("non-dumpable");
     if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) < 0 ||
         prctl(PR_GET_NO_NEW_PRIVS, 0UL, 0UL, 0UL, 0UL) != 1)
         fail("no_new_privs");

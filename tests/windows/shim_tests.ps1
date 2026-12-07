@@ -1260,6 +1260,34 @@ try {
             Clear-Setting 'WRAPPER_WINDOWS_SANDBOX_TRUSTED'
         }
     }
+
+    Run-Case 'hardening rejects leading dash, dotdot, drvfs WSL_INSTALLATION and PODMAN_* forwarding' {
+        try {
+            foreach ($bad in @('-evil', 'a..b', '..')) {
+                Set-Setting ($P + '_WINDOWS_MACHINE') $bad
+                $r = Invoke-Entry { & $Entry -c true }
+                Assert-Equal 1 $r.Code ('bad machine ' + $bad)
+                Clear-Setting ($P + '_WINDOWS_MACHINE')
+            }
+            foreach ($badPath in @('/mnt/c/evil', '/home/user/../evil')) {
+                Set-Setting ($P + '_WSL_INSTALLATION') $badPath
+                $r = Invoke-Entry { & $Entry -c true }
+                Assert-Equal 1 $r.Code ('bad WSL_INSTALLATION ' + $badPath)
+                Clear-Setting ($P + '_WSL_INSTALLATION')
+            }
+            Set-Setting 'PODMAN_CONNECTIONS_CONF' '/tmp/evil.conf'
+            Set-Setting ($P + '_ENV_VARS') 'PODMAN_CONNECTIONS_CONF'
+            $r = Invoke-Entry { & $Entry -c true }
+            Assert-Equal 0 $r.Code ('launch with blocked PODMAN_*: ' + $r.Err)
+            $call = Get-LaunchCall $r
+            Assert-True (-not (($call.WslEnv -split ':') -contains 'PODMAN_CONNECTIONS_CONF/u')) 'PODMAN_* not forwarded'
+        } finally {
+            Clear-Setting ($P + '_WINDOWS_MACHINE')
+            Clear-Setting ($P + '_WSL_INSTALLATION')
+            Clear-Setting 'PODMAN_CONNECTIONS_CONF'
+            Clear-Setting ($P + '_ENV_VARS')
+        }
+    }
 } finally {
     Set-Location -LiteralPath $location
     Remove-Item -LiteralPath $work -Recurse -Force

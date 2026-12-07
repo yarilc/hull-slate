@@ -2985,6 +2985,31 @@ class ProfileWithoutMethodsSetupTests(unittest.TestCase):
             self.assertNotIn('FIXTURE_SHELL_' + suffix, result['env'])
         self.assertIn('FIXTURE_SHELL_NETWORK', result['env'])
 
+    def test_removed_auth_method_migrates_for_setup_but_stays_strict_on_launch(self):
+        # Saved provider preferences referencing a removed auth method fail on launch
+        # (migrate=False) and reset to a valid profile default during setup (migrate=True).
+        prefs = common.defaults(self.root / 'installed')
+        prefs['auth'] = 'removed-legacy-auth'
+        prefs['network'] = 'provider'
+        prefs['endpoint'] = 'default'
+        prefs['proxy_image'] = '0' * 64
+        path = self.root / 'obsolete-setup.json'
+        path.write_text(json.dumps(prefs))
+        path.chmod(0o600)
+        with self.assertRaisesRegex(common.SetupError, 'Invalid network/authentication choice'):
+            common.load(path, migrate=False)
+        migrated = common.load(path, migrate=True)
+        self.assertEqual(migrated['auth'], next(iter(common.PROFILE.auth)))
+        self.assertEqual(migrated['network'], 'provider')
+
+        # In offline mode, a removed auth method resets to 'none'.
+        prefs['network'] = 'offline'
+        prefs['proxy_image'] = ''
+        path.write_text(json.dumps(prefs))
+        migrated_offline = common.load(path, migrate=True)
+        self.assertEqual(migrated_offline['auth'], 'none')
+        self.assertEqual(migrated_offline['network'], 'offline')
+
 
 if __name__ == '__main__':
     unittest.main()

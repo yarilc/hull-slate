@@ -4,7 +4,7 @@ set -Eeuo pipefail
 project_root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 image=${HULL_SLATE_IMAGE:-localhost/hull-slate:latest}
 # The runner image needs Python 3.11+, Bash, GNU timeout, Git and Podman remote.
-tools_image=${OPENCODE_TEST_TOOLS_IMAGE:-$image}
+tools_image=${HULL_TEST_TOOLS_IMAGE:-$image}
 # The launch service's socket: a Unix CONTAINER_HOST, else the runtime directory's.
 # Host Podman delegation was removed, so no delegation override applies.
 socket=''
@@ -58,9 +58,9 @@ podman run --rm --interactive --label io.hull-slate.acceptance=runner \
     --workdir "$project_root" \
     --env HOME=/tmp \
     --env CONTAINER_HOST=unix:///run/podman/podman.sock \
-    --env OPENCODE_RUNTIME_TESTS=1 --env HULL_RUNTIME_TESTS=1 \
-    --env "HULL_SLATE_IMAGE=$image" --env "OPENCODE_TEST_TOOLS_IMAGE=$tools_image" \
-    --env "OPENCODE_TEST_STATE_ROOT=$native_root" --env "HULL_TEST_STATE_ROOT=$native_root" \
+    --env HULL_RUNTIME_TESTS=1 --env HULL_RUNTIME_TESTS=1 \
+    --env "HULL_SLATE_IMAGE=$image" --env "HULL_TEST_TOOLS_IMAGE=$tools_image" \
+    --env "HULL_TEST_STATE_ROOT=$native_root" --env "HULL_TEST_STATE_ROOT=$native_root" \
     "${guard_environment[@]}" \
     --entrypoint python3 "$tools_image" \
     -B -m unittest "${selection[@]}" "$@"

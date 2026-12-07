@@ -676,6 +676,26 @@ class LauncherArgumentTests(LauncherCase):
                 for controller in {'memory', 'cpu', 'pids'} - set(delegated):
                     self.assertIn(agent_budgets.cgroup_reason(controller, manager), result.stderr)
 
+    def test_tmpdir_with_delimiters_or_workspace_overlap_refused(self):
+        arch = 'arm64' if os.uname().machine == 'aarch64' else 'amd64'
+        bad_colon = self.base / 'tmp:colon'
+        bad_comma = self.base / 'tmp,comma'
+        bad_ws = self.project / 'subtmp'
+        for d in (bad_colon, bad_comma, bad_ws):
+            d.mkdir(parents=True, exist_ok=True)
+        cases = (
+            (bad_colon, 'forbidden delimiter'),
+            (bad_comma, 'forbidden delimiter'),
+            (bad_ws, 'overlaps workspace'),
+        )
+        for bad_dir, expected in cases:
+            with self.subTest(bad_dir=bad_dir.name):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(TMPDIR=str(bad_dir), FAKE_PLATFORM=f'linux/{arch}')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(any(call and call[0] == 'create' for call in self.calls()))
+
 
 class LauncherHostStateTests(LauncherCase):
     """Phase 3-4: workspace, isolated state, engine and cgroup checks, SELinux labels."""

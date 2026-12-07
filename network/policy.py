@@ -18,7 +18,7 @@ SPECIAL_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
     '224.0.0.0/4', '240.0.0.0/4', '::/96', '::ffff:0:0/96',
     '64:ff9b::/96', '64:ff9b:1::/48', '100::/64', '100:0:0:1::/64',
     '2001::/23', '2001:db8::/32', '2002::/16', '2620:4f:8000::/48',
-    '3fff::/20', '5f00::/16', 'fc00::/7', 'fe80::/10', 'ff00::/8',
+    '3fff::/20', '5f00::/16', 'fc00::/7', 'fe80::/10', 'fec0::/10', 'ff00::/8',
 ))
 
 class PolicyError(ValueError):
@@ -196,6 +196,7 @@ def public_address(value):
     # ipaddress classifications vary across Python releases; be conservative.
     return (address.is_global and not address.is_multicast and not address.is_reserved
             and not address.is_loopback and not address.is_link_local
+            and not getattr(address, 'is_site_local', False)
             and not address.is_unspecified and not address.is_private
             and not (isinstance(address, ipaddress.IPv6Address) and
                      (address.ipv4_mapped or address.sixtofour or address.teredo))

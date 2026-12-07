@@ -34,7 +34,7 @@ LIMIT_PROBE = ('for f in memory.max memory.high pids.max cpu.max cgroup.max.desc
                '[ -e /sys/fs/cgroup/$f ] || continue; v=$(cat /sys/fs/cgroup/$f); '
                'if { printf "%s\\n" "$v" > /sys/fs/cgroup/$f; } 2>/dev/null; then echo "limit=$f:writable"; '
                'else echo "limit=$f:denied"; fi; done')
-ENABLED = os.environ.get('OPENCODE_RUNTIME_TESTS') == '1'
+ENABLED = os.environ.get('HULL_RUNTIME_TESTS') == '1'
 
 
 def engine_budgets(env):
@@ -114,14 +114,14 @@ def terminal_shell(command, script, env, cwd, timeout=90):
         os.close(master)
 
 
-@unittest.skipUnless(ENABLED, 'set OPENCODE_RUNTIME_TESTS=1 for real rootless checks')
+@unittest.skipUnless(ENABLED, 'set HULL_RUNTIME_TESTS=1 for real rootless checks')
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         root = ROOT / '.test-state'
         root.mkdir(exist_ok=True)
         self.base = Path(tempfile.mkdtemp(prefix='opencode-runtime-', dir=root)).resolve()
         self.addCleanup(shutil.rmtree, self.base)
-        state_root = os.environ.get('OPENCODE_TEST_STATE_ROOT')
+        state_root = os.environ.get('HULL_TEST_STATE_ROOT')
         self.home = Path(tempfile.mkdtemp(prefix='opencode-home-', dir=state_root)).resolve()
         self.addCleanup(shutil.rmtree, self.home)
         self.assertEqual(self.home.stat().st_mode & 0o777, 0o700, 'Use tests/run-runtime.sh for native Linux state')
@@ -511,7 +511,7 @@ bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true && echo BWRAP_OK
         host_socket=query.stdout.strip()
         visible='/run/opencode-test/socket.sock'
         # The caller needs host tooling; select the same runner image explicitly.
-        runner=os.environ.get('OPENCODE_TEST_TOOLS_IMAGE',IMAGE)
+        runner=os.environ.get('HULL_TEST_TOOLS_IMAGE',IMAGE)
         base_cmd=['podman','run','--rm','--label','io.hull-slate.acceptance='+self.base.name,'--interactive','--read-only','--userns=keep-id',
                   '--user',f'{os.getuid()}:{os.getgid()}', '--volume',f'{ROOT}:{ROOT}:ro',
                   '--volume',f'{self.base}:{self.base}:rw','--volume',f'{self.home}:{self.home}:rw',
@@ -587,7 +587,7 @@ for i in $(seq 1 100); do test -e "$PWD/ready" && break; sleep 0.1; done
             self.assertTrue(ids,'session container not found by its ownership label')
             labels=self.engine('inspect','--format','{{json .Config.Labels}}',ids.split()[0]).stdout
             import json
-            keys=[k for k in json.loads(labels) if k.startswith('io.opencode')]
+            keys=[k for k in json.loads(labels) if k.startswith('io.hull-slate')]
             self.assertEqual(keys,['io.hull-slate.session'])
             (self.project/'ready').write_text('')
             out,err=process.communicate('set -e\n'+script+'exit 7\n',timeout=60)
@@ -656,7 +656,7 @@ printf scratch > "$HOME/scratch"''',HULL_SLATE_READONLY_STATE='1')
 
     def archive_recipe(self, name, commands, **values):
         import hashlib, io, json, tarfile
-        native = Path(tempfile.mkdtemp(prefix='opencode-toolchain-', dir=os.environ.get('OPENCODE_TEST_STATE_ROOT')))
+        native = Path(tempfile.mkdtemp(prefix='opencode-toolchain-', dir=os.environ.get('HULL_TEST_STATE_ROOT')))
         self.addCleanup(shutil.rmtree, native)
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode='w:gz') as archive:
@@ -692,7 +692,7 @@ printf scratch > "$HOME/scratch"''',HULL_SLATE_READONLY_STATE='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('toolchain check failed for broken', result.stderr)
         self.assertFalse((library / 'broken').exists())
-        context = Path(tempfile.mkdtemp(prefix='opencode-image-', dir=os.environ.get('OPENCODE_TEST_STATE_ROOT')))
+        context = Path(tempfile.mkdtemp(prefix='opencode-image-', dir=os.environ.get('HULL_TEST_STATE_ROOT')))
         self.addCleanup(shutil.rmtree, context)
         (context / 'opt/imgtool/bin').mkdir(parents=True)
         (context / 'opt/imgtool/bin/imgtool').write_text('#!/bin/sh\necho image-tool\n')
@@ -740,7 +740,7 @@ echo toolchains-ok''')
         self.assertIn('omitted', result.stdout)
 
 
-@unittest.skipUnless(ENABLED, 'set OPENCODE_RUNTIME_TESTS=1 for real rootless Podman checks')
+@unittest.skipUnless(ENABLED, 'set HULL_RUNTIME_TESTS=1 for real rootless Podman checks')
 class SessionEngineTests(unittest.TestCase):
     """The session container engine on a real rootless engine (session-container-engine)."""
 
@@ -753,7 +753,7 @@ class SessionEngineTests(unittest.TestCase):
                                        capture_output=True, text=True, check=True).stdout.strip()
 
     def setUp(self):
-        workspace_root = Path(os.environ.get('OPENCODE_TEST_STATE_ROOT', str(ROOT / '.test-state')))
+        workspace_root = Path(os.environ.get('HULL_TEST_STATE_ROOT', str(ROOT / '.test-state')))
         workspace_root.mkdir(parents=True, exist_ok=True)
         self.base = Path(tempfile.mkdtemp(prefix='engine-', dir=workspace_root)).resolve()
         self.addCleanup(shutil.rmtree, self.base, True)

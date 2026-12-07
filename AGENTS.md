@@ -22,7 +22,7 @@
 `test_windows_bootstrap.py`, `test_windows_enter.py`, `test_macos_launcher.py`,
 `guard_terminal_probe.py`,
 `tests/windows/shim_tests.ps1` and their fixtures) are copied unchanged from
-`hull-core` at tag `hull-ref-2`. Never edit them here, and never add
+`hull-core` at tag `hull-ref-3`. Never edit them here, and never add
 an agent identifier (`opencode`, `anthropic`, `openai`, `openrouter`) to them.
 The shared `setup/toolchains.py` manages the operator toolchain library,
 mounted read-only at `/toolchains`, and its read-only `.images` store.
@@ -149,7 +149,7 @@ bash tests/run-runtime.sh --network   # restricted modes, real rootless Podman
 bash tests/run-runtime.sh --guard     # guard fixtures (toolchain image required)
 ```
 
-Other modes: `--qualification`, `--network-feasibility`, `--network-policy`, `--mux`, `--guard-idle`. The tooling image defaults to the OpenCode image; `OPENCODE_TEST_TOOLS_IMAGE` can select another image with Python 3.11+, Bash, GNU timeout, Git and Podman remote. Tests never import actual credentials.
+Other modes: `--qualification`, `--network-feasibility`, `--network-policy`, `--mux`, `--guard-idle`. The tooling image defaults to the OpenCode image; `HULL_TEST_TOOLS_IMAGE` can select another image with Python 3.11+, Bash, GNU timeout, Git and Podman remote. Tests never import actual credentials.
 
 Keep synthetic evidence separate from real acceptance in `docs/validation.md`. Check OpenTUI startup and quit interactively in a PTY in addition to version output, and inspect test-owned resources afterward. Temporary transcripts and Python caches are ignored by `.gitignore`; production build inputs remain governed solely by `.containerignore`.
 

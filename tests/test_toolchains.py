@@ -1570,6 +1570,34 @@ class ToolchainTests(unittest.TestCase):
         with self.assertRaisesRegex(common.SetupError, 'regular file'):
             toolchains.restore(self.library, None, env)
 
+    def test_load_recipe_hardening_and_0644_compatibility(self):
+        good = {'schema': 2, 'name': 'oktool', 'version': '1.0',
+                'sources': [{'url': 'https://example.test/a.tar', 'sha256': 'a' * 64}],
+                'check': ['tool'], 'default': False}
+        # 0o644 regular file (as written by rocky9-systemd-toolchain / al2023-systemd-toolchain build.sh) is accepted.
+        f644 = self.base / 'ok644.json'
+        f644.write_text(json.dumps(good))
+        f644.chmod(0o644)
+        self.assertEqual(toolchains.load_recipe(f644)['name'], 'oktool')
+        # Group/other writable rejected.
+        f666 = self.base / 'bad666.json'
+        f666.write_text(json.dumps(good))
+        f666.chmod(0o666)
+        with self.assertRaisesRegex(common.SetupError, 'group/other writable'):
+            toolchains.load_recipe(f666)
+        # Hardlinked recipe rejected.
+        linked = self.base / 'linked.json'
+        os.link(f644, linked)
+        with self.assertRaisesRegex(common.SetupError, 'hard links'):
+            toolchains.load_recipe(linked)
+        linked.unlink()
+        # Duplicate JSON key rejected.
+        dup = self.base / 'dup.json'
+        dup.write_text('{"schema": 2, "schema": 2, "name": "oktool"}')
+        dup.chmod(0o600)
+        with self.assertRaisesRegex(common.SetupError, 'Duplicate JSON key|Cannot read'):
+            toolchains.load_recipe(dup)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -180,4 +180,4 @@ authority and unrestricted networking.
 
 **Contracts & maintainers:** [Setup reference](docs/setup.md) · [Network contract](docs/network-contract.md) · [Validation record](docs/validation.md)
 
-Shared components and user guides adopted from `hull-core` `hull-ref-2`.
+Shared components and user guides adopted from `hull-core` `hull-ref-3`.

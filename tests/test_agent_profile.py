@@ -349,6 +349,12 @@ class FixtureProfileTests(unittest.TestCase):
         hosts = {host for item in PROFILE.auth.values() for host in item['hosts']}
         self.assertTrue(all(host.endswith('.test') for host in hosts), hosts)
 
+    def test_neutral_env_blocks_tls_git_python_and_shell_hooks(self):
+        for name in ('NODE_TLS_REJECT_UNAUTHORIZED', 'OPENSSL_CONF', 'GIT_EXEC_PATH',
+                     'GIT_SSH_COMMAND', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
+                     'PYTHONUSERBASE', 'PYTHONINSPECT', 'PROMPT_COMMAND', 'CDPATH'):
+            self.assertIn(name, agent_profile.NEUTRAL_ENV)
+
 
 if __name__ == '__main__':
     unittest.main()

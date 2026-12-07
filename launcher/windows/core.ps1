@@ -176,13 +176,13 @@ $machineOverride = Get-Setting ($P + '_WINDOWS_MACHINE')
 $distroOverride = Get-Setting ($P + '_WSL_DISTRO')
 $userOverride = Get-Setting ($P + '_WSL_USER')
 $selectionError = $null
-if ($null -ne $machineOverride -and $machineOverride -cnotmatch '^[A-Za-z0-9._-]+\z') {
-    $selectionError = $P + '_WINDOWS_MACHINE must contain only letters, digits, ''.'', ''_'' and ''-'''
+if ($null -ne $machineOverride -and ($machineOverride -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $machineOverride.Contains('..'))) {
+    $selectionError = $P + '_WINDOWS_MACHINE must start with a letter or digit, contain only letters, digits, ''.'', ''_'' and ''-'', and not contain ''..'''
 }
 foreach ($pair in @(@(($P + '_WSL_DISTRO'), $distroOverride), @(($P + '_WSL_USER'), $userOverride))) {
-    if ($null -ne $pair[1] -and $pair[1] -cnotmatch '^[A-Za-z0-9._-]+\z') {
+    if ($null -ne $pair[1] -and ($pair[1] -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $pair[1].Contains('..'))) {
         if ($null -eq $selectionError) {
-            $selectionError = $pair[0] + ' must contain only letters, digits, ''.'', ''_'' and ''-'''
+            $selectionError = $pair[0] + ' must start with a letter or digit, contain only letters, digits, ''.'', ''_'' and ''-'', and not contain ''..'''
         }
     }
 }
@@ -200,15 +200,17 @@ $installation = Get-Setting ($P + '_WSL_INSTALLATION')
 if ($null -eq $installation) {
     $bootstrap = '.local/lib/' + $name + '/current/launcher/windows/bootstrap.sh'
     $installationText = '~/.local/lib/' + $name
-} elseif ($installation -cmatch '^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z') {
+} elseif ($installation -cmatch '^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\z' -and
+    $installation -cnotmatch '(?:^|/)\.\.(?:/|\z)' -and
+    $installation -cnotmatch '^/mnt(?:/|\z)') {
     $bootstrap = $installation + '/current/launcher/windows/bootstrap.sh'
     $installationText = $installation
 } else {
     $bootstrap = $null
     $installationText = $installation
     if ($null -eq $selectionError) {
-        $selectionError = $P + '_WSL_INSTALLATION must be an absolute distribution path of letters, digits, ' +
-            '''.'', ''_'', ''-'' and ''/'', without a trailing ''/'''
+        $selectionError = $P + '_WSL_INSTALLATION must be a native Linux absolute distribution path of letters, digits, ' +
+            '''.'', ''_'', ''-'' and ''/'', without ''..'', ''/mnt/'' or a trailing ''/'''
     }
 }
 $wslPresent = $null -ne (Get-Command -Name 'wsl.exe' -CommandType Application -ErrorAction SilentlyContinue)
@@ -615,7 +617,7 @@ Assert-ProtectedWindowsHostPath $location.ProviderPath ($strings.Contains('--hul
 # Names forwarded to the distribution (design D4); empty values count as unset.
 $reservedNames = @('WSLENV', 'BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'CDPATH', 'GLOBIGNORE', 'IFS', 'PS4',
     'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'PWD', 'OLDPWD', 'TMPDIR')
-$reservedPrefixes = @('WRAPPER_WINDOWS_', 'WRAPPER_HOST_', 'LD_', 'PYTHON', 'XDG_', 'WSL_', 'CONTAINER_', 'CONTAINERS_')
+$reservedPrefixes = @('WRAPPER_WINDOWS_', 'WRAPPER_HOST_', 'LD_', 'PYTHON', 'XDG_', 'WSL_', 'CONTAINER_', 'CONTAINERS_', 'PODMAN_')
 $forwarded = New-Object 'System.Collections.Generic.SortedSet[string]' ([StringComparer]::Ordinal)
 foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
     $variable = [string]$key
@@ -729,8 +731,18 @@ $lease = Enter-MachineSession $machineName
 try {
     Resolve-ActiveTarget
     Assert-Machine
-    Invoke-WslSession $sessionEnv @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/sh', '-c',
-        ('cd && exec /bin/bash ' + $bootstrap))
+    $bootstrapCmd = 'cd && exec /bin/bash ' + $bootstrap
+    if ($null -ne $installation) {
+        $bootstrapCmd = ('cd && p=$(readlink -f -- ' + $installation + ') && ' +
+            'case "$(stat -f -c %T -- "$p" 2>/dev/null)" in 9p|v9fs|drvfs|fuseblk|cifs|smb*) ' +
+            'printf "%s: unsafe non-native installation path: %s\n" "' + $name + '" "$p" >&2; exit 1 ;; esac && ' +
+            'uid=$(id -u) && own=$(stat -c "%u %a" -- "$p") && ' +
+            'case "$own" in "0 "*|"$uid "*) ;; *) printf "%s: untrusted installation owner: %s\n" "' + $name + '" "$p" >&2; exit 1 ;; esac && ' +
+            'mode=${own#* }; perm=$((8#$mode & 022)); ' +
+            'if [ "$perm" -ne 0 ]; then printf "%s: installation path is group/other writable: %s\n" "' + $name + '" "$p" >&2; exit 1; fi && ' +
+            'exec /bin/bash ' + $bootstrap)
+    }
+    Invoke-WslSession $sessionEnv @('-d', $script:distro, '-u', $script:user, '--exec', '/bin/sh', '-c', $bootstrapCmd)
     $code = $script:SessionCode
     if ($code -eq -1 -or $code -eq 255) {
         if (-not (Test-User)) { Exit-MissingUser }

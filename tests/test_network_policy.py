@@ -337,3 +337,8 @@ class TLSManifestTests(unittest.TestCase):
                 proxy.validate_manifest(manifest | {'filter': GUARD_FILTERS[arch]}, 'fixture-policy', NARROW_PROFILE, 'fixture')
                 with self.assertRaises(ValueError):
                     proxy.validate_manifest(manifest | {'filter': GUARD_FILTERS[other]}, 'fixture-policy', NARROW_PROFILE, 'fixture')
+
+    def test_ipv6_site_local_is_denied_as_public(self):
+        for address in ('fec0::1', 'fec0:0:0:ffff::1', 'feff::1'):
+            with self.subTest(address=address):
+                self.assertFalse(policy.public_address(address))

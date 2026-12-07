@@ -983,6 +983,23 @@ cleanup_build_ca() {
     build_ca_stage=''
 }
 
+validate_staging_dir() {
+    local dir=$1 label=$2 physical state
+    if [[ "$dir" == *[:,$'\r'$'\n']* ]]; then
+        die "unsafe $label path (contains forbidden delimiter characters): $dir"
+    fi
+    physical=$(readlink -m -- "$dir")
+    if [[ -n "${workspace_mount:-}" ]]; then
+        [[ "$physical/" != "$workspace_mount/"* && "$workspace_mount/" != "$physical/"* ]] \
+            || die "unsafe $label path (overlaps workspace; check TMPDIR): $dir"
+    fi
+    for state in "${writable_state[@]}"; do
+        [[ -z "$state" ]] && continue
+        [[ "$physical/" != "$state/"* && "$state/" != "$physical/"* ]] \
+            || die "unsafe $label path (overlaps writable state; check TMPDIR): $dir"
+    done
+}
+
 core_build_image() {
     local keyword base stage stages=' ' build_args=()
     core_build_inputs_hash
@@ -1031,6 +1048,7 @@ core_build_image() {
         trap 'cleanup_build_ca; exit 130' INT
         trap 'cleanup_build_ca; exit 143' TERM
         trap 'cleanup_build_ca; exit 129' HUP
+        validate_staging_dir "$build_ca_stage" 'build CA stage'
         ((selinux_enabled == 0)) || label_new_directory "$build_ca_stage"
         (umask 077; cat -- "$ca_bundle" >"$build_ca_stage/build-ca.pem" \
             && chmod 0400 -- "$build_ca_stage/build-ca.pem") \
@@ -1854,6 +1872,7 @@ core_create_start() {
     else
         session_dir=$(umask 077; mktemp -d)
     fi
+    validate_staging_dir "$session_dir" 'session staging'
     # On an SELinux engine the session files mounted into the proxy, the agent
     # and the session engine need the shared label (design D1 of
     # support-selinux-egress-sessions). The directory belongs to this launch,
