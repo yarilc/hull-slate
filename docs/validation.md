@@ -1850,3 +1850,11 @@ received HTTP `403` for an unapproved module. That evidence is for
   OpenTUI results when exercised.
 - Propagate OpenCode's parity row after merge. Track any new defects from
   post-closure runs in separate changes.
+
+
+## 2026-12-07 — Update shared `node:22-bookworm-slim` base digest
+
+- **Change:** `update-node-22-bookworm-slim-base` (workspace root OpenSpec change)
+- **Base image:** updated `Containerfile` `FROM` from `docker.io/library/node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da` (Node.js 22.23.4) to `docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb` (Node.js 22.23.5, multi-arch `linux/amd64` + `linux/arm64`, created `2026-11-24`). `OPENCODE_VERSION=2.4.4`, `OPENSPEC_VERSION=2.3.0`, and all shared `hull-core` files remain unchanged.
+- **Checks executed:** `python3 -B -m unittest tests.test_image_pins tests.test_alignment tests.test_reference_copy` — **35/35 OK** (0 skipped, 0 failures).
+- **Host build & runtime verification:** Operator rebuilt all Hull images on the host with the new base digest; active container runtime verified `node --version` = `v22.23.5` and `openspec --version` = `2.3.0`.

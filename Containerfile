@@ -1,6 +1,6 @@
 # Image inputs are pinned. Update them only through the maintenance procedure in
 # README.md ("Updating pinned image inputs") and record the result in docs/validation.md.
-FROM docker.io/library/node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da
+FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
 ARG OPENSPEC_VERSION=2.3.0
 # Official anomalyco/opencode v2.4.4 release archives and SHA-256 values from
