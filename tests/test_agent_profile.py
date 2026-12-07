@@ -355,6 +355,21 @@ class FixtureProfileTests(unittest.TestCase):
                      'PYTHONUSERBASE', 'PYTHONINSPECT', 'PROMPT_COMMAND', 'CDPATH'):
             self.assertIn(name, agent_profile.NEUTRAL_ENV)
 
+    def test_forwarded_env_and_expanded_caps(self):
+        raw = json.loads((AGENT_FIXTURE / 'profile.json').read_text())
+        raw['native']['protected_env'] = [f'CUSTOM_VAR_{i}' for i in range(40)]
+        raw['native']['forwarded_env'] = ['CUSTOM_KEY', 'FIXTURE_CUSTOM_']
+        raw['auth']['account']['hosts'] = [f'h{i}.example.test' for i in range(40)]
+        loaded = agent_profile.validate(raw)
+        self.assertEqual(loaded.forwarded_env_names, ('CUSTOM_KEY',))
+        self.assertEqual(loaded.forwarded_env_prefixes, ('FIXTURE_CUSTOM_',))
+        self.assertEqual(len(loaded.protected_env), 40)
+        for bad in ('PATH', 'LD_', 'PODMAN_', 'CONTAINERS_', 'SHELLOPTS', 'TMPDIR', 'A_'):
+            broken = json.loads((AGENT_FIXTURE / 'profile.json').read_text())
+            broken['native']['forwarded_env'] = [bad]
+            with self.assertRaises(agent_profile.ProfileError, msg=bad):
+                agent_profile.validate(broken)
+
 
 if __name__ == '__main__':
     unittest.main()

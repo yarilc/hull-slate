@@ -91,12 +91,13 @@ def protects_workspace(workspace, protected):
 def host_overrides(env):
     prefixed = PROFILE.env_prefix + '_'
     allowed = FORWARDED | {variable.lower() for variable in FORWARDED if variable.endswith('_PROXY')}
-    allowed |= {PROFILE.config_dir_env, *PROFILE.credential_envs}
+    allowed |= {PROFILE.config_dir_env, *PROFILE.credential_envs, *PROFILE.forwarded_env_names}
     if PROFILE.approval_bypass_env:
         allowed.add(PROFILE.approval_bypass_env)
     allowed.update(env.get(PROFILE.env('ENV_VARS'), '').split())
+    allowed_prefixes = (prefixed, *PROFILE.forwarded_env_prefixes)
     return {key: value for key, value in env.items()
-            if ENV_NAME.fullmatch(key) and (key in allowed or key.startswith(prefixed))
+            if ENV_NAME.fullmatch(key) and (key in allowed or key.startswith(allowed_prefixes))
             and not key.startswith(('WRAPPER_', 'LD_', 'DYLD_', 'SSH_', 'PODMAN_', 'CONTAINER_',
                                     'CONTAINERS_', 'XDG_', prefixed + 'MACOS_'))
             and key not in ('HOME', 'PATH', 'BASH_ENV', 'ENV', 'SHELL', 'SHELLOPTS', 'BASHOPTS',

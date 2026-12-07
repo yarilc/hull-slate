@@ -109,6 +109,21 @@ $native = $wrapperProfile.PSObject.Properties['native']
 if ($null -eq $native) { Exit-Entry 'the wrapper profile agent/profile.json has no native' }
 $configEnv = Get-ProfileText $native.Value 'config_dir_env' $envName
 $bypassEnv = Get-ProfileText $native.Value 'approval_bypass_env' $envName -Optional
+$profileForwardedNames = New-Object 'System.Collections.Generic.List[string]'
+$profileForwardedPrefixes = New-Object 'System.Collections.Generic.List[string]'
+$forwardedEnvProp = $native.Value.PSObject.Properties['forwarded_env']
+if ($null -ne $forwardedEnvProp -and $null -ne $forwardedEnvProp.Value) {
+    foreach ($item in @($forwardedEnvProp.Value)) {
+        $text = [string]$item
+        if ($text -cmatch '^[A-Z][A-Z0-9_]*_\z' -and $text.Length -ge 3) {
+            [void]$profileForwardedPrefixes.Add($text)
+        } elseif ($text -cmatch $envName) {
+            [void]$profileForwardedNames.Add($text)
+        } else {
+            Exit-Entry ('the wrapper profile agent/profile.json has an invalid native.forwarded_env entry: ' + $text)
+        }
+    }
+}
 $entryName = $name + '.ps1'
 # Provider networking exists only for a profile with authentication methods.
 $authProperty = $wrapperProfile.PSObject.Properties['auth']
@@ -646,6 +661,22 @@ foreach ($credential in $credentialEnvs) {
         [void]$forwarded.Add($credential)
     } elseif ($null -ne (Get-Setting $credential)) {
         [Console]::Error.WriteLine($name + ': ' + $credential + ' is not forwarded, because the distribution sets it')
+    }
+}
+foreach ($extraName in $profileForwardedNames) {
+    if (-not (Test-ReservedName $extraName)) { [void]$forwarded.Add($extraName) }
+}
+if ($profileForwardedPrefixes.Count -gt 0) {
+    foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
+        $variable = [string]$key
+        if ($variable -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { continue }
+        if (Test-ReservedName $variable) { continue }
+        foreach ($pfx in $profileForwardedPrefixes) {
+            if ($variable.StartsWith($pfx, [StringComparison]::Ordinal)) {
+                [void]$forwarded.Add($variable)
+                break
+            }
+        }
     }
 }
 $listed = Get-Setting ($P + '_ENV_VARS')

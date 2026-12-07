@@ -1,5 +1,23 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-4`: 2026-12-07
+
+Copied from `hull-core` tag `hull-ref-4` (commit `cffd940`): `launcher/macos/entry.py`, `launcher/windows/core.ps1`, `network/agent_profile.py`, `tests/test_agent_profile.py`, `tests/test_macos_launcher.py`.
+Wrapper-specific Wave 2 alignment: Added `OVHCLOUD_API_KEY` and `STACKIT_API_KEY` to `native.protected_env`, declared `native.forwarded_env` (`OPENCODE_` + provider API keys) for macOS/Windows forwarding, wired `NODE_EXTRA_CA_CERTS` + `--ignore-scripts` for `@fission-ai/openspec`, and added `--proto-redir '=https'` on `curl`.
+
+| Check | Result |
+| --- | --- |
+| `python3 -B -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 52 tests (51 passed, 1 skipped, 0 failed). |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (0 findings). |
+| `git diff --check` | Passed. |
+| `bash tests/run-runtime.sh` (`--setup-runtime`, `--qualification`, `--wrapper`, default, `--network`) | Unavailable in the session: `localhost/hull-slate:latest` and `localhost/hull-slate-guard-toolchain:development` are absent in the sandbox engine. |
+
+Follow-up after closure:
+
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-3 hull-ref-4`: pending
+- verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
+- on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
+
 ## Adoption of `hull-ref-3`: 2026-12-07
 
 Copied from `hull-core` tag `hull-ref-3` (commit `d86e0c6`): `launcher/core.sh`, `launcher/macos/entry.py`, `launcher/macos/guest.py`, `launcher/windows/core.ps1`, `network/agent_profile.py`, `network/guard.c`, `network/policy.py`, `network/relay.py`, `setup/common.py`, `setup/setup.py`, `setup/toolchains.py`, `tests/test_agent_profile.py`, `tests/test_alignment.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_network_policy.py`, `tests/test_setup.py`, `tests/test_toolchains.py`, `tests/windows/shim_tests.ps1`.

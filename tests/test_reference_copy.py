@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-3'
-REFERENCE_COMMIT = 'd86e0c6109c97ba758e99bc55fdc445104966042'
+REFERENCE_TAG = 'hull-ref-4'
+REFERENCE_COMMIT = 'cffd9406a58c19e1e27766e55574a7be03c784e5'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('launcher', 'network', 'setup')
@@ -31,11 +31,11 @@ MANIFEST = {
     'launcher/engine/resolv.conf': '8e40d95c29f83fe652b8a5d0dfda2ecfd94f9b51e0f406a517de1a3aa3fc6ad5',
     'launcher/engine/start.sh': '71be15dfe695fe96387db6d7511f1ba939d2adce3cec6cf1e6ae8177283dfe99',
     'launcher/engine/storage.conf': '6840d833cd823f2dfff9906b732ea889f5c046118a2acf3063f25c921d85108a',
-    'launcher/macos/entry.py': '6062e707d295477271319e9ab6d9d94b7bbe8bcf1ddefddb59c5869244a47181',
+    'launcher/macos/entry.py': '3119a6fdc7e44c8fd63f624f2afa6f74778592224244ce7aee2e6628398341c0',
     'launcher/macos/guest.py': '10b038d3e3ffc2b21878644966b200e4b2840e4d11d0a69286e3c0564b1cf446',
     'launcher/macos/machine.py': 'e50069b23804e31cf80f17837c633b41226e02985c4d6932f5944376730317f6',
     'launcher/windows/bootstrap.sh': '35fe292c4451c394ed156970eb3f1a7d686f2a1e38b6a0fce2e261859c385331',
-    'launcher/windows/core.ps1': '7d12f1985c834e61e7f7b86d63213abf5b8badd2e0c3bb840685e4b6bf1011a9',
+    'launcher/windows/core.ps1': '7e9670b302a310d96b549d92652b5929fc906444e9cf6bf37ae4e99b37837508',
     'launcher/windows/enter.sh': 'dd0d2d2bca8be8fc79917f0fcc81ec6aff9f44b48bb562fb63eaa959a2026c94',
     'launcher/windows/install.ps1': 'fe2f733afa97ad943c42e71eafb61d09bbd8c2b73cbce512c72e7f8747dadd26',
     'launcher/windows/machine.ps1': 'da4c559f7205ef984065ff7ef7dd6711465fc091315f81d1e308815771f43523',
@@ -44,7 +44,7 @@ MANIFEST = {
     'network/Containerfile': '5fc77ed50f8d9daa3da79ec3f5e6d93edea3472c516831c8c6ec15d3b1ff60d2',
     'network/README.md': 'ec1ac3194679de93bb71f0e7149436124366cd7442de8944d11d40ba943c76ab',
     'network/agent_budgets.py': '316e82ece5e6cd29014fc31b4fd3d693fb91b4fb9ceba00dc462ad75fd7fdb41',
-    'network/agent_profile.py': '5c122fadfc71661411efbbb50f818fc2204a578bbb681ca68014a1127b998a91',
+    'network/agent_profile.py': 'fcf6828dcb8e023a714bcf9cc4fd9684cb87a83827dcfc45e364bb77511c1b84',
     'network/build-guard.sh': 'f38421398cff75fcca0550ecf796b9401c044a3519d5ef40e97b5d16e9a6042b',
     'network/control.py': '2697d965f48099d5fc75f4a2396827016c427d28c0e440fc4b6133bf1359a449',
     'network/guard-build.Containerfile': 'a3b35facaa2ff3b2d16ad1b22f2e778df82532e47425ab7fe1e66d7bf1d70d2a',
@@ -99,13 +99,13 @@ MANIFEST = {
     'tests/network_fixture.py': '1ca72af54ca825c4c081d04a26fd2a7deeeee9b785bd8da6aa945c2e87050786',
     'tests/proxy_budget_fixture.py': 'cde9c888d3842045752a93ec1963110749a3d9cd4d48ef76d199e0b4847fea67',
     'tests/sandbox_profile.py': '382d59fdf8cd02115ff054fc30c056c640131867e9718e5f73c73994084d027e',
-    'tests/test_agent_profile.py': '31187300e7cbf951be10c712fbe5aca7e8b2fb328c067b2c175dbf2075522bcb',
+    'tests/test_agent_profile.py': '7a3e0a2f75538c1f1e0901ac472ad3ea7f8c6712b3d8fa97f336a709df65282e',
     'tests/test_alignment.py': '4eb3737d955f2fecec4bfe354b7e7b2da08f1f943db982e61dd7b65ffc40460b',
     'tests/test_dependency_mirror.py': '340cc159729c9ce03f16f84db8c9b01257ed47fc31887a2af85960fe4d8bde86',
     'tests/test_engine.py': '743debd9ab77292a178123caf584b6599f4cb2dbc61cd9a63e2e47e46e433860',
     'tests/test_guard.py': '631f75f6110541486c94fd920113b22cc659e547dc3803cdd5040ef3afc8a308',
     'tests/test_launcher.py': '11887bb1ffb8fc5034b1475ac38e96f3dfb04f82fc5a8b7a6ec9a0ec87081c9c',
-    'tests/test_macos_launcher.py': '9a9aae7514ad541263ef20f992ec7559884e9e25945ede0feda16853ac50bfe3',
+    'tests/test_macos_launcher.py': '605abc79a7f0301ff810167aea68e58ea48151bfa4005dda12f1c1ad6aee34a4',
     'tests/test_mirror_profiles.py': 'f9d2d51c952264f756110f052856bbd858b48e742ad77a1b9831d8237a88d555',
     'tests/test_mux.py': '2b238c3390f9dca5ba6ab4b78f58495ca0dcf549931ab60da183801aa3fbb5e8',
     'tests/test_network_feasibility.py': 'a03d12f3fc512c9e1a89a9eb84d40446931e9c94266906a05c248730528338ac',

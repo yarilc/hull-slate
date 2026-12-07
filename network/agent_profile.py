@@ -116,6 +116,8 @@ class Profile:
         self.private_shared_dirs = native.get('private_shared_dirs', False)
         # Variables (and '_'-terminated prefixes) the agent itself reads; toolchains cannot set them.
         self.protected_env = tuple(native.get('protected_env', ()))
+        # Optional host variables (and '_'-terminated prefixes) forwarded by macOS/Windows entries.
+        self.forwarded_env = tuple(native.get('forwarded_env', ()))
         self.auth = {key: dict(item) for key, item in value['auth'].items()}
         self.prompt_for_provider = value.get('prompt_for_provider', False)
         # The harness the wrapper runs, for documentation only (absent for the reference shell).
@@ -137,6 +139,14 @@ class Profile:
     @property
     def credential_envs(self):
         return tuple(item['credential_env'] for item in self.auth.values() if 'credential_env' in item)
+
+    @property
+    def forwarded_env_names(self):
+        return tuple(entry for entry in self.forwarded_env if not entry.endswith('_'))
+
+    @property
+    def forwarded_env_prefixes(self):
+        return tuple(entry for entry in self.forwarded_env if entry.endswith('_'))
 
     @property
     def default_mode(self):
@@ -190,7 +200,8 @@ def validate(value):
         fail('install.files must be distinct agent files outside network/, setup/ and agent/')
     native = value['native']
     fields(native, ('home', 'command', 'config_dir_env', 'config_home', 'shared_dirs'),
-           ('approval_bypass_env', 'private_shared_dirs', 'protected_env', 'exec', 'exec_tmp'), where='native')
+           ('approval_bypass_env', 'private_shared_dirs', 'protected_env', 'forwarded_env', 'exec', 'exec_tmp'),
+           where='native')
     for key in ('private_shared_dirs', 'exec_tmp'):
         if type(native.get(key, False)) is not bool:
             fail('native.' + key + ' must be a boolean')
@@ -198,11 +209,20 @@ def validate(value):
         string(native['exec'], re.compile(r'(/[A-Za-z0-9._-]+)+'), 'native.exec')
         if '..' in native['exec'].split('/'):
             fail('native.exec must be an absolute path without ..')
-    for entry in strings(native.get('protected_env', []), AGENT_ENV, 'native.protected_env', minimum=0, maximum=32):
+    for entry in strings(native.get('protected_env', []), AGENT_ENV, 'native.protected_env', minimum=0, maximum=64):
         if entry.endswith('_') and len(entry) < 3:
             fail('native.protected_env prefixes need at least three characters')
         if entry in NEUTRAL_ENV or entry.startswith(NEUTRAL_ENV_PREFIXES):
             fail('native.protected_env repeats a neutral protected variable: ' + entry)
+    forbidden_forward_names = {'SHELLOPTS', 'BASHOPTS', 'PS4', 'GLOBIGNORE', 'TMPDIR', 'WSLENV',
+                               'USER', 'LOGNAME', 'PWD', 'OLDPWD'}
+    forbidden_forward_prefixes = ('WRAPPER_', 'SSH_', 'PODMAN_', 'CONTAINER_', 'CONTAINERS_', 'WSL_', 'LD_', 'DYLD_')
+    for entry in strings(native.get('forwarded_env', []), AGENT_ENV, 'native.forwarded_env', minimum=0, maximum=64):
+        if entry.endswith('_') and len(entry) < 3:
+            fail('native.forwarded_env prefixes need at least three characters')
+        if (entry in NEUTRAL_ENV or entry in forbidden_forward_names
+                or entry.startswith(NEUTRAL_ENV_PREFIXES) or entry.startswith(forbidden_forward_prefixes)):
+            fail('native.forwarded_env must not include neutral or transport variable: ' + entry)
     string(native['home'], re.compile(r'/[a-z0-9][a-z0-9._-]*'), 'native.home')
     string(native['command'], NAME, 'native.command')
     for key in ('config_dir_env', 'approval_bypass_env'):
@@ -216,7 +236,7 @@ def validate(value):
         fail('native.config_home is private and cannot also be shared')
     auth = value['auth']
     # No method means no provider mode: offline and unrestricted only.
-    if type(auth) is not dict or len(auth) > 8:
+    if type(auth) is not dict or len(auth) > 16:
         fail('auth')
     policies = set()
     for method, item in auth.items():
@@ -229,7 +249,7 @@ def validate(value):
         if item['policy_profile'] in policies:
             fail('policy profiles must be distinct')
         policies.add(item['policy_profile'])
-        if not isinstance(item['hosts'], list) or not 1 <= len(item['hosts']) <= 32:
+        if not isinstance(item['hosts'], list) or not 1 <= len(item['hosts']) <= 128:
             fail('auth.' + method + '.hosts')
         try:
             hosts = [hostname(host) for host in item['hosts']]

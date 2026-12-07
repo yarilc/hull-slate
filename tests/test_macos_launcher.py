@@ -1015,6 +1015,28 @@ class MacOSMachineTests(unittest.TestCase):
         guest.verify_share_marker(ws, lease_dir, remove=True)
         self.assertFalse(marker.exists())
 
+    def test_host_overrides_forwards_profile_declared_env_and_prefixes(self):
+        fake_profile = type('P', (), {
+            'env_prefix': PROFILE.env_prefix,
+            'config_dir_env': PROFILE.config_dir_env,
+            'credential_envs': PROFILE.credential_envs,
+            'approval_bypass_env': PROFILE.approval_bypass_env,
+            'forwarded_env_names': ('MY_API_KEY',),
+            'forwarded_env_prefixes': ('FIXTURE_CUSTOM_',),
+            'env': PROFILE.env,
+        })()
+        with patch.object(entry, 'PROFILE', fake_profile):
+            forwarded = entry.host_overrides({
+                'MY_API_KEY': 'secret',
+                'FIXTURE_CUSTOM_CONFIG': '{"permission":{"bash":"deny"}}',
+                'UNLISTED_VAR': 'ignored',
+                'SHELLOPTS': 'xtrace',
+            })
+        self.assertEqual(forwarded.get('MY_API_KEY'), 'secret')
+        self.assertEqual(forwarded.get('FIXTURE_CUSTOM_CONFIG'), '{"permission":{"bash":"deny"}}')
+        self.assertNotIn('UNLISTED_VAR', forwarded)
+        self.assertNotIn('SHELLOPTS', forwarded)
+
 
 if __name__ == '__main__':
     unittest.main()

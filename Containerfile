@@ -57,7 +57,8 @@ RUN --mount=type=secret,id=build-ca,required=false \
         xz-utils \
         zip \
     && rm -f /tmp/apt-bootstrap-ca.pem \
-    && npm install --global --omit=dev \
+    && if [ -s /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi \
+    && npm install --global --omit=dev --ignore-scripts \
         "@fission-ai/openspec@${OPENSPEC_VERSION}" \
     && test "$(openspec --version)" = "$OPENSPEC_VERSION" \
     && apt-get clean \
@@ -79,7 +80,7 @@ RUN --mount=type=secret,id=build-ca,required=false \
     && mkdir /tmp/opencode-install \
     && cat /etc/ssl/certs/ca-certificates.crt > /tmp/opencode-install/ca.pem \
     && if [ -s /run/secrets/build-ca ]; then cat /run/secrets/build-ca >> /tmp/opencode-install/ca.pem; fi \
-    && curl --fail --show-error --silent --location --cacert /tmp/opencode-install/ca.pem "$opencode_url" -o /tmp/opencode-install/opencode.tar.gz \
+    && curl --fail --show-error --silent --location --proto-redir '=https' --cacert /tmp/opencode-install/ca.pem "$opencode_url" -o /tmp/opencode-install/opencode.tar.gz \
     && printf '%s  /tmp/opencode-install/opencode.tar.gz\n' "$opencode_sha256" | sha256sum --check --strict - \
     && tar -xzf /tmp/opencode-install/opencode.tar.gz -C /tmp/opencode-install opencode \
     && install -m 0755 /tmp/opencode-install/opencode /usr/local/bin/opencode \
