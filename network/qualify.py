@@ -588,11 +588,11 @@ def main():
             require_engine(args, identity)
             needs_gate = args[0] == 'qualify' or not reusable_report(
                 identity, reusable, paths, allow_missing=bootstrap)
-            if needs_gate and bootstrap:
+            if needs_gate and args[0] in ('bootstrap', 'check'):
                 waited = locks.enter_context(bootstrap_lock(identity, paths, gate.deadline))
                 if waited and (identity, reusable) != records.fingerprint(ROOT, env, gate.run, platform, gate.token):
                     raise GateError('enforcement inputs changed while waiting for qualification; retry the launch')
-                needs_gate = not reusable_report(identity, reusable, paths, allow_missing=True)
+                needs_gate = not reusable_report(identity, reusable, paths, allow_missing=bootstrap)
             if needs_gate:
                 if bootstrap:
                     print(PREFIX + 'running local qualification before starting the session', file=sys.stderr)

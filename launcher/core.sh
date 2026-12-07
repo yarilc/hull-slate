@@ -1714,28 +1714,44 @@ created_command_starts() {
     done
 }
 
-# This launcher as <pid>-<start time>: unique while it runs, never reused after.
+# This launcher as <pid>-<start time>[-<pidns>]: unique while it runs, never reused after.
 launcher_identity() {
-    local stat fields
+    local stat fields pidns=''
     { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
     read -r -a fields <<<"${stat##*) }"
     [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
-    printf '%s-%s' "$1" "${fields[19]}"
+    pidns=$(readlink "/proc/$1/ns/pid" 2>/dev/null || true)
+    if [[ "$pidns" =~ ^pid:\[([0-9]+)\]$ ]]; then
+        printf '%s-%s-%s' "$1" "${fields[19]}" "${BASH_REMATCH[1]}"
+    else
+        printf '%s-%s' "$1" "${fields[19]}"
+    fi
 }
 
 # Remove the engines, of any wrapper, whose launcher no longer runs: an
 # interrupted launch could not remove its own (session-owned engine storage).
 engine_reconcile() {
-    local listing id owner
+    local listing id owner self_ns='' owner_pid owner_ns
+    self_ns=$(readlink /proc/self/ns/pid 2>/dev/null || true)
+    [[ "$self_ns" =~ ^pid:\[([0-9]+)\]$ ]] && self_ns=${BASH_REMATCH[1]} || self_ns=''
     # The owner comes from inspect: in `ps` templates `.Labels` is a map in
     # Podman 4.3 and a string in Podman 6.2, and no label template works on both.
-    listing=$(engine ps --filter "label=hull-engine.owner" --format '{{.ID}}' 2>/dev/null) || return 0
+    listing=$(engine ps --all --filter "label=hull-engine.owner" --format '{{.ID}}' 2>/dev/null) || return 0
     while read -r id; do
         [[ "$id" =~ ^[a-f0-9]{12,64}$ ]] || continue
         owner=$(engine container inspect --format '{{index .Config.Labels "hull-engine.owner"}}' "$id" \
             2>/dev/null) || continue
-        [[ "$owner" =~ ^[0-9]+-[0-9]+$ ]] || continue
-        [[ "$(launcher_identity "${owner%%-*}" || true)" != "$owner" ]] || continue
+        if [[ "$owner" =~ ^([0-9]+)-[0-9]+-([0-9]+)$ ]]; then
+            owner_pid=${BASH_REMATCH[1]}
+            owner_ns=${BASH_REMATCH[2]}
+            # Never remove an engine owned by a launcher in another PID namespace.
+            [[ -z "$self_ns" || "$owner_ns" == "$self_ns" ]] || continue
+        elif [[ "$owner" =~ ^([0-9]+)-[0-9]+$ ]]; then
+            owner_pid=${BASH_REMATCH[1]}
+        else
+            continue
+        fi
+        [[ "$(launcher_identity "$owner_pid" || true)" != "$owner" ]] || continue
         engine rm --force --volumes --time 0 --ignore "$id" >/dev/null 2>&1 || true
     done <<<"$listing"
 }

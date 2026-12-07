@@ -92,3 +92,19 @@ class PlatformTests(unittest.TestCase):
             host = copy.deepcopy(self.host()); mutate(host)
             with self.subTest(host=host), self.assertRaises(platform.PlatformError):
                 self.validate(host)
+
+    def test_lsm_mode_observes_sysfs_files(self):
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            se = p / 'enforce'
+            aa = p / 'enabled'
+            se.write_text('1\n')
+            aa.write_text('Y\n')
+            self.assertEqual(platform.lsm_mode(se, aa), {'selinux': 'enforcing', 'apparmor': 'enabled'})
+            se.write_text('0\n')
+            aa.write_text('N\n')
+            self.assertEqual(platform.lsm_mode(se, aa), {'selinux': 'permissive', 'apparmor': 'disabled'})
+            self.assertEqual(platform.lsm_mode(p / 'missing-se', p / 'missing-aa'),
+                             {'selinux': 'disabled', 'apparmor': 'disabled'})

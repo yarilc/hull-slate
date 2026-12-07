@@ -748,3 +748,20 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
                 peer_writer.close()
                 running.cancel()
                 await asyncio.gather(running, peer, return_exceptions=True)
+
+    def test_mirror_header_combining_go_dotdot_npm_tgz_and_rewrite_semaphore(self):
+        # Duplicate Cache-Control headers are combined so no-store on the second disables caching.
+        _, headers = mirror.header_lines(b'HTTP/1.1 200 OK\r\nCache-Control: public\r\nCache-Control: no-store\r\n\r\n')
+        self.assertIn('no-store', headers['cache-control'])
+        self.assertFalse(mirror.cacheable((200, headers, 10, False)))
+        # go_route rejects '..@v1.0.0' in sumdb lookup.
+        upstream = {'ecosystem': 'go', 'module_prefixes': ['github.com/example']}
+        with self.assertRaises(mirror.Rejected):
+            mirror.go_route(['sumdb', 'sum.golang.org', 'lookup', '..@v1.0.0'], upstream)
+        # npm package named foo.tgz is NOT treated as a tarball artifact unless under /-/.
+        npm_up = {'ecosystem': 'npm', 'base_url': 'https://registry.npmjs.org/'}
+        pkg_route = mirror.Route('p', 'r', npm_up, 'foo.tgz')
+        tar_route = mirror.Route('p', 'r', npm_up, 'foo/-/foo-1.0.0.tgz')
+        self.assertFalse(mirror.is_npm_tarball(pkg_route))
+        self.assertTrue(mirror.is_npm_tarball(tar_route))
+        self.assertEqual(mirror.Client().rewrite_limit._value, mirror.MAX_CONCURRENT_REWRITES)

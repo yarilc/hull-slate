@@ -58,6 +58,27 @@ def server_version(value):
     return version
 
 
+def lsm_mode(selinux_enforce='/sys/fs/selinux/enforce', apparmor_enabled='/sys/module/apparmor/parameters/enabled'):
+    """Observe kernel SELinux/AppArmor enforcement state when sysfs is readable."""
+    selinux = 'unknown'
+    try:
+        raw = Path(selinux_enforce).read_text(encoding='ascii').strip()
+        selinux = 'enforcing' if raw == '1' else 'permissive' if raw == '0' else 'unknown'
+    except FileNotFoundError:
+        selinux = 'disabled'
+    except OSError:
+        selinux = 'unknown'
+    apparmor = 'unknown'
+    try:
+        raw = Path(apparmor_enabled).read_text(encoding='ascii').strip().upper()
+        apparmor = 'enabled' if raw in ('Y', '1') else 'disabled' if raw in ('N', '0') else 'unknown'
+    except FileNotFoundError:
+        apparmor = 'disabled'
+    except OSError:
+        apparmor = 'unknown'
+    return {'selinux': selinux, 'apparmor': apparmor}
+
+
 def validate(host, version, backend, endpoint, engine):
     if engine != 'true linux true':
         raise PlatformError('verified Linux rootless same-host Unix service required')

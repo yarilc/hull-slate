@@ -140,6 +140,7 @@ class Proxy:
         relay = asyncio.create_task(upstream())
         decision = asyncio.create_task(decided.wait())
         waiter = None
+        succeeded = False
         try:
             async with asyncio.timeout(INSPECTION_TIMEOUT):
                 retrying = False
@@ -164,6 +165,7 @@ class Proxy:
                             parser.feed(data)
                         else:
                             parser.hold(data)
+            succeeded = True
         except asyncio.TimeoutError:
             raise TLSRejected('tls-timeout') from None
         except TLSRejected as error:
@@ -175,8 +177,8 @@ class Proxy:
                 if task:
                     task.cancel()
             state['stop'] = True
-            # A read can be cancelled without losing data; a relay send in flight completes.
-            if state['reading']:
+            # On clean exit, let an in-flight relay send finish; on failure or while reading, cancel promptly.
+            if state['reading'] or not succeeded:
                 relay.cancel()
             await asyncio.gather(relay, return_exceptions=True)
         writer.write(parser.held() if retrying else parser.surplus())

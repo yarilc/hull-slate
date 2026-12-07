@@ -85,6 +85,8 @@ def header_lines(data):
         if key in headers:
             if key in FRAMING_HEADERS or key == 'location':
                 raise Rejected('ambiguous-header-field')
+            if key == 'cache-control':
+                headers[key] = headers[key] + ', ' + value.strip(' ')
             continue
         headers[key] = value.strip(' ')
     return first, headers
@@ -201,7 +203,7 @@ def go_route(parts, upstream):
             return '/'.join(parts)
         if len(action) >= 2 and action[0] == 'lookup':
             module, separator, version = action[-1].rpartition('@')
-            if separator and GO_VERSION.fullmatch(version):
+            if separator and module not in ('', '.', '..') and GO_VERSION.fullmatch(version):
                 go_module([*action[1:-1], module], upstream)
                 return '/'.join(parts)
         if (len(action) >= 4 and action[0] == 'tile' and re.fullmatch('[0-9]{1,2}', action[1])
@@ -429,8 +431,14 @@ async def forward_response(request, reader, sink, response=None, cache_file=None
         await asyncio.wait_for(stream(), BODY_TIMEOUT)
 
 
+def is_npm_tarball(destination):
+    return (destination.upstream.get('ecosystem') == 'npm'
+            and '/-/' in destination.suffix and destination.suffix.endswith('.tgz'))
+
+
 def cache_key(request, destination):
-    artifact = destination.upstream.get('artifact') or destination.suffix.endswith(('.rpm', '.jar', '.tgz', '.zip', '.whl'))
+    artifact = (destination.upstream.get('artifact') or is_npm_tarball(destination)
+                or destination.suffix.endswith(('.rpm', '.jar', '.zip', '.whl')))
     if (request.method != 'GET' or not artifact
             or any(key != 'accept' for key in request.headers)):
         return None
@@ -528,11 +536,15 @@ def cargo_download(raw, destination):
     raise Rejected('cargo-download-prefix-denied')
 
 
+MAX_CONCURRENT_REWRITES = 8
+
+
 class Client:
     def __init__(self, ca_bundle=None, resolver=resolved_addresses):
         self.context = ssl.create_default_context(cafile=ca_bundle)
         self.resolver = resolver
         self.pending = set()
+        self.rewrite_limit = asyncio.Semaphore(MAX_CONCURRENT_REWRITES)
 
     async def connect(self, destination):
         url = urlsplit(destination.url)
@@ -653,7 +665,7 @@ class Client:
             return
         ecosystem = destination.upstream['ecosystem']
         metadata = (not destination.upstream.get('artifact') and (ecosystem == 'pypi' or
-                    (ecosystem == 'npm' and not destination.suffix.endswith('.tgz')) or
+                    (ecosystem == 'npm' and not is_npm_tarball(destination)) or
                     (ecosystem == 'cargo' and destination.suffix == 'config.json')))
         if metadata and 'range' in request.headers:
             raise Rejected('mirror-index-range-denied')
@@ -673,7 +685,8 @@ class Client:
                 if request.method == 'HEAD':
                     await sink(response_head((200, headers, None, False)))
                     return
-                data = rewrite_index(await index_data(reader, response), response[1], destination)
+                async with self.rewrite_limit:
+                    data = rewrite_index(await index_data(reader, response), response[1], destination)
                 if len(data) > MAX_INDEX:
                     raise Rejected('mirror-index-too-large')
                 await sink(response_head((200, headers, len(data), False)))
