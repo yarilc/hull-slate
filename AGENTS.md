@@ -111,13 +111,13 @@ session, a native Linux host, a Windows host, nor a real installation.
   wrapper's own image, profile and tests; the reference's record is the
   evidence for the shared tests that use only the fixture profiles.
 - **Parallel checks:** an agent that can start subagents runs independent
-  checks in parallel on a faster model, such as Haiku, GPT Luna or Gemini
-  Hydrogen: separate runner modes, unit runs in different images, log
-  summaries. It checks each report against the logs before recording it,
-  and the record names the checks that shared an engine. A check that
-  failed because of another suite on the same engine runs again alone, and
-  the record names both results. An agent without subagents runs the checks
-  itself, in parallel processes where the tools allow.
+  checks in parallel on a faster model: separate runner modes, unit runs in
+  different images, log summaries. It checks each report against the logs
+  before recording it, and the record names the checks that shared an
+  engine. A check that failed because of another suite on the same engine
+  runs again alone, and the record names both results. An agent without
+  subagents runs the checks itself, in parallel processes where the tools
+  allow.
 - **Test storage in a session:** `$HOME`, `/tmp` and `/var/tmp` are `noexec`
   there. Point `HULL_TEST_TMPDIR` at a new directory on the workspace
   mount, and remove it afterwards, or tests with stubs fail for the
