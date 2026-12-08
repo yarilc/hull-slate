@@ -404,10 +404,18 @@ class GuardTests(unittest.TestCase):
                     time.sleep(0.02)
                 fd = os.open(self.fixture, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    late.bind(f'/proc/self/fd/{fd}/late.sock')
+                    try:
+                        late.bind(f'/proc/self/fd/{fd}/.late.sock.tmp')
+                        late.listen(4)
+                        os.rename('.late.sock.tmp', 'late.sock', src_dir_fd=fd, dst_dir_fd=fd)
+                    except OSError:
+                        try:
+                            os.unlink('.late.sock.tmp', dir_fd=fd)
+                        except FileNotFoundError:
+                            pass
+                        raise
                 finally:
                     os.close(fd)
-                late.listen(4)
             except BaseException as error:
                 errors.append(error)
         worker = threading.Thread(target=create_late)

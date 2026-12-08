@@ -36,6 +36,16 @@ REAL_WORK_GLOB = '.' + REAL_PROFILE.name + '-qualification-*'
 GUARD_FILES = tuple('network/bin/' + name for name in (records.GUARD, records.GUARD + '.sha256'))
 
 
+def process_gone_or_zombie(pid, proc_root=Path('/proc')):
+    try:
+        stat = (proc_root / str(pid) / 'stat').read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    _, _, tail = stat.rpartition(')')
+    fields = tail.split()
+    return bool(fields) and fields[0] == 'Z'
+
+
 def install_qualified_files(install):
     """Copy into ``install`` what the runtime gate digests and what the wrapper reads.
 
@@ -534,6 +544,55 @@ class QualificationContracts(unittest.TestCase):
                 self.assertEqual(fake.command('rm')[2:], ['--force', '--time', '0', '--ignore', fake.listener])
                 self.assertTrue(fake.removed)
                 self.assertTrue(all((project / link).exists() for link in ('alias.sock', 'hardlink.sock', 'late.sock')))
+
+    def test_late_socket_is_published_only_after_listen_and_cleans_up_on_error(self):
+        real_socket = socket.socket
+        observed = []
+
+        class InspectingSocket(real_socket):
+            def listen(self, *args):
+                if getattr(self, '_late_staging_dir', None) is not None:
+                    observed.append((self._late_staging_dir / 'late.sock').exists())
+                    observed.append((self._late_staging_dir / '.late.sock.tmp').is_socket())
+                return super().listen(*args)
+
+            def bind(self, address):
+                result = super().bind(address)
+                if isinstance(address, str) and address.endswith('/.late.sock.tmp'):
+                    self._late_staging_dir = Path(os.path.realpath(os.path.dirname(address)))
+                return result
+
+        with patch.object(qualify.socket, 'socket', InspectingSocket):
+            _, phase, _ = self.phase_case('offline')
+        self.assertEqual(observed, [False, True])
+        self.assertTrue((phase / 'project' / 'late.sock').is_socket())
+        self.assertFalse((phase / 'project' / '.late.sock.tmp').exists())
+
+        class FailingListenSocket(real_socket):
+            def listen(self, *args):
+                if getattr(self, '_fail_late', False):
+                    raise OSError('simulated listen failure')
+                return super().listen(*args)
+
+            def bind(self, address):
+                result = super().bind(address)
+                if isinstance(address, str) and address.endswith('/.late.sock.tmp'):
+                    self._fail_late = True
+                return result
+
+        class FastFailFake(FakePhase):
+            def guarded(self):
+                (self.project / 'guard-ready').touch()
+                time.sleep(0.1)
+                return 'qualification-probe-ok'
+
+        with patch.object(qualify.socket, 'socket', FailingListenSocket):
+            with self.assertRaisesRegex(qualify.GateError, 'late socket fixture missing'):
+                self.phase_case('offline', fake=FastFailFake)
+        # No temporary staging socket remains in any phase project directory.
+        for candidate in Path(self.scratch()).parent.glob('*'):
+            if candidate.is_dir():
+                self.assertFalse(list(candidate.rglob('.late.sock.tmp')))
 
     def test_concurrent_cases_keep_separate_unix_fixtures(self):
         base = self.scratch()
@@ -1281,8 +1340,7 @@ time.sleep(60)
             pid = int(pidfile.read_text())
             deadline = time.monotonic()+2
             while time.monotonic()<deadline:
-                stat = Path(f'/proc/{pid}/stat')
-                if not stat.exists() or stat.read_text().split()[2]=='Z':
+                if process_gone_or_zombie(pid):
                     break
                 time.sleep(.02)
             else:
@@ -1559,8 +1617,7 @@ os.execv(os.environ['QUALIFY_ENGINE'],[os.environ['QUALIFY_ENGINE'],*args])
             self.assertLess(time.monotonic()-started,21)
             self.assertFalse((self.project/'agent-started').exists())
             pid=int(marker.read_text())
-            stat=Path(f'/proc/{pid}/stat')
-            self.assertTrue(not stat.exists() or stat.read_text().split()[2]=='Z')
+            self.assertTrue(process_gone_or_zombie(pid))
         finally:
             if process.poll() is None:
                 process.kill(); process.communicate()

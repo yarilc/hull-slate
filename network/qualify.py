@@ -222,8 +222,16 @@ class Gate:
                 if (project / 'guard-ready').exists():
                     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     sockets.append(server)
-                    server.bind(f'/proc/self/fd/{directory}/late.sock')
-                    server.listen(8)
+                    try:
+                        server.bind(f'/proc/self/fd/{directory}/.late.sock.tmp')
+                        server.listen(8)
+                        os.rename('.late.sock.tmp', 'late.sock', src_dir_fd=directory, dst_dir_fd=directory)
+                    except OSError:
+                        try:
+                            os.unlink('.late.sock.tmp', dir_fd=directory)
+                        except FileNotFoundError:
+                            pass
+                        raise
                     return
                 finished.wait(.02)
 

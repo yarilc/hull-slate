@@ -104,9 +104,12 @@ if args[0] == 'snapshot':
     ready = os.environ.get('FAKE_READY')
     if ready is not None:
         (session / 'transport/ready').write_text(ready + '\n')
-        listener = socket.socket(socket.AF_UNIX)
-        listener.bind(str(session / 'transport/proxy.sock'))
-        listener.close()
+        fd = os.open(session / 'transport', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(f'/proc/self/fd/{fd}/proxy.sock')
+        finally:
+            os.close(fd)
     print(os.environ['FAKE_POLICY_IDENTITY'])
 elif args[0] == 'qualification-input':
     print(os.environ.get('FAKE_QUALIFICATION', 'e' * 32 + ' 1'))
@@ -119,6 +122,16 @@ def unix_sockets_available():
     except OSError:
         return False
     return True
+
+
+def process_gone_or_zombie(pid, proc_root=Path('/proc')):
+    try:
+        stat = (proc_root / str(pid) / 'stat').read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+    _, _, tail = stat.rpartition(')')
+    fields = tail.split()
+    return bool(fields) and fields[0] == 'Z'
 
 
 class SessionHelper(unittest.TestCase):
@@ -666,11 +679,9 @@ class SessionHelper(unittest.TestCase):
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate(timeout=5)
         deadline = time.monotonic() + 2
-        while Path(f'/proc/{stalled}').exists() and time.monotonic() < deadline:
-            stat = Path(f'/proc/{stalled}/stat')
-            if stat.exists() and stat.read_text().split()[2] == 'Z':
-                break
+        while not process_gone_or_zombie(stalled) and time.monotonic() < deadline:
             time.sleep(0.02)
+        self.assertTrue(process_gone_or_zombie(stalled))
         self.assertTrue((self.session / 'proxy.pending').exists())
         self.log.unlink()
         result = self.stop()
@@ -721,8 +732,37 @@ class SessionHelper(unittest.TestCase):
         self.assertIn('cleanup rm failed or timed out', result.stderr)
         self.assertIn('proxy=' + PROXY, result.stderr)
         stalled = int(Path(str(self.log) + '.stalled').read_text())
-        stat = Path(f'/proc/{stalled}/stat')
-        self.assertTrue(not stat.exists() or stat.read_text().split()[2] == 'Z')
+        self.assertTrue(process_gone_or_zombie(stalled))
+
+    def test_process_gone_or_zombie_handles_vanishing_stat_and_spaced_comm(self):
+        fake_proc = self.base / 'fake-proc'
+        fake_proc.mkdir()
+        # Missing /proc/<pid>/stat (reaped between exists() and read_text()) counts as gone.
+        self.assertTrue(process_gone_or_zombie(999999, proc_root=fake_proc))
+        # Zombie with spaces and parentheses in comm.
+        zombie_dir = fake_proc / '42'
+        zombie_dir.mkdir()
+        (zombie_dir / 'stat').write_text('42 (my worker (1)) Z 1 42 42 0 -1\n')
+        self.assertTrue(process_gone_or_zombie(42, proc_root=fake_proc))
+        # Running/sleeping process with spaces in comm is not gone.
+        alive_dir = fake_proc / '43'
+        alive_dir.mkdir()
+        (alive_dir / 'stat').write_text('43 (my worker) S 1 43 43 0 -1\n')
+        self.assertFalse(process_gone_or_zombie(43, proc_root=fake_proc))
+
+    def test_fake_control_binds_proxy_socket_under_deep_path_exceeding_af_unix_limit(self):
+        if not unix_sockets_available():
+            self.skipTest('AF_UNIX unavailable; run on the host')
+        deep_session = self.base / ('deep-segment-' * 9) / 'session.deep'
+        deep_session.mkdir(parents=True, mode=0o700)
+        socket_path = deep_session / 'transport/proxy.sock'
+        self.assertGreater(len(str(socket_path).encode()), 108)
+        result = subprocess.run(
+            [sys.executable, '-I', str(self.install / 'network/control.py'), 'snapshot',
+             '--session', str(deep_session)],
+            env=self.env | {'FAKE_READY': 'ready'}, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(socket_path.is_socket())
 
     def test_stop_prints_the_sanitized_diagnostics_tail(self):
         (self.session / 'logs').mkdir()
