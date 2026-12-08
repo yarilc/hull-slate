@@ -384,7 +384,7 @@ function Clear-Setting([string]$Name) {
     if (Test-Path -LiteralPath ('Env:' + $Name)) { Remove-Item -LiteralPath ('Env:' + $Name) }
 }
 
-function Set-FakeMachineState([string]$Machines, [string]$Running, [string]$WslDistros, [string]$WslRunning) {
+function Write-FakeMachineState([string]$Machines, [string]$Running, [string]$WslDistros, [string]$WslRunning) {
     if ([IO.Directory]::Exists($script:PodmanState)) { [IO.Directory]::Delete($script:PodmanState, $true) }
     [void][IO.Directory]::CreateDirectory($script:PodmanState)
     [IO.File]::WriteAllText((Join-Path $script:PodmanState 'machines'), $Machines)
@@ -403,7 +403,7 @@ function Initialize-Case {
     $env:FAKE_WSL_RECORD = $script:Record
     $env:FAKE_PODMAN_RECORD = $script:PodmanRecord
     $env:FAKE_PODMAN_STATE = $script:PodmanState
-    Set-FakeMachineState 'hull' 'hull' 'podman-hull' 'podman-hull'
+    Write-FakeMachineState 'hull' 'hull' 'podman-hull' 'podman-hull'
     [IO.File]::WriteAllText((Join-Path $script:Checkout 'VERSION'), "1.0.0`n")
     [IO.File]::WriteAllText((Join-Path $script:Checkout 'launcher/core.sh'), "#!/usr/bin/env bash`n:`n")
     # A fresh per-user folder, profile folder and user PATH for every case.
@@ -501,7 +501,7 @@ try {
         Assert-Equal $Launch (Get-LaunchCall $r).Arguments.ToArray() 'launch call'
     }
     Test-Case 'Machine distribution and user selection / Other distribution and user' {
-        Set-FakeMachineState 'other-machine' 'other-machine' 'Ubuntu other-machine' 'Ubuntu other-machine'
+        Write-FakeMachineState 'other-machine' 'other-machine' 'Ubuntu other-machine' 'Ubuntu other-machine'
         $env:FIXTURE_AGENT_WSL_DISTRO = 'other-machine'
         $env:FIXTURE_AGENT_WSL_USER = 'dev'
         $env:FAKE_WSL_USERS = 'dev'
@@ -521,7 +521,7 @@ try {
         Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_USER must contain only letters'
     }
     Test-Case 'Machine distribution and user selection / Missing distribution' {
-        Set-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
+        Write-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
         $r = Invoke-Entry { & $Entry -c true }
         Assert-Refused $r 'Podman machine ''hull'' does not exist' 0
         Assert-Text '--hull-setup' $r.Err 'setup guidance'
@@ -741,7 +741,7 @@ try {
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
     }
     Test-Case 'Windows entry help / Help without a machine' {
-        Set-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
+        Write-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
         $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code 'status'
         Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
@@ -779,7 +779,7 @@ try {
         Assert-Refused (Invoke-Entry { & $Entry --hull-version }) 'single semantic version line' 0
     }
     Test-Case 'Machine started by Podman / Stopped machine auto-starts and stops on exit' {
-        Set-FakeMachineState 'hull' '' 'podman-hull' ''
+        Write-FakeMachineState 'hull' '' 'podman-hull' ''
         $r = Invoke-Entry { & $Entry -c true }
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
         Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine start hull' })).Count -eq 1) 'started stopped machine'
@@ -788,7 +788,7 @@ try {
     Test-Case 'Shared Windows machine start and stop / Terminal launch with a different default Podman connection' {
         $env:FAKE_PODMAN_DEFAULT_CONNECTION = 'podman-machine-default'
         foreach ($option in @('', '--hull-setup', '--hull-advanced-setup', '--hull-install')) {
-            Set-FakeMachineState 'podman-machine-default hull' '' 'podman-machine-default podman-hull' ''
+            Write-FakeMachineState 'podman-machine-default hull' '' 'podman-machine-default podman-hull' ''
             if ($option -eq '') {
                 $r = Invoke-Entry { & $Entry -c true }
                 $null = Get-LaunchCall $r
@@ -861,7 +861,7 @@ try {
         Assert-Refused $r 'the user ''nobody'' does not exist' 4
     }
     Test-Case 'Machine started by Podman / Help with a stopped machine' {
-        Set-FakeMachineState 'hull' '' 'podman-hull' ''
+        Write-FakeMachineState 'hull' '' 'podman-hull' ''
         $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code 'status'
         Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
@@ -870,7 +870,7 @@ try {
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help leaves machine stopped'
     }
     Test-Case 'Setup from the Windows checkout / First setup initializes dedicated machine with CA opt-in' {
-        Set-FakeMachineState '' '' '' ''
+        Write-FakeMachineState '' '' '' ''
         $env:WSLENV = 'USERPROFILE/p'
         $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-setup') } "yes`n"
         Assert-Equal 0 $r.Code ('status: ' + $r.Err)
@@ -1122,7 +1122,7 @@ try {
         }
     }
     Test-Case 'Checks before an install / Stopped or absent machine is initialized and started' {
-        Set-FakeMachineState '' '' '' ''
+        Write-FakeMachineState '' '' '' ''
         $r = Invoke-Install "no`n"
         Assert-Equal 0 $r.Code ('install initializes and starts machine: ' + $r.Err)
         Assert-True ((@($r.PodmanCalls | Where-Object { ($_.Arguments -join ' ') -ceq 'machine init hull' })).Count -eq 1) 'initialized dedicated machine'
@@ -1238,14 +1238,14 @@ try {
                 [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = 'S-1-5-18' },
                 [pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = 'S-1-5-32-544' }
             )
-            $inheritedErr = Test-SandboxConfigAclRules $userSid $false $goodRules $userSid
+            $inheritedErr = Test-SandboxConfigAclRule $userSid $false $goodRules $userSid
             $foreignRules = @($goodRules) + @([pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = 'S-1-5-32-545' })
-            $foreignErr = Test-SandboxConfigAclRules $userSid $true $foreignRules $userSid
-            $ownerErr = Test-SandboxConfigAclRules 'S-1-5-21-999-999-999-5000' $true $goodRules $userSid
+            $foreignErr = Test-SandboxConfigAclRule $userSid $true $foreignRules $userSid
+            $ownerErr = Test-SandboxConfigAclRule 'S-1-5-21-999-999-999-5000' $true $goodRules $userSid
             $missingUserRules = @([pscustomobject]@{ AccessControlType = 'Allow'; IdentityReference = 'S-1-5-18' })
-            $missingUserErr = Test-SandboxConfigAclRules $userSid $true $missingUserRules $userSid
-            $okErr = Test-SandboxConfigAclRules $userSid $true $goodRules $userSid
-            $adminOwnerOk = Test-SandboxConfigAclRules 'S-1-5-32-544' $true $goodRules $userSid
+            $missingUserErr = Test-SandboxConfigAclRule $userSid $true $missingUserRules $userSid
+            $okErr = Test-SandboxConfigAclRule $userSid $true $goodRules $userSid
+            $adminOwnerOk = Test-SandboxConfigAclRule 'S-1-5-32-544' $true $goodRules $userSid
             [pscustomobject]@{
                 Ok = $okErr
                 AdminOwnerOk = $adminOwnerOk
@@ -1292,31 +1292,31 @@ try {
         }
     }
 
-    Run-Case 'hardening rejects leading dash, dotdot, drvfs WSL_INSTALLATION and PODMAN_* forwarding' {
+    Test-Case 'hardening rejects leading dash, dotdot, drvfs WSL_INSTALLATION and PODMAN_* forwarding' {
         try {
             foreach ($bad in @('-evil', 'a..b', '..')) {
-                Set-Setting ($P + '_WINDOWS_MACHINE') $bad
+                $env:FIXTURE_AGENT_WINDOWS_MACHINE = $bad
                 $r = Invoke-Entry { & $Entry -c true }
                 Assert-Equal 1 $r.Code ('bad machine ' + $bad)
-                Clear-Setting ($P + '_WINDOWS_MACHINE')
+                Clear-Setting 'FIXTURE_AGENT_WINDOWS_MACHINE'
             }
             foreach ($badPath in @('/mnt/c/evil', '/home/user/../evil')) {
-                Set-Setting ($P + '_WSL_INSTALLATION') $badPath
+                $env:FIXTURE_AGENT_WSL_INSTALLATION = $badPath
                 $r = Invoke-Entry { & $Entry -c true }
                 Assert-Equal 1 $r.Code ('bad WSL_INSTALLATION ' + $badPath)
-                Clear-Setting ($P + '_WSL_INSTALLATION')
+                Clear-Setting 'FIXTURE_AGENT_WSL_INSTALLATION'
             }
-            Set-Setting 'PODMAN_CONNECTIONS_CONF' '/tmp/evil.conf'
-            Set-Setting ($P + '_ENV_VARS') 'PODMAN_CONNECTIONS_CONF'
+            $env:PODMAN_CONNECTIONS_CONF = '/tmp/evil.conf'
+            $env:FIXTURE_AGENT_ENV_VARS = 'PODMAN_CONNECTIONS_CONF'
             $r = Invoke-Entry { & $Entry -c true }
             Assert-Equal 0 $r.Code ('launch with blocked PODMAN_*: ' + $r.Err)
             $call = Get-LaunchCall $r
             Assert-True (-not (($call.WslEnv -split ':') -contains 'PODMAN_CONNECTIONS_CONF/u')) 'PODMAN_* not forwarded'
         } finally {
-            Clear-Setting ($P + '_WINDOWS_MACHINE')
-            Clear-Setting ($P + '_WSL_INSTALLATION')
+            Clear-Setting 'FIXTURE_AGENT_WINDOWS_MACHINE'
+            Clear-Setting 'FIXTURE_AGENT_WSL_INSTALLATION'
             Clear-Setting 'PODMAN_CONNECTIONS_CONF'
-            Clear-Setting ($P + '_ENV_VARS')
+            Clear-Setting 'FIXTURE_AGENT_ENV_VARS'
         }
     }
 } finally {
