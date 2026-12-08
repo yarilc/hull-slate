@@ -1752,7 +1752,7 @@ launcher_identity() {
 # Remove the engines, of any wrapper, whose launcher no longer runs: an
 # interrupted launch could not remove its own (session-owned engine storage).
 engine_reconcile() {
-    local listing id owner self_ns='' owner_pid owner_ns
+    local listing id owner self_ns='' owner_pid owner_ns live
     self_ns=$(readlink /proc/self/ns/pid 2>/dev/null || true)
     [[ "$self_ns" =~ ^pid:\[([0-9]+)\]$ ]] && self_ns=${BASH_REMATCH[1]} || self_ns=''
     # The owner comes from inspect: in `ps` templates `.Labels` is a map in
@@ -1762,6 +1762,7 @@ engine_reconcile() {
         [[ "$id" =~ ^[a-f0-9]{12,64}$ ]] || continue
         owner=$(engine container inspect --format '{{index .Config.Labels "hull-engine.owner"}}' "$id" \
             2>/dev/null) || continue
+        owner_ns=''
         if [[ "$owner" =~ ^([0-9]+)-[0-9]+-([0-9]+)$ ]]; then
             owner_pid=${BASH_REMATCH[1]}
             owner_ns=${BASH_REMATCH[2]}
@@ -1772,7 +1773,12 @@ engine_reconcile() {
         else
             continue
         fi
-        [[ "$(launcher_identity "$owner_pid" || true)" != "$owner" ]] || continue
+        live=$(launcher_identity "$owner_pid" || true)
+        if [[ -n "$owner_ns" ]]; then
+            [[ "$live" != "$owner" ]] || continue
+        else
+            [[ "$live" != "$owner" && "$live" != "$owner-"* ]] || continue
+        fi
         engine rm --force --volumes --time 0 --ignore "$id" >/dev/null 2>&1 || true
     done <<<"$listing"
 }

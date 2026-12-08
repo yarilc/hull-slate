@@ -2194,7 +2194,7 @@ class LauncherEngineTests(LauncherCase):
                                            str(self.library / '.images/storage') + ':/var/lib/shared:ro',
                                            workspace + ':' + workspace + ':rw'])
                 labels = [run[i + 1] for i, arg in enumerate(run) if arg == '--label']
-                self.assertTrue(any(re.fullmatch(r'hull-engine\.owner=[0-9]+-[0-9]+', label) for label in labels))
+                self.assertTrue(any(re.fullmatch(r'hull-engine\.owner=[0-9]+-[0-9]+(-[0-9]+)?', label) for label in labels))
                 self.assertIn('hull-engine.store=' + str(self.library / '.images'), labels)
                 self.assertEqual('--network=none' in run, mode == 'offline')
                 self.assertFalse([arg for arg in create if arg.startswith('--network=')])
