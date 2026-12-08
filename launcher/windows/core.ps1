@@ -166,8 +166,10 @@ if ([IO.File]::Exists($markerPath)) {
 
 # Arguments. Help takes precedence over everything else, as in the core.
 $help = $false
+$showVersion = $false
 foreach ($item in $Arguments) {
     if ($item -is [string] -and $item -ceq '--hull-help') { $help = $true }
+    if ($item -is [string] -and $item -ceq '--hull-version') { $showVersion = $true }
 }
 $strings = New-Object 'System.Collections.Generic.List[string]'
 $position = 0
@@ -184,6 +186,31 @@ foreach ($item in $Arguments) {
         Exit-Entry ('argument ' + $position + ' contains a NUL character, which Bash cannot receive')
     }
     $strings.Add($text)
+}
+
+if ($showVersion -and -not $help) {
+    $versionPath = [IO.Path]::Combine($checkout, 'VERSION')
+    if (-not [IO.File]::Exists($versionPath)) {
+        Exit-Entry ('missing or unreadable VERSION file: ' + $versionPath)
+    }
+    try {
+        $rawVersion = [IO.File]::ReadAllText($versionPath, [Text.Encoding]::UTF8)
+    } catch {
+        Exit-Entry ('cannot read VERSION file ' + $versionPath + ': ' + $_.Exception.Message)
+    }
+    if ($rawVersion.IndexOf([char]13) -ge 0) {
+        Exit-Entry 'VERSION must use LF line endings'
+    }
+    $versionText = $rawVersion
+    if ($versionText.EndsWith("`n")) {
+        $versionText = $versionText.Substring(0, $versionText.Length - 1)
+    }
+    if ([string]::IsNullOrEmpty($versionText) -or $versionText.IndexOf([char]10) -ge 0 -or
+        $versionText -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?\z') {
+        Exit-Entry 'VERSION must contain a single semantic version line'
+    }
+    [Console]::Out.WriteLine(($name + ' ' + $versionText))
+    exit 0
 }
 
 # Machine, distribution, user and installation.
@@ -347,6 +374,7 @@ function Write-WindowsHelp {
         ('  %LOCALAPPDATA%\Programs\' + $name + ', adds that folder to your user PATH and runs'),
         ('  setup; then ' + $name + ' works from any project directory.'),
         ('  ' + $name + ' --hull-uninstall removes that copy and its PATH entry.'),
+        ('  ' + $name + ' --hull-version prints the product version.'),
         ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: hull)'),
         ('  ' + $P + '_WSL_DISTRO        WSL distribution override (default: resolved from machine)'),
         ('  ' + $P + '_WSL_USER          user in the distribution (default: user)'),

@@ -1037,6 +1037,36 @@ class MacOSMachineTests(unittest.TestCase):
         self.assertNotIn('UNLISTED_VAR', forwarded)
         self.assertNotIn('SHELLOPTS', forwarded)
 
+    def test_version_without_machine_or_darwin_check(self):
+        out = io.StringIO()
+        expected = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+        with patch.object(entry, 'ROOT', ROOT), \
+                patch.object(entry.sys, 'platform', 'linux'), \
+                patch.object(entry.mac_machine, 'machine_session', side_effect=AssertionError('should not start machine')), \
+                patch('sys.stdout', new=out):
+            status = entry.main(ROOT / entry.PROFILE.wrapper, ['--hull-version'], {})
+        self.assertEqual(status, 0)
+        self.assertEqual(out.getvalue(), f'{entry.PROFILE.name} {expected}\n')
+
+    def test_version_fails_closed_when_missing_or_malformed(self):
+        root = self.base / 'mac-version'
+        root.mkdir()
+        for content, message in (
+            (None, 'Missing or unreadable VERSION file'),
+            (b'1.0.0\r\n', 'LF line endings'),
+            (b'1.0.0\n2.0.0\n', 'single semantic version line'),
+            (b'invalid\n', 'single semantic version line'),
+        ):
+            with self.subTest(content=content):
+                target = root / 'VERSION'
+                if content is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.write_bytes(content)
+                with patch.object(entry, 'ROOT', root):
+                    with self.assertRaisesRegex(entry.SetupError, message):
+                        entry.main(root / entry.PROFILE.wrapper, ['--hull-version'], {})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -51,7 +51,7 @@ def fixture_root(fixture=AGENT_FIXTURE, parent=None):
         if (REAL_ROOT / name).is_dir():
             shutil.copytree(REAL_ROOT / name, root / name, ignore=SKIPPED)
     shutil.copytree(fixture, root / 'agent')
-    for name in ('Containerfile', '.containerignore'):
+    for name in ('Containerfile', '.containerignore', 'VERSION'):
         if (REAL_ROOT / name).exists():
             shutil.copyfile(REAL_ROOT / name, root / name)
     sys.path.insert(0, str(root / 'network'))

@@ -24,11 +24,30 @@ import machine as mac_machine  # noqa: E402
 MACHINE_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 GUEST_USER = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+VERSION_RE = re.compile(r'^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$')
 FORWARDED = {'TERM', 'COLORTERM', 'LANG', 'LC_ALL', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'}
 
 
 def fail(message):
     raise SetupError(message)
+
+
+def read_version(root):
+    path = root / 'VERSION'
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        fail(f'Missing or unreadable VERSION file ({path}): {error}')
+    if b'\r' in raw:
+        fail('VERSION must use LF line endings.')
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        fail('VERSION must be valid UTF-8.')
+    version = text[:-1] if text.endswith('\n') else text
+    if not version or '\n' in version or not VERSION_RE.fullmatch(version):
+        fail('VERSION must contain a single semantic version line.')
+    return version
 
 
 def checked_host_path(path, *, private=False):
@@ -354,6 +373,9 @@ def main(entry, args, env):
         print(f'Set {PROFILE.env("MACOS_MACHINE")} to select another local machine; the wrapper starts and stops it automatically.')
         print(f'Run {PROFILE.wrapper} --hull-setup from its checkout in an interactive terminal.')
         print(f'Use {PROFILE.wrapper} --hull-advanced-setup for machine and installation choices.')
+        return 0
+    if '--hull-version' in args:
+        print(f'{PROFILE.name} {read_version(ROOT)}')
         return 0
     if sys.platform != 'darwin' or os.uname().machine != 'arm64':
         fail('Run the macOS launcher natively on Apple Silicon.')

@@ -166,7 +166,7 @@ def synthetic_install(base, root, wrapper_name):
                  'network/revisions.py', 'network/mirror_policy.py', 'network/mirror.py', 'network/mirror_settings.py',
                  'network/mirror_metadata.py', 'agent/profile.json', 'setup/common.py',
                  'setup/toolchains.py', 'setup/mirrors.py', 'setup/engine.py',
-                 'Containerfile', '.containerignore', 'network/relay.py', 'network/mux.py',
+                 'Containerfile', '.containerignore', 'VERSION', 'network/relay.py', 'network/mux.py',
                  'network/resolv.conf', 'launcher/core.sh', 'agent/launcher.sh'):
         (install / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, install / name)
@@ -433,8 +433,60 @@ class LauncherArgumentTests(LauncherCase):
             text=True, capture_output=True)
         self.assertEqual(result.returncode, 0)
         self.assertIn('Host Podman delegation was removed: FIXTURE_SHELL_PODMAN=1 stops startup.', result.stdout)
+        self.assertIn('--hull-version', result.stdout)
         self.assertFalse(self.calls())
         self.assertFalse(self.state.exists())
+
+    def test_version_without_podman_or_side_effects(self):
+        version_bin = self.base / 'version-bin'
+        version_bin.mkdir()
+        result = subprocess.run(
+            ['/bin/bash', str(WRAPPER), '--hull-version'],
+            env={'PATH': str(version_bin), 'HOME': str(self.base / 'version-home')},
+            text=True, capture_output=True)
+        expected = (ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, f'fixture-shell {expected}\n')
+        self.assertEqual(result.stderr, '')
+        self.assertFalse(self.calls())
+        self.assertFalse(self.state.exists())
+        # Installed wrapper copy also preserves VERSION and answers --hull-version.
+        installed = synthetic_install(self.base, ROOT, WRAPPER.name)
+        installed_result = subprocess.run(
+            ['/bin/bash', str(installed), '--hull-version'],
+            env={'PATH': str(version_bin), 'HOME': str(self.base / 'version-home')},
+            text=True, capture_output=True)
+        self.assertEqual(installed_result.returncode, 0, installed_result.stderr)
+        self.assertEqual(installed_result.stdout, f'fixture-shell {expected}\n')
+
+    def test_version_fails_closed_when_missing_or_malformed(self):
+        copy = self.base / 'version-copy'
+        (copy / 'launcher').mkdir(parents=True)
+        (copy / 'agent').mkdir()
+        shutil.copyfile(WRAPPER, copy / WRAPPER.name)
+        shutil.copyfile(ROOT / 'launcher/core.sh', copy / 'launcher/core.sh')
+        shutil.copyfile(ROOT / 'agent/launcher.sh', copy / 'agent/launcher.sh')
+        cases = (
+            (None, 'missing or unreadable VERSION file'),
+            (b'1.0.0\r\n', 'LF line endings'),
+            (b'1.0.0\n2.0.0\n', 'single version line'),
+            (b'\n', 'single version line'),
+            (b'not-a-version\n', 'invalid VERSION value'),
+        )
+        for content, message in cases:
+            with self.subTest(content=content):
+                version_file = copy / 'VERSION'
+                if content is None:
+                    version_file.unlink(missing_ok=True)
+                else:
+                    version_file.write_bytes(content)
+                result = subprocess.run(
+                    ['/bin/bash', str(copy / WRAPPER.name), '--hull-version'],
+                    env={'PATH': '/usr/bin:/bin', 'HOME': str(self.base / 'version-home')},
+                    text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(message, result.stderr)
 
     def test_missing_mode_defaults_to_offline_and_needs_an_installation(self):
         for mode in (None, ''):

@@ -1858,3 +1858,23 @@ received HTTP `403` for an unapproved module. That evidence is for
 - **Base image:** updated `Containerfile` `FROM` from `docker.io/library/node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da` (Node.js 22.23.4) to `docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb` (Node.js 22.23.5, multi-arch `linux/amd64` + `linux/arm64`, created `2026-11-24`). `OPENCODE_VERSION=2.4.4`, `OPENSPEC_VERSION=2.3.0`, and all shared `hull-core` files remain unchanged.
 - **Checks executed:** `python3 -B -m unittest tests.test_image_pins tests.test_alignment tests.test_reference_copy` — **35/35 OK** (0 skipped, 0 failures).
 - **Host build & runtime verification:** Operator rebuilt all Hull images on the host with the new base digest; active container runtime verified `node --version` = `v22.23.5` and `openspec --version` = `2.3.0`.
+
+## Adoption of `hull-ref-6`: 2026-12-08
+
+Copied from `hull-core` tag `hull-ref-6` (commit `77241a2`): `launcher/core.sh`, `launcher/macos/entry.py`, `launcher/windows/core.ps1`, `setup/common.py`, `tests/sandbox_profile.py`, `tests/test_alignment.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_setup.py`, `tests/windows/shim_tests.ps1`, `.github/scripts/package_release.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `tests/test_release_packaging.py`.
+Added `VERSION` (`1.0.0`), `CHANGELOG.md` (`[1.0.0]`), `.github` to `CLOSED_DIRECTORIES` in `tests/test_reference_copy.py`, and synchronized `docs/network-contract.md` parity rows. The `tests/test_reference_copy.py` manifest moved to the tag.
+Checklist map: `tools/test-areas.json sha256 98170a496ecc4c568f3e1e2a5c36f96191a4026201c12871f3e9c4d0c5cad569`.
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private> PYTHONPATH=tests python3 -B -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile tests.test_image_pins tests.test_release_packaging` | Passed (64 ran, 1 skipped `test_protected_path_and_writable_overlap`) |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed |
+| `git diff --check` | Passed |
+| `bash ./hull-slate.sh --hull-version` | Passed (`hull-slate 1.0.0`) |
+| `python3 -I -B .github/scripts/package_release.py --tag v1.0.0` + `sha256sum -c SHA256SUMS` | Passed |
+| `bash tests/run-runtime.sh --setup-runtime`, `--qualification`, `--wrapper`, default, `--network` | Unavailable offline in session (no local runtime/toolchain images or network) |
+
+Follow-up after closure:
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-5 hull-ref-6`: pending
+- copy the Darwin dispatch from the reference Bash entry into the wrapper Bash entry, then verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
+- on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
