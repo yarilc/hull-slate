@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `hull-core` at tag `hull-ref-8`
+It is copied unchanged from `hull-core` at tag `hull-ref-9`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -299,7 +299,7 @@ The shared profile library is
 explicit profile JSON path from a protected location. Reviewed profiles live
 in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `hull-ref-8` with
+Refresh installations adopting `hull-ref-9` with
 `hull-slate --hull-advanced-setup` on Linux, WSL or macOS, or
 `hull-slate.ps1 --hull-advanced-setup` on Windows. To refresh the managed
 Windows command from a checkout, run `.\hull-slate.ps1 --hull-install`.

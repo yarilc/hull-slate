@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-8'
-REFERENCE_COMMIT = 'a321d692809dfbe32ffcd85b28c5cacbb180f512'
+REFERENCE_TAG = 'hull-ref-9'
+REFERENCE_COMMIT = 'c9c88d8bc1aa54637b68af28eedcf17779521e76'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -38,7 +38,7 @@ MANIFEST = {
     'launcher/macos/guest.py': '10b038d3e3ffc2b21878644966b200e4b2840e4d11d0a69286e3c0564b1cf446',
     'launcher/macos/machine.py': 'e50069b23804e31cf80f17837c633b41226e02985c4d6932f5944376730317f6',
     'launcher/windows/bootstrap.sh': '35fe292c4451c394ed156970eb3f1a7d686f2a1e38b6a0fce2e261859c385331',
-    'launcher/windows/core.ps1': '39f2cf8ddeed3de2bc522a7a87b73aa8275e761e5dcd70df1cd93a2ea61ac99a',
+    'launcher/windows/core.ps1': 'd3b877b1adbc8d454f16a70a5c0d309786e3e1d252ee8b64aeeb5f53cc08d32f',
     'launcher/windows/enter.sh': 'dd0d2d2bca8be8fc79917f0fcc81ec6aff9f44b48bb562fb63eaa959a2026c94',
     'launcher/windows/install.ps1': 'fe2f733afa97ad943c42e71eafb61d09bbd8c2b73cbce512c72e7f8747dadd26',
     'launcher/windows/machine.ps1': '609562d87cf14979c499459d8ade6ae8c24ce64bd87903456566de9a5b90be18',
@@ -124,7 +124,7 @@ MANIFEST = {
     'tests/test_windows_bootstrap.py': '3003c67534c080dce9ab00a7dfc8aebf1474882aae5d74762d624a06cb40d62d',
     'tests/test_windows_enter.py': '9b9c87d121c7bd29b0354030c68a51623a609b93a73ff46b1d2e91a3dadd78cb',
     'tests/tls_binding_fixture.py': '062fe63ec1fc8ad399199a5f5823515070d5d1fa4ac62607f8722a61347f3331',
-    'tests/windows/shim_tests.ps1': '2496b2230399f5da4be273cbe9dccbb3b2ea349c43983a077afd6b947d56ecd2',
+    'tests/windows/shim_tests.ps1': 'b246dd740994b3def290d83b8c6a817d52eca87e5836a248c72c5dda8267a14a',
 }
 
 

@@ -218,18 +218,22 @@ $machineOverride = Get-Setting ($P + '_WINDOWS_MACHINE')
 $distroOverride = Get-Setting ($P + '_WSL_DISTRO')
 $userOverride = Get-Setting ($P + '_WSL_USER')
 $selectionError = $null
+$validMachine = $machineOverride
+$validDistro = $distroOverride
 if ($null -ne $machineOverride -and ($machineOverride -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $machineOverride.Contains('..'))) {
     $selectionError = $P + '_WINDOWS_MACHINE must start with a letter or digit, contain only letters, digits, ''.'', ''_'' and ''-'', and not contain ''..'''
+    $validMachine = $null
 }
 foreach ($pair in @(@(($P + '_WSL_DISTRO'), $distroOverride), @(($P + '_WSL_USER'), $userOverride))) {
     if ($null -ne $pair[1] -and ($pair[1] -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $pair[1].Contains('..'))) {
         if ($null -eq $selectionError) {
             $selectionError = $pair[0] + ' must start with a letter or digit, contain only letters, digits, ''.'', ''_'' and ''-'', and not contain ''..'''
         }
+        if ($pair[0] -ceq ($P + '_WSL_DISTRO')) { $validDistro = $null }
     }
 }
-$machineName = Resolve-MachineName $machineOverride $distroOverride
-$script:distro = Resolve-MachineDistro $machineName $distroOverride $null @()
+$machineName = Resolve-MachineName $validMachine $validDistro
+$script:distro = Resolve-MachineDistro $machineName $validDistro $null @()
 $script:user = if ($null -ne $userOverride) { $userOverride } else { 'user' }
 $stoppedText = 'the Podman machine ''' + $machineName + ''' is stopped (WSL distribution ''' + $script:distro +
     ''' is not running); setup and ordinary launches start it automatically.'

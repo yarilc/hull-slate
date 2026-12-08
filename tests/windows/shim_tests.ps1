@@ -512,13 +512,13 @@ try {
     }
     Test-Case 'Machine distribution and user selection / Invalid name' {
         $env:FIXTURE_AGENT_WINDOWS_MACHINE = 'bad name'
-        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WINDOWS_MACHINE must contain only letters'
+        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WINDOWS_MACHINE must start with a letter or digit, contain only letters'
         Clear-Setting 'FIXTURE_AGENT_WINDOWS_MACHINE'
         $env:FIXTURE_AGENT_WSL_DISTRO = 'bad name'
-        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_DISTRO must contain only letters'
+        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_DISTRO must start with a letter or digit, contain only letters'
         $env:FIXTURE_AGENT_WSL_DISTRO = 'podman-hull'
         $env:FIXTURE_AGENT_WSL_USER = 'us"er'
-        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_USER must contain only letters'
+        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_USER must start with a letter or digit, contain only letters'
     }
     Test-Case 'Machine distribution and user selection / Missing distribution' {
         Write-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
@@ -550,9 +550,10 @@ try {
     Test-Case 'Installation location and missing installation / Custom installation directory' {
         $env:FIXTURE_AGENT_WSL_INSTALLATION = '/home/user/sandbox'
         $r = Invoke-Entry { & $Entry }
-        Assert-Equal 'cd && exec /bin/bash /home/user/sandbox/current/launcher/windows/bootstrap.sh' (Get-LaunchCall $r).Arguments[7] 'bootstrap'
+        Assert-Text 'readlink -f -- /home/user/sandbox' (Get-LaunchCall $r).Arguments[7] 'native path check'
+        Assert-Text 'exec /bin/bash /home/user/sandbox/current/launcher/windows/bootstrap.sh' (Get-LaunchCall $r).Arguments[7] 'bootstrap'
         $env:FIXTURE_AGENT_WSL_INSTALLATION = 'home/user/sandbox'
-        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_INSTALLATION must be an absolute distribution path'
+        Assert-Refused (Invoke-Entry { & $Entry }) 'FIXTURE_AGENT_WSL_INSTALLATION must be a native Linux absolute distribution path'
     }
     Test-Case 'Installation location and missing installation / Machine reset' {
         $env:FAKE_WSL_EXIT = '127'
@@ -984,7 +985,9 @@ try {
         $target = Get-Target
         $state = Get-InstallState
         Assert-Equal 'complete' $state.state 'install.json state'
-        $expected = @($Payload + @(($Name + '.ps1'), 'launcher/windows/core.ps1', 'launcher/windows/install.ps1', 'launcher/windows/machine.ps1', 'launcher/windows/user-path.ps1') | Sort-Object -CaseSensitive)
+        [string[]]$expected = @($Payload + @(($Name + '.ps1'), 'launcher/windows/core.ps1', 'launcher/windows/install.ps1', 'launcher/windows/machine.ps1', 'launcher/windows/user-path.ps1'))
+        $expectedComparer = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+        [Array]::Sort($expected, $expectedComparer)
         Assert-Equal $expected @($state.files) 'installed files'
         foreach ($file in $expected) {
             $a = [IO.File]::ReadAllBytes((Join-Path $script:Checkout $file)); $b = [IO.File]::ReadAllBytes((Join-Path $target $file))
