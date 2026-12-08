@@ -180,7 +180,11 @@ with open(os.environ['FAKE_LOG']+'.control','a') as log: log.write(json.dumps(ar
 if args[0]=='snapshot':
  p=pathlib.Path(args[args.index('--session')+1]); (p/'transport').mkdir()
  (p/'config').mkdir(); (p/'logs').mkdir()
- s=socket.socket(socket.AF_UNIX); s.bind(str(p/'transport/proxy.sock')); s.close()
+ fd=os.open(p/'transport',os.O_RDONLY|os.O_DIRECTORY)
+ try:
+  with socket.socket(socket.AF_UNIX) as s: s.bind(f'/proc/self/fd/{fd}/proxy.sock')
+ finally:
+  os.close(fd)
  (p/'transport/ready').write_text('fixture-policy guard='+ '@DIGEST@' +f' mux={MUX_PROTOCOL} tls=' + TLS_ENFORCEMENT +
                                   ' filter='+GUARD_FILTERS[os.uname().machine]+'\\n')
  print('fixture-policy')
@@ -3472,6 +3476,24 @@ class FakeEngineTests(unittest.TestCase):
         # helpers on Python 3.9.
         baseline = imported('-c', 'import time; open(__import__("os").devnull).close()')
         self.assertEqual(imported(str(TESTS / 'fake_podman.py'), 'version') - baseline, set())
+
+    def test_synthetic_install_binds_proxy_socket_under_deep_path_exceeding_af_unix_limit(self):
+        import socket
+        try:
+            socket.socket(socket.AF_UNIX).close()
+        except OSError:
+            self.skipTest('AF_UNIX unavailable; run on the host')
+        wrapper = synthetic_install(self.base, ROOT, WRAPPER.name)
+        deep_session = self.base / ('deep-segment-' * 9) / 'session.deep'
+        deep_session.mkdir(parents=True, mode=0o700)
+        socket_path = deep_session / 'transport/proxy.sock'
+        self.assertGreater(len(str(socket_path).encode()), 108)
+        result = subprocess.run(
+            [sys.executable, '-I', str(wrapper.parent / 'network/control.py'), 'snapshot',
+             '--session', str(deep_session)],
+            env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(socket_path.is_socket())
 
 
 if __name__ == '__main__':

@@ -1,5 +1,22 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-12`: 2026-12-08
+
+Copied from `hull-core` tag `hull-ref-12` (commit `48fa126`): `network/qualify.py`, `tests/test_guard.py`, `tests/test_launcher.py`, `tests/test_qualification.py`, `tests/test_session.py`, `tests/test_setup.py`.
+The `tests/test_reference_copy.py` manifest moved to the tag (`checklist map: tools/test-areas.json sha256 98170a496ecc4c568f3e1e2a5c36f96191a4026201c12871f3e9c4d0c5cad569`).
+
+| Check | Result |
+| --- | --- |
+| `python3 -B -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 52 tests (51 passed, 1 skipped, 0 failed). |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (0 findings). |
+| `git diff --check` | Passed. |
+| Targeted Podman unit tests (`localhost/al2023-systemd:1.0.0`, deep `HULL_TEST_TMPDIR`: `test_qualification`, `test_session`, `test_launcher`, `test_setup`) | Passed (9/9). |
+| `bash tests/run-runtime.sh` (`--setup-runtime`, `--qualification`, `--wrapper`) | Unavailable in the session: `localhost/hull-slate:latest` and `localhost/hull-slate-guard-toolchain:development` are absent in the sandbox engine. |
+
+Follow-up after closure:
+
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-11 hull-ref-12`: pending
+
 ## Adoption of `hull-ref-5`: 2026-12-07
 
 Copied from `hull-core` tag `hull-ref-5` (commit `30dc1a2`): `launcher/core.sh`, `launcher/engine/containers.conf`, `network/mirror.py`, `network/platform_check.py`, `network/proxy.py`, `network/qualify.py`, `tests/test_dependency_mirror.py`, `tests/test_platform.py`.
