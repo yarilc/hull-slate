@@ -82,6 +82,7 @@ Container options:
                          add pulls pinned images and downloads pinned archives itself
   --hull-mirror     manage dependency mirror profiles; must be first:
                          add <profile.json> | list | remove <name> | verify [<name>]
+  --hull-version    show the product version and exit
   --hull-help       show this wrapper help
 
 All other arguments are passed to @COMMAND@ (or to Bash in shell mode) unchanged.
@@ -237,12 +238,30 @@ default_mode() {
     if ((${#AGENT_CREDENTIALS[@]})); then printf provider; else printf offline; fi
 }
 
-# Phase 1: help, toolchain, qualify and setup dispatch, option parsing.
+# Print the product version from VERSION using shell builtins only.
+show_version() {
+    local version_file raw version
+    # shellcheck disable=SC2154 # wrapper_dir is set by the entry script.
+    version_file=$wrapper_dir/VERSION
+    [[ -f "$version_file" && -r "$version_file" ]] || die 'missing or unreadable VERSION file'
+    IFS= read -r -d '' raw < "$version_file" || true
+    [[ "$raw" != *$'\r'* ]] || die 'VERSION must use LF line endings'
+    version=${raw%$'\n'}
+    [[ -n "$version" && "$version" != *$'\n'* ]] || die 'VERSION must contain a single version line'
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$ ]] \
+        || die "invalid VERSION value: $version"
+    printf '%s %s\n' "$AGENT_NAME" "$version"
+}
+
+# Phase 1: help, version, toolchain, qualify and setup dispatch, option parsing.
 core_arguments() {
     # Setup must diagnose prerequisites before normal runtime configuration exists.
     # Help takes precedence regardless of option order and never loads setup code.
     for arg in "$@"; do
         [[ "$arg" != --hull-help ]] || { usage; exit 0; }
+    done
+    for arg in "$@"; do
+        [[ "$arg" != --hull-version ]] || { show_version; exit 0; }
     done
     for arg in "$@"; do
         if [[ "$arg" == --hull-setup || "$arg" == --hull-advanced-setup ]]; then
@@ -285,6 +304,7 @@ core_arguments() {
                 [[ $# == 1 ]] || die 'the fixed qualification probe must be used alone'
                 qualification_probe=1 ;;
             --hull-help) usage; exit 0 ;;
+            --hull-version) show_version; exit 0 ;;
             --hull-build) build_image=1 ;;
             --hull-shell) shell_mode=1 ;;
             --hull-git-worktree) git_worktree=1 ;;

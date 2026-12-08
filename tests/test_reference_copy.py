@@ -15,14 +15,17 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-5'
-REFERENCE_COMMIT = '30dc1a2d6fe02e40245d6208c32ac915d003c98a'
+REFERENCE_TAG = 'hull-ref-6'
+REFERENCE_COMMIT = '77241a24112895a75ec2b5f8c8a062392862aacc'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
-CLOSED_DIRECTORIES = ('launcher', 'network', 'setup')
+CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
 SKIPPED_PARTS = ('__pycache__', 'bin')
 MANIFEST = {
-    'launcher/core.sh': '4ba0d6166f36868a624c1472699845e5fa70f8818cc0f836a146700be31ab033',
+    '.github/scripts/package_release.py': '4a68d8b57c45be540220ac825f1aea798eb2a62ce4bb890a5d4d956d7e64212c',
+    '.github/workflows/ci.yml': 'c92978e41d3168db18b57c86bafeafff2a741ddffad1667d84788d20e2b72585',
+    '.github/workflows/release.yml': 'be622597097aa4593c949ed05b4d921f93be3fe3c5f1ed78900f732d117d46c6',
+    'launcher/core.sh': '79fac91d2b76775f8df58310e4c39e409215841c928fd09a5127cb4002f0d27d',
     'launcher/engine/.containerignore': '41145317329e25d97b965c86958e771887bf4501b604b1491920ba3e220010f1',
     'launcher/engine/Containerfile': '87d0977942cb68a8cab5384321a6270a4ec8b61dbca2fc49a82b9ab537b597bf',
     'launcher/engine/cgroup.sh': '55d44f034c88f423b8a06c685455aa516f2932ccccec99a753be96b758870387',
@@ -31,11 +34,11 @@ MANIFEST = {
     'launcher/engine/resolv.conf': '8e40d95c29f83fe652b8a5d0dfda2ecfd94f9b51e0f406a517de1a3aa3fc6ad5',
     'launcher/engine/start.sh': '71be15dfe695fe96387db6d7511f1ba939d2adce3cec6cf1e6ae8177283dfe99',
     'launcher/engine/storage.conf': '6840d833cd823f2dfff9906b732ea889f5c046118a2acf3063f25c921d85108a',
-    'launcher/macos/entry.py': '3119a6fdc7e44c8fd63f624f2afa6f74778592224244ce7aee2e6628398341c0',
+    'launcher/macos/entry.py': '5bfa9bb5de01e32843db10089d6aeea1c57009423de8be547562d2d289848874',
     'launcher/macos/guest.py': '10b038d3e3ffc2b21878644966b200e4b2840e4d11d0a69286e3c0564b1cf446',
     'launcher/macos/machine.py': 'e50069b23804e31cf80f17837c633b41226e02985c4d6932f5944376730317f6',
     'launcher/windows/bootstrap.sh': '35fe292c4451c394ed156970eb3f1a7d686f2a1e38b6a0fce2e261859c385331',
-    'launcher/windows/core.ps1': '7e9670b302a310d96b549d92652b5929fc906444e9cf6bf37ae4e99b37837508',
+    'launcher/windows/core.ps1': '39f2cf8ddeed3de2bc522a7a87b73aa8275e761e5dcd70df1cd93a2ea61ac99a',
     'launcher/windows/enter.sh': 'dd0d2d2bca8be8fc79917f0fcc81ec6aff9f44b48bb562fb63eaa959a2026c94',
     'launcher/windows/install.ps1': 'fe2f733afa97ad943c42e71eafb61d09bbd8c2b73cbce512c72e7f8747dadd26',
     'launcher/windows/machine.ps1': 'da4c559f7205ef984065ff7ef7dd6711465fc091315f81d1e308815771f43523',
@@ -73,7 +76,7 @@ MANIFEST = {
     'network/revisions.py': '41257d6ae7449e1ac0b553e314c1e65a32b73fe2d2cebb6e55e986004b5d22cd',
     'network/session.py': '0c3e204381fd365a322435ba6c990ef610e0b911ef41214d13b721f410afe819',
     'network/tls_client_hello.py': 'a4ce71c1710cb1dba7c9ad5889b16549b5d7ebb4a7ae7c2edbf96eab32771e80',
-    'setup/common.py': '02f781ee00f71cd966a2b30353c0dde6e49f2bb2b915e141ae61c7b399070e73',
+    'setup/common.py': 'faff31c9c544b667856c44fdde8dd1ec3184e66eb29f7bad42294acaed5e7a8a',
     'setup/diagnostics.py': 'd6f2a81010f115f5631c829ccc70c39ba329b1baf44b393e34a33a884a3bdc3d',
     'setup/engine.py': '1ab0a875632e741ea7e3b3f3a74f4072cef44c034c5233c58fe7012a88eb8e91',
     'setup/launch.py': '0bd47fb23b18a38a5feb514840a88c39c192b7ce20e11f504577e83aab13698d',
@@ -98,29 +101,30 @@ MANIFEST = {
     'tests/mux_fault_boundary.py': '0a07e27c1bb1536826aba4ca1ac1cb5ba838fbb5e1016c375f0cc981b64659ce',
     'tests/network_fixture.py': '1ca72af54ca825c4c081d04a26fd2a7deeeee9b785bd8da6aa945c2e87050786',
     'tests/proxy_budget_fixture.py': 'cde9c888d3842045752a93ec1963110749a3d9cd4d48ef76d199e0b4847fea67',
-    'tests/sandbox_profile.py': '382d59fdf8cd02115ff054fc30c056c640131867e9718e5f73c73994084d027e',
+    'tests/sandbox_profile.py': 'aa899eee754c8f9838f13f6ee1b8b91016db25d182563a4abe8abe484e051ad2',
     'tests/test_agent_profile.py': '7a3e0a2f75538c1f1e0901ac472ad3ea7f8c6712b3d8fa97f336a709df65282e',
-    'tests/test_alignment.py': '4eb3737d955f2fecec4bfe354b7e7b2da08f1f943db982e61dd7b65ffc40460b',
+    'tests/test_alignment.py': '9470be92b3e16814c3e2e556b020e114bd5895db6afcc41368eb256ab5273654',
     'tests/test_dependency_mirror.py': 'bb86efa6ed32c78ab9d005a49bc601d0285d7c2040329a5a84126f0afbddc444',
     'tests/test_engine.py': '743debd9ab77292a178123caf584b6599f4cb2dbc61cd9a63e2e47e46e433860',
     'tests/test_guard.py': '631f75f6110541486c94fd920113b22cc659e547dc3803cdd5040ef3afc8a308',
-    'tests/test_launcher.py': '11887bb1ffb8fc5034b1475ac38e96f3dfb04f82fc5a8b7a6ec9a0ec87081c9c',
-    'tests/test_macos_launcher.py': '605abc79a7f0301ff810167aea68e58ea48151bfa4005dda12f1c1ad6aee34a4',
+    'tests/test_launcher.py': '4caf10e99badb8777b6bbc3e3192c1d40eb87581e903cb657dbcaea48a37136a',
+    'tests/test_macos_launcher.py': 'fa7e5cd30fa2c2caf6c56ad1037681092c3df68dff56efa32feafe8ab34cb6d4',
     'tests/test_mirror_profiles.py': 'f9d2d51c952264f756110f052856bbd858b48e742ad77a1b9831d8237a88d555',
     'tests/test_mux.py': '2b238c3390f9dca5ba6ab4b78f58495ca0dcf549931ab60da183801aa3fbb5e8',
     'tests/test_network_feasibility.py': 'a03d12f3fc512c9e1a89a9eb84d40446931e9c94266906a05c248730528338ac',
     'tests/test_network_policy.py': '2c6e860662875b504cf59295e67f373ab2038e7f75ef4ed7f4cf77d2399154a2',
     'tests/test_platform.py': '76206a3039d7e668c0fd55323e26997fd58ad9092f9ec015ae0aff9ccd53ad82',
     'tests/test_qualification.py': '524a3ea6047ebb7208a4deee5a68f3933b83b301a5e092c7a2a42657b44ead77',
+    'tests/test_release_packaging.py': '09a54ec626386980cf87ce271fde4c4e990c463719dd8273d600ad533a103620',
     'tests/test_session.py': '2b296db94c1b2859977c4c000d47b91964df1629951e76477b9dddfee47ecb2c',
-    'tests/test_setup.py': '50b66c750642e62b6dcbe200dfe27b053b25bc428e70556590936f7b0f87c3ae',
+    'tests/test_setup.py': '9411544b0e7e4b07cf61d334c9d1738710a3512b9125043fd86a4007661225f5',
     'tests/test_tls_client_hello.py': '7d8f889af0c4a8f6d40038bdbda915f3afa3adc08c47b5506a02180b595b7ccc',
     'tests/test_tls_proxy.py': '77f9dda900a8ee28ef76d018d862bd0475193f5b90840fd29005a04fe4403e83',
     'tests/test_toolchains.py': 'f11094c01539735b38f4aec9ca8ddd9fd21606aa668ae66b0192d9ca5cee32ef',
     'tests/test_windows_bootstrap.py': '3003c67534c080dce9ab00a7dfc8aebf1474882aae5d74762d624a06cb40d62d',
     'tests/test_windows_enter.py': '9b9c87d121c7bd29b0354030c68a51623a609b93a73ff46b1d2e91a3dadd78cb',
     'tests/tls_binding_fixture.py': '062fe63ec1fc8ad399199a5f5823515070d5d1fa4ac62607f8722a61347f3331',
-    'tests/windows/shim_tests.ps1': 'c84a4234140c51aec0324c6f55eba37c1b91205c998106f56054b25ec4b9a38c',
+    'tests/windows/shim_tests.ps1': '0a4498f592e1130a07708a390b5f159a2eaba17e843631f45ce3e68b355d5eab',
 }
 
 

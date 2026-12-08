@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import PROFILE as FIXTURE_PROFILE, REAL_PROFILE as PROFILE, REAL_ROOT as ROOT
 import agent_profile
 
-SHARED_DIRECTORIES = ('network', 'setup', 'launcher')
+SHARED_DIRECTORIES = ('.github', 'network', 'setup', 'launcher')
 SHARED_TESTS = (
     'tests/sandbox_profile.py', 'tests/test_alignment.py', 'tests/test_agent_profile.py',
     'tests/test_network_policy.py', 'tests/test_mux.py', 'tests/test_tls_client_hello.py',
@@ -35,7 +35,7 @@ SHARED_TESTS = (
     'tests/fixtures/shell-agent/profile.json', 'tests/fixtures/shell-agent/policies/default.json',
     'tests/fixtures/agent/launcher.sh', 'tests/fixtures/shell-agent/launcher.sh', 'tests/fake_podman.py',
     'tests/test_launcher.py', 'tests/test_windows_bootstrap.py', 'tests/test_windows_enter.py',
-    'tests/test_macos_launcher.py',
+    'tests/test_macos_launcher.py', 'tests/test_release_packaging.py',
     'tests/windows/shim_tests.ps1',
 )
 FIXTURE_FILES = 'tests/fixtures/'

@@ -250,6 +250,7 @@ function Build-Checkout([string]$Root, [string]$Fixture) {
     [IO.File]::WriteAllText((Join-Path $Root 'launcher/windows/user-path.ps1'),
         [IO.File]::ReadAllText((Join-Path $source 'launcher/windows/user-path.ps1')) + $fakeUserPath)
     Copy-Item -LiteralPath $profileFile -Destination (Join-Path $Root 'agent/profile.json')
+    [IO.File]::WriteAllText((Join-Path $Root 'VERSION'), "1.0.0`n")
     foreach ($file in @($fixtureProfile.wrapper, 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh')) {
         [IO.File]::WriteAllText((Join-Path $Root $file), "#!/usr/bin/env bash`n:`n")
     }
@@ -403,6 +404,7 @@ function Initialize-Case {
     $env:FAKE_PODMAN_RECORD = $script:PodmanRecord
     $env:FAKE_PODMAN_STATE = $script:PodmanState
     Set-FakeMachineState 'hull' 'hull' 'podman-hull' 'podman-hull'
+    [IO.File]::WriteAllText((Join-Path $script:Checkout 'VERSION'), "1.0.0`n")
     [IO.File]::WriteAllText((Join-Path $script:Checkout 'launcher/core.sh'), "#!/usr/bin/env bash`n:`n")
     # A fresh per-user folder, profile folder and user PATH for every case.
     $local = Join-Path $work 'local'
@@ -420,7 +422,7 @@ function Initialize-Case {
 }
 
 # Installer helpers: the payload of the synthetic checkout and the installed copy.
-$Payload = @($agentProfile.wrapper, 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh', 'agent/profile.json')
+$Payload = @($agentProfile.wrapper, 'VERSION', 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh', 'agent/profile.json')
 function Get-Target { return (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $Name) }
 function Invoke-Install([string]$InputText = "`n") {
     $env:FAKE_WSL_MANIFEST = $Payload -join ' '
@@ -746,6 +748,35 @@ try {
         Assert-Text '--hull-setup' $r.Out 'machine guidance'
         Assert-Equal 2 $r.Calls.Count 'only the two list calls'
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
+    }
+    Test-Case 'Windows entry version / Prints product version without WSL or Podman' {
+        $env:PATH = $script:NoPodmanPath
+        $r = Invoke-Entry { & $Entry --hull-version }
+        Assert-Equal 0 $r.Code ('version status: ' + $r.Err)
+        Assert-Equal ($Name + ' 1.0.0') $r.Out.Trim() 'checkout version output'
+        Assert-Equal 0 $r.Calls.Count 'no wsl.exe calls for --hull-version'
+        Assert-Equal 0 $r.PodmanCalls.Count 'no podman.exe calls for --hull-version'
+        $env:PATH = $script:BasePath
+        Assert-Equal 0 (Invoke-Install).Code 'install with VERSION'
+        $installedEntry = Join-Path (Get-Target) ($Name + '.ps1')
+        $r2 = Invoke-Entry { & $installedEntry --hull-version }
+        Assert-Equal 0 $r2.Code ('installed version status: ' + $r2.Err)
+        Assert-Equal ($Name + ' 1.0.0') $r2.Out.Trim() 'installed version output'
+        Assert-Equal 0 $r2.Calls.Count 'no wsl.exe calls for installed --hull-version'
+        Assert-Equal 0 $r2.PodmanCalls.Count 'no podman.exe calls for installed --hull-version'
+    }
+    Test-Case 'Windows entry version / Fails closed when VERSION is missing or malformed' {
+        $versionFile = Join-Path $script:Checkout 'VERSION'
+        [IO.File]::Delete($versionFile)
+        $rMissing = Invoke-Entry { & $Entry --hull-version }
+        Assert-Refused $rMissing 'missing or unreadable VERSION file' 0
+        Assert-Equal 0 $rMissing.PodmanCalls.Count 'no podman.exe calls on missing VERSION'
+        [IO.File]::WriteAllText($versionFile, "1.0.0`r`n")
+        Assert-Refused (Invoke-Entry { & $Entry --hull-version }) 'LF line endings' 0
+        [IO.File]::WriteAllText($versionFile, "1.0.0`n2.0.0`n")
+        Assert-Refused (Invoke-Entry { & $Entry --hull-version }) 'single semantic version line' 0
+        [IO.File]::WriteAllText($versionFile, "invalid`n")
+        Assert-Refused (Invoke-Entry { & $Entry --hull-version }) 'single semantic version line' 0
     }
     Test-Case 'Machine started by Podman / Stopped machine auto-starts and stops on exit' {
         Set-FakeMachineState 'hull' '' 'podman-hull' ''
