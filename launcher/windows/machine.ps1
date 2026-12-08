@@ -61,7 +61,7 @@ function Assert-TrustedMachinePath([string]$Path) {
     }
 }
 
-function Test-SandboxConfigAclRules([string]$OwnerSid, [bool]$AreAccessRulesProtected, [object[]]$AccessRules, [string]$CurrentUserSid) {
+function Test-SandboxConfigAclRule([string]$OwnerSid, [bool]$AreAccessRulesProtected, [object[]]$AccessRules, [string]$CurrentUserSid) {
     $systemSid = 'S-1-5-18'
     $adminsSid = 'S-1-5-32-544'
     $allowedOwners = @($CurrentUserSid, $adminsSid)
@@ -100,7 +100,7 @@ function Test-SandboxConfigAclRules([string]$OwnerSid, [bool]$AreAccessRulesProt
     return $null
 }
 
-function Set-PrivateSandboxConfigAcl([string]$Path) {
+function Write-PrivateSandboxConfigAcl([string]$Path) {
     $currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $systemSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
     $adminsSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
@@ -135,7 +135,7 @@ function Confirm-PrivateSandboxConfigRoot([switch]$Create) {
         Assert-TrustedMachinePath $root
         if ($onWindows) {
             try {
-                Set-PrivateSandboxConfigAcl $root
+                Write-PrivateSandboxConfigAcl $root
             } catch {
                 Exit-Entry ('cannot set private NTFS permissions on ' + $root + ': ' + $_.Exception.Message)
             }
@@ -147,7 +147,7 @@ function Confirm-PrivateSandboxConfigRoot([switch]$Create) {
             $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
             $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
             $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
-            $problem = Test-SandboxConfigAclRules $ownerSid ([bool]$acl.AreAccessRulesProtected) $rules $currentSid
+            $problem = Test-SandboxConfigAclRule $ownerSid ([bool]$acl.AreAccessRulesProtected) $rules $currentSid
         } catch {
             Exit-Entry ('cannot inspect NTFS permissions on ' + $root + ': ' + $_.Exception.Message)
         }
@@ -411,7 +411,7 @@ function Initialize-PodmanMachine([string]$MachineName, [bool]$ImportNativeCa) {
     }
 }
 
-function Set-PodmanMachineCa([string]$MachineName, [bool]$ImportNativeCa) {
+function Invoke-PodmanMachineCaUpdate([string]$MachineName, [bool]$ImportNativeCa) {
     $flag = '--import-native-ca=' + $(if ($ImportNativeCa) { 'true' } else { 'false' })
     $result = Invoke-PodmanProbe @('machine', 'set', $flag, $MachineName)
     if ($result.Code -ne 0) {
@@ -422,7 +422,7 @@ function Set-PodmanMachineCa([string]$MachineName, [bool]$ImportNativeCa) {
     }
 }
 
-function Start-PodmanMachine([string]$MachineName) {
+function Invoke-PodmanMachineStart([string]$MachineName) {
     $result = Invoke-PodmanProbe @('machine', 'start', $MachineName)
     if ($result.Code -ne 0) {
         $lower = $result.Stderr.ToLowerInvariant()
@@ -433,7 +433,7 @@ function Start-PodmanMachine([string]$MachineName) {
     }
 }
 
-function Stop-PodmanMachine([string]$MachineName) {
+function Invoke-PodmanMachineStop([string]$MachineName) {
     $result = Invoke-PodmanProbe @('machine', 'stop', $MachineName)
     if ($result.Code -ne 0) {
         $lower = $result.Stderr.ToLowerInvariant()
@@ -513,7 +513,7 @@ function Enter-MachineSession([string]$MachineName) {
             [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
         $started = $false
         try {
-            if (-not $target.Running) { Start-PodmanMachine $MachineName }
+            if (-not $target.Running) { Invoke-PodmanMachineStart $MachineName }
             $started = $true
         } finally {
             if (-not $started) {
@@ -544,7 +544,7 @@ function Exit-MachineSession($Lease) {
             try { [IO.File]::Delete($Lease.Path) } catch { $null = $_ }
         }
         if (-not (Test-OtherSessionLock $lifecycle.Folders.Sessions $null)) {
-            Stop-PodmanMachine $Lease.Machine
+            Invoke-PodmanMachineStop $Lease.Machine
         }
     } finally {
         $lifecycle.Stream.Dispose()
@@ -602,8 +602,8 @@ function Invoke-MachinePreSetup([string]$MachineName) {
                 Exit-Entry ('another sandbox wrapper session is currently using Podman machine ''' + $MachineName +
                     '''; close active wrapper sessions before changing host CA import')
             }
-            if ($target.Running) { Stop-PodmanMachine $MachineName }
-            Set-PodmanMachineCa $MachineName $importCa
+            if ($target.Running) { Invoke-PodmanMachineStop $MachineName }
+            Invoke-PodmanMachineCaUpdate $MachineName $importCa
             Write-MachineConfig $MachineName $importCa
         } elseif ($null -eq $sameSaved) {
             Write-MachineConfig $MachineName $importCa
