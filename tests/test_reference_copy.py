@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-6'
-REFERENCE_COMMIT = '77241a24112895a75ec2b5f8c8a062392862aacc'
+REFERENCE_TAG = 'hull-ref-7'
+REFERENCE_COMMIT = 'ea4c7d40ff2bb59f3931da2ad65ced0139252857'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -25,7 +25,7 @@ MANIFEST = {
     '.github/scripts/package_release.py': '4a68d8b57c45be540220ac825f1aea798eb2a62ce4bb890a5d4d956d7e64212c',
     '.github/workflows/ci.yml': 'c92978e41d3168db18b57c86bafeafff2a741ddffad1667d84788d20e2b72585',
     '.github/workflows/release.yml': 'be622597097aa4593c949ed05b4d921f93be3fe3c5f1ed78900f732d117d46c6',
-    'launcher/core.sh': '79fac91d2b76775f8df58310e4c39e409215841c928fd09a5127cb4002f0d27d',
+    'launcher/core.sh': '3799239e7f84d8a9f81c7c8a84498d6c3769dd751f20814f3bb93108611a0b60',
     'launcher/engine/.containerignore': '41145317329e25d97b965c86958e771887bf4501b604b1491920ba3e220010f1',
     'launcher/engine/Containerfile': '87d0977942cb68a8cab5384321a6270a4ec8b61dbca2fc49a82b9ab537b597bf',
     'launcher/engine/cgroup.sh': '55d44f034c88f423b8a06c685455aa516f2932ccccec99a753be96b758870387',
