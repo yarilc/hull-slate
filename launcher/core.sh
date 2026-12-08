@@ -695,6 +695,7 @@ core_engine_session() {
     single_record engine_kernel 'invalid engine kernel version response'
     # shellcheck disable=SC2154 # set by capture_response
     process_budget_rule "$delegated_controllers" "$engine_kernel"
+    budget_args=()
     container_budget_args budget_args agent "$memory_bytes" "$cpu_text" "$pids_limit"
     core_selinux_state
     # Launches label and check wrapper-owned directories; the qualification probe
