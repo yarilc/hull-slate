@@ -1320,7 +1320,7 @@ time.sleep(60)
 
     def test_changed_protected_profile_stops_the_gate(self):
         other = agent_profile.validate(json.loads((ROOT / agent_profile.PROFILE).read_text()) | {'display_name': 'Changed'})
-        with tempfile.TemporaryDirectory() as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
+        with tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR')) as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
                 patch.object(qualify,'trusted_path',side_effect=lambda path,*a,**k:Path(path)), \
                 patch.object(qualify.agent_profile,'load',return_value=other), \
                 patch.object(qualify,'Gate') as gate, \
@@ -1334,9 +1334,11 @@ time.sleep(60)
         identity=self.identity()
         for changed in (False, True):
             gate=unittest.mock.Mock()
+            gate.deadline = time.monotonic() + 10
             snapshots=[(identity,False),(identity | {'runtime':'changed'} if changed else identity,False)]
-            with tempfile.TemporaryDirectory() as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
+            with tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR')) as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
                     patch.object(qualify,'trusted_path',side_effect=lambda path,*a,**k:Path(path)), \
+                    patch.object(qualify.records,'trusted_path',side_effect=lambda path,*a,**k:Path(path)), \
                     patch.object(qualify,'Gate',return_value=gate), patch.object(qualify.records,'code_files',return_value=()), \
                     patch.object(qualify.agent_profile,'load',return_value=qualify.PROFILE), \
                     patch.object(qualify.records,'fingerprint',side_effect=snapshots), \
@@ -1360,7 +1362,7 @@ time.sleep(60)
     def test_failed_control_cannot_publish_a_success_report(self):
         gate=unittest.mock.Mock()
         gate.qualify.side_effect=qualify.GateError('positive control unavailable')
-        with tempfile.TemporaryDirectory() as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
+        with tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR')) as temporary, patch.object(qualify,'ROOT',Path(temporary)), \
                 patch.object(qualify,'trusted_path',side_effect=lambda path,*a,**k:Path(path)), \
                 patch.object(qualify,'Gate',return_value=gate), patch.object(qualify.records,'code_files',return_value=()), \
                     patch.object(qualify.agent_profile,'load',return_value=qualify.PROFILE), \

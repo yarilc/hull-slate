@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-10'
-REFERENCE_COMMIT = 'd3a07e71c06344b4b6c7c2a8ad27927c9eaa16d4'
+REFERENCE_TAG = 'hull-ref-11'
+REFERENCE_COMMIT = '7ee21333ab1dd7ec041afd1f3aadc737da448ba9'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -25,7 +25,7 @@ MANIFEST = {
     '.github/scripts/package_release.py': '4a68d8b57c45be540220ac825f1aea798eb2a62ce4bb890a5d4d956d7e64212c',
     '.github/workflows/ci.yml': 'a80ed8b47ec72d7cc77b8098f50eb9fdaf78f2614fb80e89948f7b508f9fa3ad',
     '.github/workflows/release.yml': '0696d15d536e44c27f4aeecb28dea1d57b906ae84c6de363bbdbdc21ea124444',
-    'launcher/core.sh': '3799239e7f84d8a9f81c7c8a84498d6c3769dd751f20814f3bb93108611a0b60',
+    'launcher/core.sh': '5a97a4a68b0d4f02e7ea0f8391d9a8587945b3fd761dc3760b6912c5258066ef',
     'launcher/engine/.containerignore': '41145317329e25d97b965c86958e771887bf4501b604b1491920ba3e220010f1',
     'launcher/engine/Containerfile': '87d0977942cb68a8cab5384321a6270a4ec8b61dbca2fc49a82b9ab537b597bf',
     'launcher/engine/cgroup.sh': '55d44f034c88f423b8a06c685455aa516f2932ccccec99a753be96b758870387',
@@ -107,14 +107,14 @@ MANIFEST = {
     'tests/test_dependency_mirror.py': 'bb86efa6ed32c78ab9d005a49bc601d0285d7c2040329a5a84126f0afbddc444',
     'tests/test_engine.py': '743debd9ab77292a178123caf584b6599f4cb2dbc61cd9a63e2e47e46e433860',
     'tests/test_guard.py': '631f75f6110541486c94fd920113b22cc659e547dc3803cdd5040ef3afc8a308',
-    'tests/test_launcher.py': '4caf10e99badb8777b6bbc3e3192c1d40eb87581e903cb657dbcaea48a37136a',
+    'tests/test_launcher.py': '983953dbb81000c9da03bff9ff0a1724e076faec2bab8675658232af00bb8d2d',
     'tests/test_macos_launcher.py': 'fa7e5cd30fa2c2caf6c56ad1037681092c3df68dff56efa32feafe8ab34cb6d4',
     'tests/test_mirror_profiles.py': 'f9d2d51c952264f756110f052856bbd858b48e742ad77a1b9831d8237a88d555',
     'tests/test_mux.py': '2b238c3390f9dca5ba6ab4b78f58495ca0dcf549931ab60da183801aa3fbb5e8',
     'tests/test_network_feasibility.py': 'a03d12f3fc512c9e1a89a9eb84d40446931e9c94266906a05c248730528338ac',
     'tests/test_network_policy.py': '2c6e860662875b504cf59295e67f373ab2038e7f75ef4ed7f4cf77d2399154a2',
     'tests/test_platform.py': '76206a3039d7e668c0fd55323e26997fd58ad9092f9ec015ae0aff9ccd53ad82',
-    'tests/test_qualification.py': '524a3ea6047ebb7208a4deee5a68f3933b83b301a5e092c7a2a42657b44ead77',
+    'tests/test_qualification.py': 'aae8cda19fa12e0ca1ba2d3a1481383635de6237b31cd0e47084983afe9548ce',
     'tests/test_release_packaging.py': '09a54ec626386980cf87ce271fde4c4e990c463719dd8273d600ad533a103620',
     'tests/test_session.py': '2b296db94c1b2859977c4c000d47b91964df1629951e76477b9dddfee47ecb2c',
     'tests/test_setup.py': '9411544b0e7e4b07cf61d334c9d1738710a3512b9125043fd86a4007661225f5',
