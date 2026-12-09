@@ -1906,6 +1906,7 @@ Wrapper-owned migrations: the verbatim `agent_help` `printf` text moved to LF/AS
 | --- | --- |
 | `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 61 ran, 60 passed, 1 skipped in 6.3 s. Private directory: `/Volumes/SSD1/Workspace/sandboxes/.ref13-private-tests` (0700, outside the checkout). |
 | `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (exit 0, no output). |
+| Offline schema 3 recipe check (`python3 /Volumes/SSD1/Workspace/sandboxes/.release-ref13-logs/schema3-check.py`) | Passed: a schema 3 recipe with clean state is accepted, and a `.config/acli/cache` state path is refused naming the Rovo Dev owner; 17 family reserved paths loaded from the adopted `setup/family-paths.json`. |
 | `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-13 --check` | Passed (exit 0) after re-rendering README, six guides and `help/` with the new `agent/help.txt`. |
 | `git diff --check` | Passed (exit 0). |
 | `bash -n` over all tracked `*.sh` files, including `hull-slate.sh`, `agent/launcher.sh` and `tests/run-runtime.sh` | Passed; no syntax errors. |
