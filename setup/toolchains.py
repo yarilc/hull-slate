@@ -37,14 +37,21 @@ from policy import PolicyError  # noqa: E402
 
 INSTALLATION = Path(__file__).resolve().parents[1]
 LIBRARY_NAME = 'hull-toolchains'
+# Host area of toolchain state, below the shared-directory base (toolchain-state).
+STATE_AREA = '.config/hull-toolchain-state'
+# Home paths of every product of the family (toolchain-state, design D6).
+FAMILY_PATHS = Path(__file__).resolve().parent / 'family-paths.json'
+DOCS_ANCHOR = 'docs/toolchains.md#toolchain-state-conflicts'
 MOUNT = '/toolchains'
 RECIPE_MAX_BYTES = 131072
-USAGE = 'usage: --hull-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
+USAGE = 'usage: --hull-toolchain add <recipe.json> | check <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>] | help'
 # The index schema stays 1: wrappers on older reference tags read the shared
-# library. Only the recipe format, an input, gains schema 2 (several sources).
+# library. Only the recipe format, an input, gains schema 2 (several sources)
+# and schema 3 (schema 2 plus toolchain state).
 SCHEMA = 1
-RECIPE_SCHEMAS = (1, 2)
+RECIPE_SCHEMAS = (1, 2, 3)
 RECIPE_SCHEMA = 2
+STATE_SCHEMA = 3
 MAX_SOURCES = 16
 MAX_IMAGES = 16
 NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
@@ -63,6 +70,12 @@ RECIPE_OPTIONAL = {'path', 'env', 'requires', 'notes'}
 # Schema 2 recipes may list images for the session container engine, and then
 # need no file sources (session-container-engine).
 RECIPE_OPTIONAL_V2 = {'images', 'registries'}
+# Schema 3 recipes may declare toolchain state: home-relative directories that
+# persist between sessions (toolchain-state).
+RECIPE_OPTIONAL_V3 = {'state'}
+STATE_PREFIXES = ('.config/', '.local/share/', '.local/state/', '.cache/')
+MAX_STATE = 16
+STATE_PATH = re.compile(r'[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)+')
 # Required and optional keys of each source kind in schema 2; schema 1 has no
 # URL source, no member path and no target.
 SOURCE_KEYS = {'image': ({'image', 'path'}, {'target'}),
@@ -212,7 +225,13 @@ def state_directories(env):
         return [Path(state)]
     config = env.get(PROFILE.config_dir_env, '') or str(default_config_dir(env))
     base = shared_dirs_base(env)
-    return [Path(config), *(base / shared for shared in PROFILE.shared_dirs)]
+    # Toolchain state is session-writable too.
+    return [Path(config), *(base / shared for shared in PROFILE.shared_dirs), state_area(env)]
+
+
+def state_area(env):
+    """Host directory of toolchain state: <area>/<toolchain>/<home-relative path>."""
+    return shared_dirs_base(env) / STATE_AREA
 
 
 @contextlib.contextmanager
@@ -247,9 +266,9 @@ def recipes_dir(env):
 
 
 def serialize_recipe(recipe):
-    """Produce canonical schema-2 recipe JSON accepted by validate_recipe()."""
+    """Produce canonical recipe JSON accepted by validate_recipe(): schema 2, or 3 for a schema 3 recipe."""
     out = {
-        'schema': RECIPE_SCHEMA,
+        'schema': recipe['schema'],
         'name': recipe['name'],
         'version': recipe['version'],
         'check': list(recipe['check']),
@@ -273,6 +292,8 @@ def serialize_recipe(recipe):
         out['notes'] = list(recipe['notes'])
     if recipe.get('registries'):
         out['registries'] = list(recipe['registries'])
+    if recipe.get('state'):
+        out['state'] = list(recipe['state'])
     return out
 
 
@@ -468,10 +489,13 @@ def validate_recipe(value):
         raise SetupError('toolchain recipe: missing key schema')
     schema = value['schema']
     if type(schema) is not int or schema not in RECIPE_SCHEMAS:
-        raise SetupError('toolchain recipe: schema must be 1 or 2')
+        raise SetupError('toolchain recipe: schema ' + json.dumps(schema) + ' is not supported; use 1, 2 or 3')
+    if 'state' in value and schema < STATE_SCHEMA:
+        raise SetupError('toolchain recipe: state requires schema 3')
     source_key = 'source' if schema == 1 else 'sources'
     required = RECIPE_REQUIRED | {source_key}
-    optional = RECIPE_OPTIONAL | (RECIPE_OPTIONAL_V2 if schema > 1 else set())
+    optional = RECIPE_OPTIONAL | (RECIPE_OPTIONAL_V2 if schema > 1 else set()) | \
+        (RECIPE_OPTIONAL_V3 if schema >= STATE_SCHEMA else set())
     if schema > 1 and 'images' in value:
         # An image toolchain may have no file sources.
         required = required - {'sources'}
@@ -511,6 +535,8 @@ def validate_recipe(value):
                 raise SetupError('toolchain recipe: ' + key + ' needs file sources; an image-only toolchain has none')
         if value.get('default') is True:
             raise SetupError('toolchain recipe: default needs file sources; an image-only toolchain is used through its images')
+        if 'state' in value:
+            raise SetupError('toolchain recipe: state needs file sources; an image-only toolchain has none')
     paths = value.get('path', ['bin'] if sources else [])
     if not isinstance(paths, list) or len(paths) > 8:
         raise SetupError('toolchain recipe: path must be a list of at most 8 relative paths')
@@ -544,13 +570,126 @@ def validate_recipe(value):
         raise SetupError('toolchain recipe: check must be a non-empty command list without control characters')
     if not isinstance(value['default'], bool):
         raise SetupError('toolchain recipe: default must be true or false')
-    recipe = {'schema': RECIPE_SCHEMA, 'name': value['name'], 'version': value['version'], 'sources': sources,
+    state = state_paths(value['state']) if 'state' in value else None
+    recipe = {'schema': STATE_SCHEMA if schema == STATE_SCHEMA else RECIPE_SCHEMA, 'name': value['name'], 'version': value['version'], 'sources': sources,
               'path': list(paths), 'env': {k: dict(v) for k, v in environment.items()}, 'requires': list(requires),
               'notes': list(notes), 'check': list(check), 'default': value['default']}
     if images:
         recipe['images'] = images
     if 'registries' in value:
         recipe['registries'] = registry_names(value['registries'])
+    if state is not None:
+        recipe['state'] = state
+    return recipe
+
+
+def state_path_problem(path):
+    """Why one declared state path is not acceptable, or '' when it is."""
+    if isinstance(path, str) and len(path) <= 255 and STATE_PATH.fullmatch(path) and \
+            not any(part in ('.', '..') for part in path.split('/')) and \
+            any(path.startswith(prefix) and len(path) > len(prefix) for prefix in STATE_PREFIXES):
+        return ''
+    return ('state path ' + json.dumps(path) + ' must be a normalized home-relative directory strictly below ' +
+            ', '.join(STATE_PREFIXES) + " (no leading /, no empty, '.' or '..' segment, no colon or control "
+            'character)')
+
+
+def state_paths(value):
+    """The validated state declaration of a schema 3 recipe."""
+    if not isinstance(value, list) or not 0 < len(value) <= MAX_STATE:
+        raise SetupError(f'toolchain recipe: state must be a list of 1 to {MAX_STATE} home-relative paths')
+    for path in value:
+        problem = state_path_problem(path)
+        if problem:
+            raise SetupError('toolchain recipe: ' + problem)
+    if len(set(value)) != len(value):
+        raise SetupError('toolchain recipe: state must list each path once')
+    for path in value:
+        for other in value:
+            if path != other and contains(path, other):
+                raise SetupError('toolchain recipe: state path ' + other + ' lies inside state path ' + path +
+                                 '; declare only the outer one')
+    return list(value)
+
+
+def contains(outer, inner):
+    """Whether home-relative path inner equals or lies inside outer."""
+    return inner == outer or inner.startswith(outer + '/')
+
+
+def overlaps(first, second):
+    return contains(first, second) or contains(second, first)
+
+
+def family_paths():
+    """(home path, owner) pairs of the family reserved-path table."""
+    try:
+        products = json.loads(FAMILY_PATHS.read_text())['products']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SetupError('Cannot read the family reserved-path table ' + str(FAMILY_PATHS) + ': ' + str(error)) from None
+    reserved = []
+    for product, item in sorted(products.items()):
+        reserved.append((item['config'], 'the configuration directory of ' + product))
+        reserved += [(path, 'a shared directory of ' + product) for path in item['shared_dirs']]
+        reserved += [(path, 'a mount of ' + product) for path in item['agent_mounts']]
+    return reserved
+
+
+def profile_paths(profile=PROFILE):
+    """(home path, owner) pairs of the running wrapper's configuration and shared directories."""
+    return [(profile.config_home, 'the configuration directory of ' + profile.name),
+            *((path, 'a shared directory of ' + profile.name) for path in profile.shared_dirs)]
+
+
+def state_conflicts(recipe, toolchains=None, reserved=None):
+    """Every conflict of the recipe's declared state, as (declared, reserved path, owner).
+
+    The reserved paths are .config/hull-*, the family table and the running
+    wrapper's paths, and the state of every other installed toolchain; the
+    toolchain the recipe replaces is not another one.
+    """
+    reserved = [*family_paths(), *profile_paths()] if reserved is None else reserved
+    conflicts = []
+    for path in recipe.get('state', ()):
+        parts = path.split('/')
+        if parts[0] == '.config' and parts[1].startswith('hull-'):
+            conflicts.append((path, '/'.join(parts[:2]), 'the hull family (.config/hull-*)'))
+        for other, owner in reserved:
+            if overlaps(path, other) and (path, other, owner) not in conflicts:
+                conflicts.append((path, other, owner))
+        for name, value in sorted((toolchains or {}).items()):
+            if name == recipe['name']:
+                continue
+            for other in value.get('state', ()):
+                if overlaps(path, other):
+                    conflicts.append((path, other, 'the state of toolchain ' + name + ' ' + value['version']))
+    return conflicts
+
+
+def conflict_lines(conflicts):
+    return ['state path ' + path + ' overlaps ' + other + ', ' + owner for path, other, owner in conflicts]
+
+
+def refuse_conflicts(recipe, conflicts):
+    if conflicts:
+        raise SetupError('toolchain recipe ' + recipe['name'] + ' ' + recipe['version'] + ' declares state that '
+                         'overlaps reserved paths; a toolchain must never reach wrapper or other toolchain state:\n' +
+                         '\n'.join('  - ' + line for line in conflict_lines(conflicts)) +
+                         '\nChange the state paths of the recipe; see ' + DOCS_ANCHOR + '.')
+
+
+def check_recipe(argument, env):
+    """Validate a recipe offline: schema, state rules, the family table and an existing library.
+
+    Nothing is fetched, no library or lock is created and no container starts.
+    """
+    recipe = resolve_recipe(argument, env)
+    toolchains = {}
+    library = library_path(env)
+    if os.path.lexists(library):
+        library = prepare_library(library, avoid=(), create=False)
+        toolchains = installed(library) if library.is_dir() else {}
+    refuse_conflicts(recipe, state_conflicts(recipe, toolchains))
     return recipe
 
 
@@ -1310,6 +1449,9 @@ def publish(library, name, staging):
 def _install_recipe(library, recipe, env, *, persist_snapshot=True):
     """Install or replace a validated toolchain recipe dict."""
     name = recipe['name']
+    # The check of --hull-toolchain check, before the library is created or anything is fetched;
+    # the installed toolchains are checked again under the lock.
+    refuse_conflicts(recipe, state_conflicts(recipe))
     library = ensure_selinux_library(library, avoid=(INSTALLATION, Path.cwd(), *state_directories(env)), env=env, create=True)
     with locked(library):
         toolchains = installed(library)
@@ -1328,6 +1470,7 @@ def _install_recipe(library, recipe, env, *, persist_snapshot=True):
                 if not others[required]['default']:
                     raise SetupError('default toolchain ' + name + ' requires non-default ' + required +
                                      '; set default to false or make ' + required + ' a default toolchain')
+        refuse_conflicts(recipe, state_conflicts(recipe, others))
         # A replacement that drops images deletes them only while no engine runs.
         listed = {item.get('image') or item['name'] for item in recipe.get('images', ())}
         dropped = deletable(library, [reference for reference in references(toolchains.get(name, {}))
@@ -1553,8 +1696,13 @@ def render(library):
     write_atomic(library / 'index.json', json.dumps({'schema': SCHEMA, 'toolchains': entries}, indent=2) + '\n')
 
 
-def launch_env(library, base):
-    """Default toolchains verified on base: PATH entries first, then variables."""
+def launch_env(library, base, snapshots=None):
+    """Default toolchains verified on base: PATH entries first, then variables.
+
+    State lines list every declared state path of every installed toolchain,
+    default or not, with the recipe that declared it: the host snapshot in
+    snapshots when there is one, else the toolchain's manifest.
+    """
     index = json.loads((Path(library) / 'index.json').read_text())
     if index.get('schema') != SCHEMA or not isinstance(index.get('toolchains'), list):
         raise SetupError('Invalid toolchain index; run --hull-toolchain verify.')
@@ -1587,7 +1735,38 @@ def launch_env(library, base):
             lines.append(('env', variable, value))
     for name in sorted(selected):
         lines.extend(('registry', profile) for profile in registry_names(by_name[name].get('registries', [])))
+    lines += state_lines(library, snapshots)
     return lines, warnings
+
+
+def state_lines(library, snapshots):
+    """('state', name, version, recipe, path) for every declared state path, checked again.
+
+    State comes from the manifests, not the index: wrappers without toolchain
+    state regenerate the index without it, but never rewrite a manifest
+    without its keys.
+    """
+    lines, declared = [], []
+    for item in installed(library).values():
+        state = item.get('state', [])
+        if not state:
+            continue
+        name, version = item['name'], item['version']
+        if not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(version, str) or \
+                not VERSION.fullmatch(version) or not isinstance(state, list) or len(state) > MAX_STATE or \
+                any(state_path_problem(path) for path in state):
+            raise SetupError('Invalid toolchain state in the manifest of ' + str(name) + '; remove the toolchain and '
+                             'add it again.')
+        snapshot = Path(snapshots) / (name + '.json') if snapshots else None
+        recipe = snapshot if snapshot and snapshot.is_file() else Path(library) / name / 'toolchain.json'
+        for path in state:
+            for other, other_path in declared:
+                if other != name and overlaps(path, other_path):
+                    raise SetupError('toolchain ' + name + ' state ' + path + ' overlaps toolchain ' + other +
+                                     ' state ' + other_path + '; remove one of them with --hull-toolchain remove')
+            declared.append((name, path))
+            lines.append(('state', name, version, str(recipe), path))
+    return lines
 
 
 def size(path):
@@ -1606,6 +1785,16 @@ def listing(library, env):
                      f"{size(library / name) // (1 << 20)} MiB\trequires={','.join(value['requires']) or '-'}\t"
                      f"verified={value['verified']['base']} {value['verified']['date']}")
     return lines
+
+
+def print_state(recipe, env):
+    """The declared state paths and where their data is kept on the host."""
+    if not recipe.get('state'):
+        return
+    area = state_area(env) / recipe['name']
+    print('Persistent state, from the next session on (kept when the toolchain is removed):')
+    for path in recipe['state']:
+        print('  ' + PROFILE.home + '/' + path + ' <- ' + str(area / path))
 
 
 def main(argv):
@@ -1628,7 +1817,8 @@ def main(argv):
             args = args[2:]
         library = library or library_path(env)
         created = not os.path.lexists(library)
-        library = prepare_library(library, avoid=(INSTALLATION, *avoid))
+        # Toolchain state is session-writable, like the launcher's avoided paths.
+        library = prepare_library(library, avoid=(INSTALLATION, state_area(env), *avoid))
         # On an SELinux engine a library this launch creates gets the shared
         # container label while still empty; the launcher checks an existing one.
         if selinux and created and not container_accessible(library):
@@ -1637,12 +1827,17 @@ def main(argv):
             with locked(library):
                 if not (library / 'index.json').exists():
                     render(library)
-        lines, warnings = launch_env(library, base_reference(INSTALLATION))
+        lines, warnings = launch_env(library, base_reference(INSTALLATION), recipes_dir(env))
         for warning in warnings:
             print(PREFIX + warning, file=sys.stderr)
         print('library\t' + str(library))
         for line in lines:
             print('\t'.join(line))
+        return 0
+    if operation == 'check' and len(args) == 1:
+        recipe = check_recipe(args[0], env)
+        print('Toolchain recipe ' + recipe['name'] + ' ' + recipe['version'] + ' passes the check.')
+        print_state(recipe, env)
         return 0
     library = library_path(env)
     if operation == 'add' and len(args) == 1:
@@ -1653,6 +1848,7 @@ def main(argv):
             print('Mirror profiles: ' + ', '.join(manifest['registries']))
         for note in manifest.get('notes', ()):
             print('Note: ' + note)
+        print_state(manifest, env)
     elif operation == 'remove' and len(args) == 1:
         remove(library, args[0], env)
         print('Removed toolchain ' + args[0])

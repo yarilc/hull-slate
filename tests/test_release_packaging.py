@@ -30,7 +30,7 @@ packager = load_packager()
 def build_synthetic_repo(base, *, extra_files=None):
     """Create a self-contained synthetic checkout from the shared fixture root."""
     repo = base / 'repo'
-    for sub in ('network', 'setup', 'launcher', 'agent', 'tests'):
+    for sub in ('network', 'setup', 'launcher', 'agent', 'help', 'tests'):
         shutil.copytree(ROOT / sub, repo / sub, ignore=shutil.ignore_patterns('__pycache__', 'bin'))
     for top in ('Containerfile', '.containerignore'):
         if (ROOT / top).is_file():

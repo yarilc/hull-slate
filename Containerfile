@@ -2,7 +2,6 @@
 # README.md ("Updating pinned image inputs") and record the result in docs/validation.md.
 FROM docker.io/library/node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
-ARG OPENSPEC_VERSION=2.3.0
 # Official anomalyco/opencode v2.4.4 release archives and SHA-256 values from
 # https://github.com/anomalyco/opencode/releases/download/v2.4.4/SHA256SUMS
 # (published 2026-12-03T00:37:51Z). On 2.4.4, opencode-linux-x64.tar.gz and
@@ -57,10 +56,6 @@ RUN --mount=type=secret,id=build-ca,required=false \
         xz-utils \
         zip \
     && rm -f /tmp/apt-bootstrap-ca.pem \
-    && if [ -s /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi \
-    && npm install --global --omit=dev --ignore-scripts \
-        "@fission-ai/openspec@${OPENSPEC_VERSION}" \
-    && test "$(openspec --version)" = "$OPENSPEC_VERSION" \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /root/.npm /root/.cache /hull-home \
     && mkdir -m 1777 /hull-home \

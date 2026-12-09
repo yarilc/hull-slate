@@ -253,6 +253,8 @@ def prepare(args):
             offline_fixture_state(phase, args.writable)
         record += fields
     print(' '.join(record))
+    # The guest directory of the client files (hull-fetch), for the agent PATH.
+    print(mirror_settings.GUEST)
 
 
 def image_program(image):
@@ -333,6 +335,8 @@ def start(args):
     snapshot = ['--session', session]
     if (session / 'mirror.json').is_file():
         snapshot += ['--mirror-config', session / 'mirror.json']
+        if (session / 'acl.json').is_file():
+            snapshot += ['--acl-config', session / 'acl.json']
     policy_identity = run(control_command(args.installation, 'snapshot', args, *snapshot),
                           stdout=subprocess.PIPE, text=True).stdout.rstrip('\n')
     note(f'network profile={args.profile} policy={policy_identity}')
@@ -448,6 +452,25 @@ def start(args):
     print(policy_identity)
 
 
+def acl_routes(path):
+    """The session's ACL routes as 'host port prefix' lines, from the launch snapshot."""
+    if not path.is_file():
+        return ''
+    with path.open('rb') as handle:
+        data = handle.read(mirror_policy.MAX_ACL_SNAPSHOT + 1)
+    acls = mirror_policy.acl_snapshot(mirror_policy.decode(data, mirror_policy.MAX_ACL_SNAPSHOT))['acls']
+    return ''.join(f"{route['host']} {route['port']} {route['prefix']}\n"
+                   for entry in acls for route in entry['routes'])
+
+
+def client_files(directory, network, snapshot):
+    """Stage the read-only route list and the hull-fetch helper (project-egress-acl)."""
+    (directory / 'acl-routes').write_text(acl_routes(snapshot))
+    (directory / 'acl-routes').chmod(0o400)
+    (directory / 'hull-fetch').write_bytes(trusted_path(network / 'hull-fetch').read_bytes())
+    (directory / 'hull-fetch').chmod(0o500)
+
+
 def agent_args(args):
     network = Path(args.installation) / 'network'
     stage = release_stage(args)
@@ -499,10 +522,13 @@ def agent_args(args):
             limit = mirror_policy.MAX_PROFILE * mirror_policy.MAX_NAMES
             with path.open('rb') as handle:
                 value = mirror_policy.snapshot(mirror_policy.decode(handle.read(limit + 1), limit))
-            directory = Path(args.session) / 'client-settings'
+            # The client files live in the release stage, whose filesystem runs
+            # the guard, so the hull-fetch helper can execute from its mount.
+            directory = stage / 'client'
+            directory.mkdir(mode=0o700)
             values = mirror_settings.settings(directory, value['profiles'])
-            if directory.is_dir():
-                options += ['--volume', f'{directory}:{mirror_settings.GUEST}:ro']
+            client_files(directory, network, Path(args.session) / 'acl.json')
+            options += ['--volume', f'{directory}:{mirror_settings.GUEST}:ro,Z']
             for key, value in values.items():
                 options += ['--env', f'{key}={value}']
         command = ['--' + args.mode, '--', *RELAY, *switch, *application]

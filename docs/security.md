@@ -53,9 +53,18 @@ The isolated home must be caller-owned, private (`0700` on native storage and ma
 
 ### Host persistence & explicit migration on Podman Machine hosts
 
-On macOS and Windows Podman Machine hosts, user-owned state defaults to `${HOME}/.config/hull/` on the host (`~/.config/hull/` on macOS, `%USERPROFILE%\.config\hull\` on Windows): `<wrapper>/config/` (shared state), `<wrapper>/state/` (isolated home), `<wrapper>/preferences.json` (portable non-secret setup defaults), `shared/<relative>` (shared directories such as `.config/openspec`), `shared/mirrors/` (mirror profiles), and `shared/toolchains/` (saved recipe JSONs). Managed releases, egress runtime sockets, container images, and extracted toolchain binaries/OCI stores remain on native Linux guest storage inside the machine.
+On macOS and Windows Podman Machine hosts, user-owned state defaults to `${HOME}/.config/hull/` on the host (`~/.config/hull/` on macOS, `%USERPROFILE%\.config\hull\` on Windows): `<wrapper>/config/` (shared state), `<wrapper>/state/` (isolated home), `<wrapper>/preferences.json` (portable non-secret setup defaults), `shared/<relative>` (profile shared directories), `shared/.config/hull-toolchain-state/` (toolchain state), `shared/mirrors/` (mirror profiles), and `shared/toolchains/` (saved recipe JSONs). Managed releases, egress runtime sockets, container images, and extracted toolchain binaries/OCI stores remain on native Linux guest storage inside the machine.
 
 The wrapper never copies or merges credentials automatically. To migrate legacy guest-local credentials into host storage, stop all sessions, copy only the desired files from inside the machine into `${HOME}/.config/hull/hull-slate/config/` (verifying `chmod 700` on macOS or user-only NTFS ACLs on Windows), and rerun `--hull-setup`.
+
+## Project ACLs & Traffic Log
+
+Project egress ACLs ([docs/mirrors.md](mirrors.md#project-egress-acls-mirror--provider-modes)) are the least-privilege alternative to `unrestricted` mode for a few read-only web locations:
+
+- **Host-only grants:** ACLs live in a private host store outside every session-writable mount, keyed by the canonical project path; no workspace file can create or widen them, and a linked Git worktree only inherits its main repository's ACLs when that repository names the worktree back.
+- **Read-only enforcement in the trusted proxy:** only bodyless `GET`/`HEAD` under an exact HTTPS host, port and segment-bounded prefix, with no query string; redirects must stay inside the active ACLs. Direct HTTPS from the session stays denied, and no TLS is intercepted.
+- **Residual channel:** the approved host sees each path and its timing, and a path can carry data, for example `/<owner>/<repo>/<secret>`. The prefix bounds this channel to hosts you chose; it is documented, not removed.
+- **Traffic log:** the trusted proxy records mirror, ACL and provider traffic in a log the session cannot write; paths appear only for allowed reads after normalization, and denial records keep only the destination, port, session and reason. Retained logs reveal the project's reading history on the host, so they stay private (`0600`) and bounded to 10 sessions per project.
 
 ## Hardening, Budgets & Lifetime
 
@@ -92,4 +101,4 @@ Standard OCI seccomp, SELinux, and AppArmor policies stay in force; workspaces a
 
 ## Included Tools & Image Pinning
 
-The runtime image bundles Bash, Node.js/npm with a pinned OpenSpec CLI, Python 3, Bubblewrap (`bwrap`), the Podman client, Git, `rg`, `nano` (`EDITOR`/`VISUAL`), `jq`, and archive utilities, installed from verified HTTPS sources over a digest-pinned base image. Change pinned inputs only with `HULL_SLATE_MAINTENANCE=1` and rerun setup or qualification.
+The runtime image bundles Bash, the base image's Node.js/npm (no npm package is installed), Python 3, Bubblewrap (`bwrap`), the Podman client, Git, `rg`, `nano` (`EDITOR`/`VISUAL`), `jq`, and archive utilities, installed from verified HTTPS sources over a digest-pinned base image. Change pinned inputs only with `HULL_SLATE_MAINTENANCE=1` and rerun setup or qualification.

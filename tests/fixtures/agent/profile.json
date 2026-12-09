@@ -23,7 +23,7 @@
     "config_dir_env": "FIXTURE_CONFIG_DIR",
     "approval_bypass_env": "FIXTURE_AGENT_YOLO",
     "config_home": ".fixture",
-    "shared_dirs": [".config/openspec"],
+    "shared_dirs": [".config/fixture-shared"],
     "protected_env": ["FIXTURE_AGENT_", "FIXTURE_TELEMETRY"]
   },
   "auth": {

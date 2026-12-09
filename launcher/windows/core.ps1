@@ -164,6 +164,58 @@ if ([IO.File]::Exists($markerPath)) {
     }
 }
 
+function Write-WindowsHelp {
+    $lines = @(
+        ('Windows entry (' + $entryName + ', dedicated Podman machine):'),
+        ('  Sessions run in the dedicated Podman machine''s WSL distribution'),
+        ('  (default machine: hull), through the installation that'),
+        ('  ' + $entryName + ' --hull-setup creates there. Setup initializes'),
+        ('  the machine automatically, and launches start and stop it across'),
+        ('  concurrent wrapper sessions. Stop other running machines (such as'),
+        ('  podman-machine-default) before running setup or launches.'),
+        ('  Use ' + $entryName + ' --hull-advanced-setup for all installation choices.'),
+        ('  ' + $entryName + ' --hull-install copies this checkout to'),
+        ('  %LOCALAPPDATA%\Programs\' + $name + ', adds that folder to your user PATH and runs'),
+        ('  setup; then ' + $name + ' works from any project directory.'),
+        ('  ' + $name + ' --hull-uninstall removes that copy and its PATH entry.'),
+        ('  ' + $name + ' --hull-version prints the product version.'),
+        ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: hull)'),
+        ('  ' + $P + '_WSL_DISTRO        WSL distribution override (default: resolved from machine)'),
+        ('  ' + $P + '_WSL_USER          user in the distribution (default: user)'),
+        ('  ' + $P + '_WSL_INSTALLATION  absolute installation path in the distribution'),
+        ('                                (default: ~/.local/lib/' + $name + ')'),
+        ('  ' + $P + '_NETWORK           ' + $modeList + ' (default: the mode setup saved)'),
+        '  Restricted modes need a setup that prepared them in the machine.',
+        ('  Host Podman delegation was removed: ' + $P + '_PODMAN=1 is refused.'),
+        '  PowerShell pipeline input is refused; redirect standard input from cmd.exe.',
+        '  Variables with an empty value count as unset. Quote a -- meant for Bash: ''--''.'
+    )
+    if ($credentialEnvs.Count -gt 0) {
+        $lines += ('  Authentication keys forwarded when set: ' + ($credentialEnvs -join ', ') + '.')
+    }
+    $lines += ''
+    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
+}
+
+# A rendered help file of the checkout or installed copy. Help files are static
+# text: printing them needs no Podman, WSL or machine, and creates no state.
+function Write-HelpFile([string]$Topic) {
+    $path = [IO.Path]::Combine($checkout, 'help', $Topic + '.txt')
+    try {
+        $text = [IO.File]::ReadAllText($path, [Text.Encoding]::ASCII)
+    } catch {
+        Exit-Entry ('help file missing: ' + $path + '; reinstall or run setup')
+    }
+    [Console]::Out.Write($text)
+}
+
+$helpTopics = @{
+    '--hull-toolchain' = 'toolchain'
+    '--hull-mirror' = 'mirror'
+    '--hull-acl' = 'acl'
+    '--hull-netlog' = 'netlog'
+}
+
 # Arguments. Help takes precedence over everything else, as in the core.
 $help = $false
 $showVersion = $false
@@ -213,6 +265,21 @@ if ($showVersion -and -not $help) {
     exit 0
 }
 
+# Help is static text from the checkout or installed copy, printed before any
+# Podman or WSL call: the Windows part and the common help, or the detailed help
+# of a management command given exactly `help` or `--help`. It never reports
+# machine state and never initializes, starts or stops a machine.
+if ($help) {
+    Write-WindowsHelp
+    Write-HelpFile 'main'
+    exit 0
+}
+if ($strings.Count -eq 2 -and @($helpTopics.Keys) -ccontains $strings[0] -and
+    ($strings[1] -ceq 'help' -or $strings[1] -ceq '--help')) {
+    Write-HelpFile $helpTopics[$strings[0]]
+    exit 0
+}
+
 # Machine, distribution, user and installation.
 $machineOverride = Get-Setting ($P + '_WINDOWS_MACHINE')
 $distroOverride = Get-Setting ($P + '_WSL_DISTRO')
@@ -235,8 +302,6 @@ foreach ($pair in @(@(($P + '_WSL_DISTRO'), $distroOverride), @(($P + '_WSL_USER
 $machineName = Resolve-MachineName $validMachine $validDistro
 $script:distro = Resolve-MachineDistro $machineName $validDistro $null @()
 $script:user = if ($null -ne $userOverride) { $userOverride } else { 'user' }
-$stoppedText = 'the Podman machine ''' + $machineName + ''' is stopped (WSL distribution ''' + $script:distro +
-    ''' is not running); setup and ordinary launches start it automatically.'
 function Get-UnstartedText {
     return ('the WSL distribution ''' + $script:distro + ''' runs without the Podman machine: /run/user/<uid> ' +
         'is missing for ''' + $script:user + ''', so podman cannot work. Run wsl --terminate ' + $script:distro +
@@ -340,7 +405,7 @@ function Exit-MissingUser {
         '''; set ' + $P + '_WSL_USER to the machine''s user (Podman WSL machines use ''user'')')
 }
 
-# Setup and help run Bash from a folder on drvfs: the checkout, or the installed copy.
+# Setup runs Bash from a folder on drvfs: the checkout, or the installed copy.
 function Assert-DrivePath([string]$Directory) {
     if ($Directory -cnotmatch '^[A-Za-z]:\\[^"]*[^\\"]\z') {
         Exit-Entry ('the entry directory ' + $Directory + ' is not a folder on a Windows drive; ' +
@@ -362,79 +427,6 @@ function Assert-Checkout([string]$Folder) {
                 'git rm -r -q --cached . and then git reset --hard, or clone the repository again.')
         }
     }
-}
-
-function Write-WindowsHelp {
-    $lines = @(
-        ('Windows entry (' + $entryName + ', dedicated Podman machine):'),
-        ('  Sessions run in the dedicated Podman machine''s WSL distribution'),
-        ('  (default machine: hull), through the installation that'),
-        ('  ' + $entryName + ' --hull-setup creates there. Setup initializes'),
-        ('  the machine automatically, and launches start and stop it across'),
-        ('  concurrent wrapper sessions. Stop other running machines (such as'),
-        ('  podman-machine-default) before running setup or launches.'),
-        ('  Use ' + $entryName + ' --hull-advanced-setup for all installation choices.'),
-        ('  ' + $entryName + ' --hull-install copies this checkout to'),
-        ('  %LOCALAPPDATA%\Programs\' + $name + ', adds that folder to your user PATH and runs'),
-        ('  setup; then ' + $name + ' works from any project directory.'),
-        ('  ' + $name + ' --hull-uninstall removes that copy and its PATH entry.'),
-        ('  ' + $name + ' --hull-version prints the product version.'),
-        ('  ' + $P + '_WINDOWS_MACHINE   Podman machine name (default: hull)'),
-        ('  ' + $P + '_WSL_DISTRO        WSL distribution override (default: resolved from machine)'),
-        ('  ' + $P + '_WSL_USER          user in the distribution (default: user)'),
-        ('  ' + $P + '_WSL_INSTALLATION  absolute installation path in the distribution'),
-        ('                                (default: ~/.local/lib/' + $name + ')'),
-        ('  ' + $P + '_NETWORK           ' + $modeList + ' (default: the mode setup saved)'),
-        '  Restricted modes need a setup that prepared them in the machine.',
-        ('  Host Podman delegation was removed: ' + $P + '_PODMAN=1 is refused.'),
-        '  PowerShell pipeline input is refused; redirect standard input from cmd.exe.',
-        '  Variables with an empty value count as unset. Quote a -- meant for Bash: ''--''.'
-    )
-    if ($credentialEnvs.Count -gt 0) {
-        $lines += ('  Authentication keys forwarded when set: ' + ($credentialEnvs -join ', ') + '.')
-    }
-    $lines += ''
-    foreach ($line in $lines) { [Console]::Out.WriteLine($line) }
-}
-
-# Help: the Windows part, then the checkout's wrapper help from the distribution
-# when it is already running. Help never initializes, starts or stops a machine.
-if ($help) {
-    Write-WindowsHelp
-    if ($null -ne $selectionError) {
-        [Console]::Out.WriteLine($selectionError)
-        [Console]::Out.WriteLine($guidance)
-        exit 0
-    }
-    if (-not $podmanPresent -or -not $wslPresent) {
-        [Console]::Out.WriteLine('podman.exe and wsl.exe are required. ' + $guidance)
-        exit 0
-    }
-    $helpInfo = Get-PodmanMachineInspect $machineName
-    if ($null -ne $helpInfo) {
-        $script:distro = Resolve-MachineDistro $machineName $distroOverride $helpInfo (Get-WslDistroList @('-l', '-q'))
-        $script:user = Resolve-MachineUser $userOverride $helpInfo
-    }
-    $state = Get-DistributionState
-    if ($state -eq 'missing') {
-        [Console]::Out.WriteLine('The dedicated Podman machine ''' + $machineName + ''' (WSL distribution ''' +
-            $script:distro + ''') is not initialized. ' + $guidance)
-        exit 0
-    }
-    if ($state -eq 'stopped') {
-        [Console]::Out.WriteLine($stoppedText.Substring(0, 1).ToUpperInvariant() + $stoppedText.Substring(1))
-        exit 0
-    }
-    Assert-DrivePath $EntryDirectory
-    Assert-Checkout $checkout
-    Invoke-WslSession @{ WSLENV = $null } @('-d', $script:distro, '-u', $script:user, '--cd', $EntryDirectory, '--exec',
-        '/bin/bash', $wrapperFile, '--hull-help')
-    if (($script:SessionCode -eq -1 -or $script:SessionCode -eq 255) -and -not (Test-User)) {
-        [Console]::Out.WriteLine('The user ''' + $script:user + ''' does not exist in the WSL distribution ''' +
-            $script:distro + '''. ' + $guidance)
-        exit 0
-    }
-    exit $script:SessionCode
 }
 
 # Uninstall needs no Podman or WSL: it works from the installed copy and from a

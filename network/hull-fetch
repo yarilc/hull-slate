@@ -1,0 +1,80 @@
+#!/bin/sh
+# Read an approved HTTPS URL through the session's ACL gateway route.
+#   hull-fetch <https-url> [curl options]
+# The route list next to this script is a copy of the session's project ACLs,
+# used only for clear messages: the trusted proxy enforces every request.
+set -eu
+
+routes=${0%/*}/acl-routes
+gateway=http://127.0.0.1:18081/acl/
+
+fail() {
+    printf 'hull-fetch: %s\n' "$1" >&2
+    exit "${2:-2}"
+}
+
+[ "$#" -ge 1 ] || fail 'usage: hull-fetch <https-url> [curl options]'
+url=$1
+shift
+case $url in
+    https://*) ;;
+    *) fail 'only https:// URLs can be read through project ACLs' ;;
+esac
+rest=${url#https://}
+case $rest in
+    *'?'*) fail 'query strings are not allowed; project ACLs grant plain read-only paths' ;;
+    *'#'*) fail 'fragments are not allowed in project ACL reads' ;;
+esac
+case $rest in
+    *[!A-Za-z0-9._~!\$\&\'\(\)+,\;=:@%/-]*)
+        fail 'the URL contains characters project ACLs do not accept; percent-encode spaces and non-ASCII' ;;
+esac
+authority=${rest%%/*}
+if [ "$authority" = "$rest" ]; then
+    path=/
+else
+    path=/${rest#*/}
+fi
+case $authority in
+    *@*) fail 'credentials in URLs are not allowed' ;;
+    '') fail 'the URL names no host' ;;
+esac
+host=${authority%%:*}
+port=443
+if [ "$host" != "$authority" ]; then
+    port=${authority#*:}
+    case $port in
+        ''|*[!0-9]*) fail 'the URL port must be a number' ;;
+    esac
+fi
+while :; do
+    case $port in
+        0?*) port=${port#0} ;;
+        *) break ;;
+    esac
+done
+if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+    fail 'the URL port must be a number from 1 to 65535'
+fi
+host=$(printf '%s' "$host" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+origin=$host
+[ "$port" = 443 ] || origin=$host:$port
+
+approved=0
+if [ -r "$routes" ]; then
+    while read -r route_host route_port route_prefix; do
+        [ "$route_host" = "$host" ] && [ "$route_port" = "$port" ] || continue
+        case $path in
+            "$route_prefix"*) approved=1; break ;;
+        esac
+        if [ "$path/" = "$route_prefix" ]; then
+            approved=1
+            break
+        fi
+    done <"$routes"
+fi
+if [ "$approved" != 1 ]; then
+    fail "https://$origin$path is outside every active project ACL; on the host, add one from the project directory with --hull-acl add <rule> (for example https://$origin$path) and start a new mirror session" 3
+fi
+command -v curl >/dev/null 2>&1 || fail 'curl is required in the session image' 4
+exec curl --silent --show-error --fail --noproxy '*' "$@" --url "$gateway$origin$path"

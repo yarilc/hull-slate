@@ -23,7 +23,7 @@ from policy import PolicyError, fields, revision  # noqa: E402
 
 LIBRARY = 'hull-mirrors'
 SELECTION = '.hull-mirrors.json'
-USAGE = 'usage: --hull-mirror add <profile.json> | list | remove <name> | verify [<name>]'
+USAGE = 'usage: --hull-mirror add <profile.json> | list | remove <name> | verify [<name>] | help'
 
 
 def library_path(env):

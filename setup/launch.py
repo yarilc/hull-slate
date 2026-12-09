@@ -13,7 +13,7 @@ except ValueError as error:
     sys.exit(1)
 
 # Options that run on the host without a session and must come first.
-HOST_COMMANDS = ('--hull-toolchain', '--hull-mirror')
+HOST_COMMANDS = ('--hull-toolchain', '--hull-mirror', '--hull-acl', '--hull-netlog')
 
 
 def main():
@@ -45,6 +45,9 @@ def main():
     # The saved workspace scope applies to sessions only: a host management
     # command must stay the first argument the wrapper receives.
     host_command = bool(args) and args[0] in HOST_COMMANDS
+    if host_command and args[0] == '--hull-netlog' and value['runtime_dir']:
+        # Logs retained by earlier mirror sessions stay readable in offline mode.
+        env.setdefault(PROFILE.env('NETWORK_RUNTIME_DIR'), value['runtime_dir'])
     if value['worktree'] and '--hull-qualify' not in args and not host_command:
         args = ['--hull-git-worktree', *args]
     if not host_command and not any(option in args for option in

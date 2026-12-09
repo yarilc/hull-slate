@@ -1895,3 +1895,36 @@ Follow-up after closure:
 - on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-5 hull-ref-6`: pending
 - copy the Darwin dispatch from the reference Bash entry into the wrapper Bash entry, then verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
 - on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
+
+## Adoption of `hull-ref-13`: 2026-12-09
+
+Copied from `hull-core` tag `hull-ref-13` (commit `48971b7`): `launcher/core.sh`, `launcher/macos/entry.py`, `launcher/windows/core.ps1`, `network/control.py`, `network/mirror.py`, `network/mirror_policy.py`, `network/proxy.py`, `network/qualification_records.py`, `network/session.py`, `setup/common.py`, `setup/launch.py`, `setup/mirrors.py`, `setup/toolchains.py`, `tests/fake_podman.py`, `tests/fixtures/agent/launcher.sh`, `tests/fixtures/agent/profile.json`, `tests/fixtures/shell-agent/launcher.sh`, `tests/fixtures/shell-agent/profile.json`, `tests/sandbox_profile.py`, `tests/test_alignment.py`, `tests/test_dependency_mirror.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_mirror_profiles.py`, `tests/test_network_policy.py`, `tests/test_release_packaging.py`, `tests/test_session.py`, `tests/test_setup.py`, `tests/test_tls_proxy.py`, `tests/test_toolchains.py`, `tests/windows/shim_tests.ps1`, `network/hull-fetch`, `setup/acl.py`, `setup/family-paths.json`, `setup/netlog.py`, `tests/fixtures/agent/help.txt`, `tests/fixtures/agent/help/acl.txt`, `tests/fixtures/agent/help/main.txt`, `tests/fixtures/agent/help/mirror.txt`, `tests/fixtures/agent/help/netlog.txt`, `tests/fixtures/agent/help/toolchain.txt`, `tests/fixtures/shell-agent/help.txt`, `tests/fixtures/shell-agent/help/acl.txt`, `tests/fixtures/shell-agent/help/main.txt`, `tests/fixtures/shell-agent/help/mirror.txt`, `tests/fixtures/shell-agent/help/netlog.txt`, `tests/fixtures/shell-agent/help/toolchain.txt`, `tests/test_acl.py`, `tests/test_netlog.py`. The `tests/test_reference_copy.py` manifest moved to the tag. Checklist map: `tools/test-areas.json sha256 1eb6b04bd0d60a1f72a7dbbddc6e905662c040f3b5a92f2ec66002c7365dbbd4`.
+
+Wrapper-owned migrations: the verbatim `agent_help` `printf` text moved to LF/ASCII `agent/help.txt`, the hook was deleted and `help/` was re-rendered at `hull-ref-13`; `Containerfile` no longer installs `@fission-ai/openspec` (no `OPENSPEC_VERSION`, npm-only `NODE_EXTRA_CA_CERTS` export or build-time version check), and the image-pins, image-smoke and runtime suites now require `openspec` to be absent. `test_reference_copy.py` exempts the shared `setup/family-paths.json` family inventory from the identifier scan; `AGENTS.md` describes five hooks, static help and the image without OpenSpec. `docs/network-contract.md` parity rows for hull-core and OpenCode were refreshed by propagation; `.containerignore` still admits only the three relay modules that the recipe copies (`network/hull-fetch` is host-side).
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 61 ran, 60 passed, 1 skipped in 6.3 s. Private directory: `/Volumes/SSD1/Workspace/sandboxes/.ref13-private-tests` (0700, outside the checkout). |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (exit 0, no output). |
+| `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-13 --check` | Passed (exit 0) after re-rendering README, six guides and `help/` with the new `agent/help.txt`. |
+| `git diff --check` | Passed (exit 0). |
+| `bash -n` over all tracked `*.sh` files, including `hull-slate.sh`, `agent/launcher.sh` and `tests/run-runtime.sh` | Passed; no syntax errors. |
+| `openspec validate adopt-hull-ref-13 --strict` | Passed (exit 0, no warnings) before archive. |
+| `openspec archive adopt-hull-ref-13 --yes` | Passed: archived as `openspec/changes/archive/2026-12-09-adopt-hull-ref-13`; `+5`, `~7`, `-0` spec requirement updates. |
+| `openspec validate --specs` (standard) | Passed: 15/15 specs valid. |
+| `openspec validate --specs --strict` | 5 passed, 10 reported only pre-existing `Requirement text is very long (>500 characters)` warnings (15 items, exit 1). The same warning class is recorded in the `hull-ref-13` reference release; no warning was introduced by this adoption. |
+| `python3 -m unittest tests.test_image_pins` | Passed: 9/9. |
+| `python3 -m unittest tests.test_agent_profile` (credential-free OpenCode profile suite) | Passed: 26 ran, 25 passed, 1 skipped. |
+| `python3 -m unittest tests.test_alignment` | Passed: 30/30. |
+| `python3 -m unittest tests.test_reference_copy` | Passed: 5/5. |
+| `python3 -m unittest tests.test_wrapper tests.test_setup_wrapper` (with `tests.test_image_pins` and `tests.test_agent_profile`: 61 ran) | 15 wrapper tests ran (2 passed, 13 failed); 11 setup-wrapper tests ran (10 passed, 1 failed). All 14 failures reproduce identically on unmodified `main` (verified in a detached worktree at `314d8cf`): this session cannot bind the synthetic `/proc/self/fd/<fd>/proxy.sock`, so restricted-mode cases fail, plus two stale expectations already present on `main`. Not change-caused. |
+| Broader credential-free sweep (launcher, macOS launcher, setup, toolchains, ACL, netlog, mirror, policy, TLS, session, release packaging) | Interrupted by `SIGTERM` before a summary; no count is claimed as evidence. No new long suite was started after the interruption. |
+| `bash tests/run-runtime.sh --setup-runtime`, `--qualification`, `--wrapper`, default, `--network` | Unavailable in this session, each exit 125: `Cannot connect to Podman ... dial unix /tmp/hull-runtime/podman/podman.sock: socket: operation not permitted`. The required `localhost/hull-slate:latest` and `localhost/hull-slate-guard-toolchain:development` images are absent and `podman` cannot pull from `localhost`. Recorded as an environment limitation, not a change-caused failure. |
+
+Reference evidence for the shared checks: `../hull-core/docs/validation.md`, release `hull-ref-13` / `prepare-hull-ref-13` (2026-12-09), records `git diff --check`, `tools/render_docs.py --check` and `tools/legacy-names.py` passing, the same checklist map digest, strict spec validation limited to pre-existing long-requirement warnings, and all runner modes unavailable for the missing images and `localhost` pull restriction. The annotated tag peels to `48971b7ecd5998328dcd66708fbf36cf75eba4d7`.
+
+Follow-up after closure:
+
+- on WSL or the native Linux host, from hull-core: bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-12 hull-ref-13: pending
+- copy the Darwin dispatch from the reference Bash entry into the wrapper Bash entry, then verify setup and launch on Apple Silicon with rootless libkrun using the docs/macos.md checklist: pending
+- on a Windows host, from hull-core: .\tools\windows-validate.ps1 -Checkout <the Windows checkout>, on Windows PowerShell 5.1: pending

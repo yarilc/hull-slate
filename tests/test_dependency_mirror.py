@@ -24,7 +24,7 @@ import mirror
 from mirror import (CHUNK, Client, HEADER_LIMIT, MAX_OBJECT, Rejected, Request, forward_response, index_data,
                     parse_request, parse_response, rewrite_index, route, upstream_request)
 from mirror_cache import Cache
-from mirror_policy import profile
+from mirror_policy import acl_entry, profile
 from mirror_settings import settings
 from policy import PolicyError, resolved_addresses
 from proxy import Proxy
@@ -597,10 +597,10 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
                                 else 'application/json'}, len(payload), False)
 
         fixture.fetch = fetch
-        from proxy import Audit
+        from proxy import Traffic
         with tempfile.TemporaryDirectory(prefix='mirror-npm-') as directory:
             root = Path(directory)
-            trusted = Proxy(None, Audit(root / 'denials.jsonl', 'npm-fixture'),
+            trusted = Proxy(None, Traffic(root, 'npm-fixture'),
                             mirror_profiles={'javascript': selected}, mirror_client=fixture)
             left, right = socket.socketpair()
             left.setblocking(False)
@@ -637,8 +637,8 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
                 await sink(b'a' * length)
 
         class Audit:
-            def record(self, *_):
-                pass
+            def __getattr__(self, _name):
+                return lambda *_args, **_options: None
 
         proxy = Proxy(None, Audit(), mirror_profiles=PROFILES, mirror_client=Upstream())
         left, right = socket.socketpair()
@@ -705,8 +705,8 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
         fixture.fetch = fetch
 
         class Audit:
-            def record(self, *_):
-                pass
+            def __getattr__(self, _name):
+                return lambda *_args, **_options: None
 
         proxy = Proxy(None, Audit(), mirror_profiles={'gomod': selected}, mirror_client=fixture)
         left, right = socket.socketpair()
@@ -765,3 +765,361 @@ class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(mirror.is_npm_tarball(pkg_route))
         self.assertTrue(mirror.is_npm_tarball(tar_route))
         self.assertEqual(mirror.Client().rewrite_limit._value, mirror.MAX_CONCURRENT_REWRITES)
+
+
+ACLS = [acl_entry('https://docs.test/v2/'), acl_entry('github.com/octo-org/docs-site'),
+        acl_entry('https://files.test:8443/archive/')]
+ACL_TARGET = '/acl/docs.test/v2/guide/index.html'
+
+
+class AclRouteTests(unittest.TestCase):
+    def test_approved_reads_map_to_exact_https_origins(self):
+        cases = {
+            ACL_TARGET: 'https://docs.test/v2/guide/index.html',
+            '/acl/docs.test/v2': 'https://docs.test/v2',
+            '/acl/DOCS.test/v2/': 'https://docs.test/v2/',
+            '/acl/raw.githubusercontent.com/octo-org/docs-site/main/README.md':
+                'https://raw.githubusercontent.com/octo-org/docs-site/main/README.md',
+            '/acl/files.test:8443/archive/a%20b.tar.gz': 'https://files.test:8443/archive/a%20b.tar.gz',
+        }
+        for target, url in cases.items():
+            with self.subTest(target=target):
+                destination = mirror.acl_route(target, ACLS)
+                self.assertEqual(destination.url, url)
+                self.assertEqual(destination.profile, 'acl')
+                self.assertEqual(destination.upstream['ecosystem'], 'web')
+                self.assertIsNone(destination.upstream['addresses'])
+
+    def test_unapproved_targets_are_refused(self):
+        cases = {
+            '/acl/docs.test/v1/index.html': 'acl-path-denied',
+            '/acl/docs.test/v2-beta/index.html': 'acl-path-denied',
+            '/acl/raw.githubusercontent.com/octo-org/docs-site-evil/main/README.md': 'acl-path-denied',
+            '/acl/github.com/octo-org/docs-site/pulls': 'acl-path-denied',
+            '/acl/api.github.com/repos/octo-org/docs-site': 'acl-path-denied',
+            '/acl/docs.test:8443/v2/index.html': 'acl-path-denied',
+            '/acl/files.test/archive/x.tar.gz': 'acl-path-denied',
+            '/acl/docs.test/v2/index.html?token=secret': 'acl-query-denied',
+            '/acl/docs.test/v2/index.html?': 'acl-query-denied',
+            '/acl/docs.test/v2/index.html#top': 'acl-query-denied',
+            '/acl/docs.test/v2/../v1/index.html': 'acl-path-invalid',
+            '/acl/docs.test/v2/%2e%2e/v1/': 'acl-path-invalid',
+            '/acl/docs.test/v2/a%2Fb': 'acl-path-invalid',
+            '/acl/docs.test/v2//x': 'acl-path-invalid',
+            '/acl/docs.test/v2/%0d%0aX:%20y': 'acl-path-invalid',
+            '/acl/127.0.0.1/v2/': 'acl-route-denied',
+            '/acl/user@docs.test/v2/': 'acl-route-denied',
+            '/acl/*.test/v2/': 'acl-route-denied',
+            '/acl/': 'acl-route-denied',
+            '/acl/docs.test/' + 'a' * 4096: 'acl-route-denied',
+        }
+        for target, reason in cases.items():
+            with self.subTest(target=target[:80]), self.assertRaisesRegex(Rejected, reason):
+                mirror.acl_route(target, ACLS)
+        with self.assertRaisesRegex(Rejected, 'acl-path-denied'):
+            mirror.acl_route(ACL_TARGET, [])
+
+    def test_write_methods_and_bodies_never_reach_an_acl_route(self):
+        for data in (request('POST', ACL_TARGET), request('PUT', ACL_TARGET), request('DELETE', ACL_TARGET),
+                     request('GET', ACL_TARGET, fields=('Content-Length: 4',))):
+            with self.subTest(data=data[:40]), self.assertRaises(Rejected):
+                parse_request(data)
+
+    def test_redirects_stay_inside_the_active_acl_set(self):
+        archive = mirror.acl_route('/acl/github.com/octo-org/docs-site/archive/refs/heads/main.tar.gz', ACLS)
+        followed = mirror.acl_redirect(
+            archive, 'https://codeload.github.com/octo-org/docs-site/tar.gz/refs/heads/main')
+        self.assertEqual(followed.url, 'https://codeload.github.com/octo-org/docs-site/tar.gz/refs/heads/main')
+        relative = mirror.acl_redirect(mirror.acl_route(ACL_TARGET, ACLS), '../other.html')
+        self.assertEqual(relative.url, 'https://docs.test/v2/other.html')
+        for location in ('https://codeload.github.com/other/repo/tar.gz/main',
+                         'https://codeload.github.com/octo-org/docs-site/tar.gz/main?token=x',
+                         'http://codeload.github.com/octo-org/docs-site/tar.gz/main',
+                         'https://objects.githubusercontent.com/x', '/octo-org/docs-site/settings',
+                         'https://127.0.0.1/octo-org/docs-site/', 'https://user@codeload.github.com/octo-org/docs-site/',
+                         '//codeload.github.com/octo-org/docs-site/a#b', '', None, 'https://docs.test/v2/é'):
+            with self.subTest(location=location), self.assertRaisesRegex(Rejected, 'acl-redirect-denied'):
+                mirror.acl_redirect(archive, location)
+
+    def test_acl_responses_are_never_cached(self):
+        destination = mirror.acl_route('/acl/files.test:8443/archive/x.zip', ACLS)
+        self.assertIsNone(mirror.cache_key(Request('GET', '', {}), destination))
+
+    def test_acl_destination_reports_only_normalized_hosts(self):
+        self.assertEqual(mirror.acl_destination('/acl/DOCS.test:8443/x'), ('docs.test', 8443))
+        for target in ('/acl/bad host/x', '/acl/127.0.0.1/x', '/mirror/x', '/acl/a\r\nb.test/x'):
+            with self.subTest(target=target):
+                self.assertEqual(mirror.acl_destination(target), ('', 0))
+
+
+class AclVerifiedUpstreamTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().set_debug(False)
+        if not shutil.which('openssl'):
+            self.skipTest('openssl unavailable for the controlled HTTPS fixture')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cert = Path(directory.name) / 'cert.pem'
+        key = Path(directory.name) / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                        '-nodes', '-keyout', str(key), '-out', str(self.cert), '-days', '1',
+                        '-subj', '/CN=docs.test', '-addext', 'subjectAltName=DNS:docs.test,DNS:files.test'],
+                       capture_output=True, check=True, timeout=10)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(self.cert, key)
+        self.observed = []
+        self.location = None
+        server = await asyncio.start_server(self.handle, '127.0.0.1', 0, ssl=context)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        self.port = server.sockets[0].getsockname()[1]
+
+    async def handle(self, reader, writer):
+        try:
+            data = await reader.readuntil(b'\r\n\r\n')
+            self.observed.append(data)
+            target = data.split(b' ', 2)[1].decode('ascii')
+            if target.endswith('/moved.html') and self.location:
+                response = f'HTTP/1.1 302 Found\r\nLocation: {self.location}\r\nContent-Length: 0\r\n\r\n'.encode()
+            else:
+                body = b'acl body ' + target.encode()
+                response = f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nSet-Cookie: x\r\n\r\n'.encode() + body
+            writer.write(response)
+            await writer.drain()
+        finally:
+            writer.close()
+
+    def resolve(self, host, port, scope):
+        self.assertIn((host, port, scope), (('docs.test', 443, None), ('files.test', 8443, None)))
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, ('127.0.0.1', self.port))]
+
+    async def transfer(self, target, method='GET', fields=()):
+        client = Client(self.cert, resolver=self.resolve)
+        value = parse_request(request(method, target, fields=fields))
+        chunks = []
+
+        async def sink(chunk):
+            chunks.append(chunk)
+
+        await client.transfer(value, mirror.acl_route(value.target, ACLS), sink)
+        return b''.join(chunks)
+
+    async def test_approved_read_strips_credentials_over_verified_https(self):
+        reply = await self.transfer(ACL_TARGET, fields=('Authorization: secret', 'Cookie: secret',
+                                                        'Proxy-Authorization: secret', 'Accept: text/html'))
+        self.assertEqual(self.observed, [b'GET /v2/guide/index.html HTTP/1.1\r\nHost: docs.test\r\n'
+                                         b'Connection: close\r\nAccept-Encoding: identity\r\naccept: text/html\r\n\r\n'])
+        self.assertTrue(reply.startswith(b'HTTP/1.1 200 Mirror response\r\n'))
+        self.assertNotIn(b'Set-Cookie', reply)
+        self.assertTrue(reply.endswith(b'acl body /v2/guide/index.html'))
+        head = await self.transfer(ACL_TARGET, method='HEAD')
+        self.assertTrue(head.endswith(b'\r\n\r\n'))
+
+    async def test_redirect_inside_the_acl_set_is_followed(self):
+        self.location = 'https://files.test:8443/archive/real.tar.gz'
+        reply = await self.transfer('/acl/docs.test/v2/moved.html')
+        self.assertTrue(reply.endswith(b'acl body /archive/real.tar.gz'))
+        self.assertEqual([item.split(b'\r\n')[1] for item in self.observed],
+                         [b'Host: docs.test', b'Host: files.test:8443'])
+
+    async def test_redirect_outside_the_acl_set_is_refused(self):
+        for location in ('https://files.test:8443/private/x', 'https://docs.test/v2/x?token=1',
+                         'https://docs.test/v1/'):
+            with self.subTest(location=location):
+                self.observed.clear()
+                self.location = location
+                with self.assertRaisesRegex(Rejected, 'acl-redirect-denied'):
+                    await self.transfer('/acl/docs.test/v2/moved.html')
+                self.assertEqual(len(self.observed), 1)
+
+    async def test_untrusted_certificate_sends_no_request(self):
+        client = Client(resolver=self.resolve)
+        with self.assertRaisesRegex(Rejected, 'certificate-rejected'):
+            await client.transfer(parse_request(request('GET', ACL_TARGET)), mirror.acl_route(ACL_TARGET, ACLS),
+                                  AsyncSink())
+        self.assertEqual(self.observed, [])
+
+
+class AsyncSink:
+    async def __call__(self, _data):
+        pass
+
+
+class AclConfinedTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_proxy_serves_only_approved_acl_reads(self):
+        asyncio.get_running_loop().set_debug(False)
+        observed = []
+
+        class Upstream:
+            async def transfer(self, value, destination, sink, cache):
+                observed.append((value.method, destination.url, value.headers))
+                await sink(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+
+        class Audit:
+            def __getattr__(self, _name):
+                return lambda *_args, **_options: None
+
+        proxy = Proxy(None, Audit(), mirror_profiles={}, mirror_client=Upstream(), acls=ACLS)
+        left, right = socket.socketpair()
+        left.setblocking(False)
+        right.setblocking(False)
+        peer_reader, peer_writer = await asyncio.open_connection(sock=right)
+        peer = asyncio.create_task(proxy.handle(peer_reader, peer_writer))
+        ready_read, ready_write = os.pipe()
+        self.addCleanup(os.close, ready_read)
+        start_server = asyncio.start_server
+        addresses = []
+
+        async def ephemeral(handler, host, port, **kwargs):
+            listener = await start_server(handler, host, 0, **kwargs)
+            addresses.append(listener.sockets[0].getsockname())
+            return listener
+
+        with patch.object(relay.asyncio, 'start_server', ephemeral):
+            running = asyncio.create_task(relay.run(left, ready_write, provider=False, dependency=True))
+            try:
+                self.assertEqual(await asyncio.wait_for(asyncio.to_thread(os.read, ready_read, 1), 2), b'1')
+                for method, target, allowed in (
+                        ('POST', ACL_TARGET, False), ('GET', '/acl/docs.test/v1/index.html', False),
+                        ('GET', '/acl/raw.githubusercontent.com/octo-org/docs-site-evil/x', False),
+                        ('GET', ACL_TARGET + '?token=secret', False), ('GET', ACL_TARGET, True)):
+                    reader, writer = await asyncio.open_connection(*addresses[0])
+                    try:
+                        writer.write(request(method, target, fields=('Authorization: fixture',)))
+                        await writer.drain()
+                        response = await asyncio.wait_for(reader.read(), 5)
+                        if allowed:
+                            self.assertTrue(response.endswith(b'ok'), response)
+                        else:
+                            self.assertTrue(response.startswith(b'HTTP/1.1 403'), (target, response))
+                    finally:
+                        writer.close()
+                self.assertEqual(observed, [('GET', 'https://docs.test/v2/guide/index.html', {})])
+            finally:
+                peer_writer.close()
+                running.cancel()
+                await asyncio.gather(running, peer, return_exceptions=True)
+
+
+class TrafficLogTests(unittest.IsolatedAsyncioTestCase):
+    """The trusted proxy's session traffic log for mirror and ACL requests."""
+
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().set_debug(False)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    async def run_requests(self, raws, traffic, fail=False):
+        class Upstream:
+            async def transfer(self, value, destination, sink, cache):
+                if fail:
+                    raise Rejected('acl-redirect-denied')
+                await sink(b'HTTP/1.1 200 Mirror response\r\nContent-Length: 2\r\n\r\nok')
+
+        proxy = Proxy(None, traffic, mirror_profiles=PROFILES, mirror_client=Upstream(), acls=ACLS)
+        left, right = socket.socketpair()
+        left.setblocking(False)
+        right.setblocking(False)
+        peer_reader, peer_writer = await asyncio.open_connection(sock=right)
+        peer = asyncio.create_task(proxy.handle(peer_reader, peer_writer))
+        ready_read, ready_write = os.pipe()
+        self.addCleanup(os.close, ready_read)
+        start_server = asyncio.start_server
+        addresses = []
+
+        async def ephemeral(handler, host, port, **kwargs):
+            listener = await start_server(handler, host, 0, **kwargs)
+            addresses.append(listener.sockets[0].getsockname())
+            return listener
+
+        with patch.object(relay.asyncio, 'start_server', ephemeral):
+            running = asyncio.create_task(relay.run(left, ready_write, provider=False, dependency=True))
+            try:
+                self.assertEqual(await asyncio.wait_for(asyncio.to_thread(os.read, ready_read, 1), 2), b'1')
+                for raw in raws:
+                    reader, writer = await asyncio.open_connection(*addresses[0])
+                    try:
+                        writer.write(raw)
+                        await writer.drain()
+                        await asyncio.wait_for(reader.read(), 5)
+                    finally:
+                        writer.close()
+            finally:
+                peer_writer.close()
+                running.cancel()
+                await asyncio.gather(running, peer, return_exceptions=True)
+        return [json.loads(line) for line in traffic.path.read_text().splitlines()]
+
+    async def test_allowed_and_denied_reads_are_recorded_without_raw_input(self):
+        traffic = mirror_proxy_traffic(self.root)
+        entries = await self.run_requests([
+            request('GET', ACL_TARGET, fields=('Authorization: secret-token', 'Cookie: secret-cookie')),
+            request('HEAD', TARGET),
+            request('GET', '/acl/docs.test/v1/private-path?token=secret-query'),
+            request('GET', '/acl/docs.test/v2/x%0d%0aInjected:%20secret-header'),
+            request('POST', ACL_TARGET),
+            request('GET', '/mirror/unknown/os/secret-path'),
+            b'GET /acl/docs.test/v2/a\x01b HTTP/1.1\r\nHost: 127.0.0.1:18081\r\n\r\n',
+        ], traffic)
+        allowed, mirrored, *denied = entries
+        self.assertEqual({key: allowed[key] for key in ('kind', 'id', 'method', 'host', 'port', 'path', 'outcome',
+                                                      'status', 'bytes_in', 'reason')},
+                         {'kind': 'acl', 'id': ACLS[0]['id'], 'method': 'GET', 'host': 'docs.test', 'port': 443,
+                          'path': '/v2/guide/index.html', 'outcome': 'allowed', 'status': 200,
+                          'bytes_in': len(b'HTTP/1.1 200 Mirror response\r\nContent-Length: 2\r\n\r\nok'),
+                          'reason': ''})
+        self.assertGreater(allowed['bytes_out'], 0)
+        self.assertEqual((mirrored['kind'], mirrored['id'], mirrored['path'], mirrored['method']),
+                         ('mirror', 'rocky/os', '/releases/os/repodata/repomd.xml', 'HEAD'))
+        self.assertEqual([(entry['kind'], entry['host'], entry['port'], entry['reason']) for entry in denied], [
+            ('acl', 'docs.test', 443, 'acl-query-denied'), ('acl', 'docs.test', 443, 'acl-path-invalid'),
+            ('acl', 'docs.test', 443, 'invalid-request-line'), ('mirror', '', 0, 'mirror-profile-unavailable'),
+            ('acl', 'docs.test', 443, 'acl-path-invalid')])
+        for entry in denied:
+            self.assertEqual(set(entry), {'time', 'session', 'kind', 'outcome', 'host', 'port', 'reason'})
+            self.assertEqual(entry['outcome'], 'denied')
+        text = traffic.path.read_text()
+        self.assertEqual(len(text.splitlines()), 7)
+        for secret in ('secret', 'Injected', 'private-path', 'token', '\\u0001', 'Authorization'):
+            self.assertNotIn(secret, text)
+        self.assertEqual(traffic.path.stat().st_mode & 0o777, 0o600)
+        reasons = [json.loads(line)['reason'] for line in traffic.denials.read_text().splitlines()]
+        self.assertEqual(reasons[:5], [entry['reason'] for entry in denied])
+
+    async def test_failed_reads_keep_the_admitted_route_and_reason(self):
+        traffic = mirror_proxy_traffic(self.root)
+        [entry] = await self.run_requests([request('GET', ACL_TARGET)], traffic, fail=True)
+        self.assertEqual((entry['outcome'], entry['status'], entry['reason'], entry['path']),
+                         ('failed', 502, 'acl-redirect-denied', '/v2/guide/index.html'))
+
+    def test_size_limit_ends_with_one_truncation_marker(self):
+        from proxy import Traffic
+        traffic = Traffic(self.root, 'synthetic-session', limit=400)
+        for _ in range(10):
+            traffic.denied('acl', 'acl-path-denied', 'docs.test', 443)
+        lines = [json.loads(line) for line in traffic.path.read_text().splitlines()]
+        self.assertEqual(lines[-1]['outcome'], 'truncated')
+        self.assertEqual(lines[-1]['reason'], 'traffic-log-limit')
+        self.assertEqual(sum(line['outcome'] == 'truncated' for line in lines), 1)
+        self.assertLessEqual(traffic.path.stat().st_size, 400 + 200)
+        self.assertEqual(len(traffic.denials.read_text().splitlines()), 10)
+        reopened = Traffic(self.root, 'synthetic-session', limit=400)
+        reopened.denied('acl', 'acl-path-denied', 'docs.test', 443)
+        self.assertEqual(len(traffic.path.read_text().splitlines()), len(lines) + 1)
+        self.assertEqual(json.loads(traffic.path.read_text().splitlines()[-1])['outcome'], 'truncated')
+
+    def test_unknown_reasons_and_paths_are_bounded(self):
+        from proxy import Traffic, clean_path, reason_code
+        self.assertEqual(reason_code('Bad Reason\n'), 'rejected')
+        self.assertEqual(reason_code('mirror-index-http-404'), 'mirror-index-http-404')
+        self.assertEqual(clean_path('/a\nb?token=x'), '/ab')
+        self.assertEqual(len(clean_path('/' + 'a' * 5000)), 512)
+        traffic = Traffic(self.root, 'synthetic-session')
+        traffic.record('Bad\nReason', 'docs.test', 443)
+        self.assertIn('"reason": "rejected"', traffic.denials.read_text())
+
+
+def mirror_proxy_traffic(root):
+    from proxy import Traffic
+    return Traffic(root, 'synthetic-session')

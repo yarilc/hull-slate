@@ -410,6 +410,10 @@ elif args[0] == 'start':
     if os.environ.get('FAKE_START_STDERR'):
         sys.stderr.write(os.environ['FAKE_START_STDERR'])
         sys.stderr.flush()
+    if os.environ.get('FAKE_START_HOOK'):
+        # A host action while the session runs, such as an operator command.
+        import subprocess
+        subprocess.run([sys.executable, '-I', os.environ['FAKE_START_HOOK']], stdin=subprocess.DEVNULL, check=True)
     time.sleep(float(os.environ.get('FAKE_START_DELAY', '0')))
     if os.environ.get('FAKE_WAIT'):
         signal = signals()

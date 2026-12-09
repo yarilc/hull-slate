@@ -366,13 +366,33 @@ def prompt_yes(question, default=False):
         print('Please answer yes or no.')
 
 
+HELP_TOPICS = {'--hull-toolchain': 'toolchain', '--hull-mirror': 'mirror',
+               '--hull-acl': 'acl', '--hull-netlog': 'netlog'}
+
+
+def help_text(root, topic):
+    """A rendered help file of the checkout or installed copy; it needs no machine or Podman."""
+    path = root / 'help' / (topic + '.txt')
+    try:
+        return path.read_bytes().decode('utf-8')
+    except (OSError, UnicodeDecodeError):
+        fail(f'help file missing: {path}; reinstall or run setup')
+
+
 def main(entry, args, env):
-    if '--hull-help' in args or args[:1] == ['--help']:
+    if '--hull-help' in args:
+        text = help_text(ROOT, 'main')
         print(f'{PROFILE.name} on macOS uses the dedicated rootless Apple Silicon Podman Machine '
               f'(default: {mac_machine.DEFAULT_MACHINE}).')
         print(f'Set {PROFILE.env("MACOS_MACHINE")} to select another local machine; the wrapper starts and stops it automatically.')
+        print(f'Set {PROFILE.env("MACOS_INSTALL_DIR")} to the absolute guest installation directory.')
         print(f'Run {PROFILE.wrapper} --hull-setup from its checkout in an interactive terminal.')
         print(f'Use {PROFILE.wrapper} --hull-advanced-setup for machine and installation choices.')
+        print()
+        sys.stdout.write(text)
+        return 0
+    if len(args) == 2 and args[0] in HELP_TOPICS and args[1] in ('help', '--help'):
+        sys.stdout.write(help_text(ROOT, HELP_TOPICS[args[0]]))
         return 0
     if '--hull-version' in args:
         print(f'{PROFILE.name} {read_version(ROOT)}')

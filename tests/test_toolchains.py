@@ -242,7 +242,7 @@ class ToolchainTests(unittest.TestCase):
                   'path': ['bin'], 'env': {'TOOL_HOME': {'toolchain': ''}}, 'requires': [], 'notes': [],
                   'check': ['tool'], 'default': True}
         recipe.update(values)
-        if recipe['schema'] == 2 and 'source' not in values:
+        if recipe['schema'] in (2, 3) and 'source' not in values:
             del recipe['source']
         path = self.base / (recipe['name'] + '.json')
         path.write_text(json.dumps(recipe))
@@ -409,7 +409,8 @@ class ToolchainTests(unittest.TestCase):
         member = {'archive': good['archive'], 'sha256': good['sha256']}
         url = {'url': 'https://example.org/tool.tar', 'sha256': good['sha256']}
         cases = {
-            'unsupported schema': ({'schema': 3}, 'schema must be 1 or 2'),
+            'unsupported schema': ({'schema': 4}, 'schema 4 is not supported'),
+            'schema as text': ({'schema': '2'}, 'schema "2" is not supported'),
             'schema-1 key in schema 2': ({'schema': 2, 'sources': [good], 'source': good}, 'unknown key source'),
             'no sources': ({'schema': 2}, 'missing key sources'),
             'empty sources': ({'schema': 2, 'sources': []}, 'sources must be a list'),
@@ -436,6 +437,179 @@ class ToolchainTests(unittest.TestCase):
         for label, (values, message) in cases.items():
             with self.subTest(label=label):
                 self.assert_rejected(message, **values)
+
+    # Schema 3: toolchain state (toolchain-state, "Recipes declare state paths")
+
+    def test_schema_three_state_validation(self):
+        good = self.archive_source(tool_archive(), strip_components=1)
+        state = ['.config/openspec', '.local/share/openspec', '.local/state/openspec']
+        recipe = toolchains.validate_recipe({'schema': 3, 'name': 'spec', 'version': '1.0', 'sources': [good],
+                                             'check': ['tool'], 'default': True, 'state': state})
+        self.assertEqual((recipe['schema'], recipe['state']), (3, state))
+        for prefix in toolchains.STATE_PREFIXES:
+            with self.subTest(prefix=prefix):
+                self.assertEqual(toolchains.validate_recipe({'schema': 3, 'name': 'x', 'version': '1', 'sources': [good],
+                                                             'check': ['tool'], 'default': False,
+                                                             'state': [prefix + 'x']})['state'], [prefix + 'x'])
+        # Schema 3 without state, and schema 1 and 2 recipes, are unchanged.
+        plain = toolchains.validate_recipe({'schema': 3, 'name': 'x', 'version': '1', 'sources': [good],
+                                            'check': ['tool'], 'default': False})
+        self.assertEqual(plain['schema'], 3)
+        self.assertNotIn('state', plain)
+        self.assertEqual(toolchains.validate_recipe({'schema': 2, 'name': 'x', 'version': '1', 'sources': [good],
+                                                     'check': ['tool'], 'default': False})['schema'], 2)
+        outside = ('.ssh/keys', '.gitconfig', '.config', '/hull-home/.config/x', '.local/share', '.cache/',
+                   '.localx/share/y', '.local/sharex/y')
+        shapes = ('.config/a/../b', '.config//b', '.config/./b', '.config/a:b', '.config/a\nb', '.config/a\rb',
+                  '.config/a\0b', '.config/b/', '')
+        cases = {
+            **{'outside ' + path: ({'state': [path]}, 'state path ' + json.dumps(path)) for path in outside},
+            **{'shape ' + repr(path): ({'state': [path]}, 'state path ' + json.dumps(path)) for path in shapes},
+            'state in schema 2': ({'schema': 2, 'state': ['.config/tool']}, 'state requires schema 3'),
+            'state in schema 1': ({'schema': 1, 'source': good, 'state': ['.config/tool']}, 'state requires schema 3'),
+            'empty state': ({'state': []}, 'state must be a list of 1 to 16'),
+            'too many paths': ({'state': [f'.config/t{i}' for i in range(17)]}, 'state must be a list of 1 to 16'),
+            'not a list': ({'state': '.config/tool'}, 'state must be a list'),
+            'not text': ({'state': [3]}, 'state path 3'),
+            'duplicate path': ({'state': ['.config/tool', '.config/tool']}, 'each path once'),
+            'nested paths': ({'state': ['.config/tool', '.config/tool/sub']}, 'lies inside state path .config/tool'),
+            'image-only state': ({'sources': None, 'images': [DIGEST], 'path': [], 'env': {}, 'default': False,
+                                  'state': ['.config/tool']}, 'state needs file sources'),
+        }
+        for label, (values, message) in cases.items():
+            with self.subTest(label=label):
+                values = {'schema': 3, 'sources': [good], **values}
+                if values['sources'] is None:
+                    del values['sources']
+                self.assert_rejected(message, **values)
+        # The allowed prefixes are named in the error.
+        error = self.assert_rejected('.config/, .local/share/, .local/state/, .cache/', schema=3, sources=[good],
+                                     state=['.ssh/keys'])
+        self.assertNotIn('Downloading', str(error))
+
+    def state_recipe(self, state, name='spec', **values):
+        """A schema 3 recipe with one local archive source and the given state."""
+        source = self.archive_source(tool_archive(), label=name, strip_components=1)
+        return self.recipe(schema=3, name=name, sources=[source], state=state, env={}, **values)
+
+    def family_shared(self, prefix):
+        """A (product, path) shared directory of the family table below prefix; read, so no product is named here."""
+        table = json.loads(toolchains.FAMILY_PATHS.read_text())['products']
+        return next((product, path) for product, item in sorted(table.items())
+                    for path in item['shared_dirs'] if path.startswith(prefix))
+
+    def test_state_conflicts_name_every_owner(self):
+        product, shared = self.family_shared('.local/share/')
+        recipe = toolchains.validate_recipe({'schema': 3, 'name': 'b', 'version': '2', 'check': ['tool'],
+                                             'default': False, 'sources': [self.archive_source(tool_archive())],
+                                             'state': ['.config/hull-x/cache', shared, '.config/tool/sub',
+                                                       '.cache/free']})
+        installed = {'a': {'version': '1', 'state': ['.config/tool']}, 'b': {'version': '1', 'state': ['.cache/free']}}
+        conflicts = toolchains.state_conflicts(recipe, installed)
+        self.assertEqual(conflicts, [
+            ('.config/hull-x/cache', '.config/hull-x', 'the hull family (.config/hull-*)'),
+            (shared, shared, 'a shared directory of ' + product),
+            ('.config/tool/sub', '.config/tool', 'the state of toolchain a 1'),
+        ])
+        # The running wrapper's shared directories are reserved as well.
+        for shared_dir in PROFILE.shared_dirs:
+            with self.subTest(shared=shared_dir):
+                inner = toolchains.validate_recipe({**{'schema': 3, 'name': 'c', 'version': '1', 'check': ['t'],
+                                                       'default': False}, 'sources': [self.archive_source(tool_archive())],
+                                                    'state': [shared_dir + '/x']})
+                self.assertIn((shared_dir + '/x', shared_dir, 'a shared directory of ' + PROFILE.name),
+                              toolchains.state_conflicts(inner))
+        inside = {**recipe, 'state': [shared + '/sub']}
+        self.assertEqual(toolchains.state_conflicts(inside), [(shared + '/sub', shared, 'a shared directory of ' + product)])
+        self.assertIn((PROFILE.config_home, 'the configuration directory of ' + PROFILE.name),
+                      toolchains.profile_paths())
+        lines = toolchains.conflict_lines(conflicts)
+        self.assertIn('state path ' + shared + ' overlaps ' + shared + ', a shared directory of ' + product, lines)
+
+    def test_add_refuses_state_overlapping_another_toolchain_and_keeps_its_own(self):
+        self.add(**{'schema': 3, 'name': 'a', 'sources': [self.archive_source(tool_archive(), label='a',
+                                                                               strip_components=1)],
+                    'state': ['.config/tool'], 'env': {}})
+        before = self.index()
+        error = self.assert_rejected('state path .config/tool/sub overlaps .config/tool, the state of toolchain a 1.0',
+                                     schema=3, name='b', sources=[self.archive_source(tool_archive(command='other'),
+                                                                                       label='b', strip_components=1)],
+                                     state=['.config/tool/sub'], env={}, default=False)
+        self.assertIn('docs/toolchains.md#toolchain-state-conflicts', str(error))
+        self.assertEqual(self.index(), before)
+        # A new version of a declares the same paths: no conflict with itself.
+        self.add(**{'schema': 3, 'name': 'a', 'version': '2.0',
+                    'sources': [self.archive_source(tool_archive(), label='a2', strip_components=1)],
+                    'state': ['.config/tool'], 'env': {}})
+        manifest = json.loads((self.library / 'a/toolchain.json').read_text())
+        self.assertEqual((manifest['schema'], manifest['state'], manifest['version']), (3, ['.config/tool'], '2.0'))
+
+    # The check command (toolchain-state, "Recipes can be checked before publication")
+
+    def run_main(self, *argv, env=None):
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env or self.env, clear=True), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            try:
+                status = toolchains.main(list(argv))
+            except common.SetupError as error:
+                print(toolchains.PREFIX + str(error), file=sys.stderr)
+                status = 1
+        return status, output.getvalue(), errors.getvalue()
+
+    def test_check_accepts_a_clean_recipe_without_touching_the_library(self):
+        recipe = self.state_recipe(['.config/spec', '.local/share/spec', '.local/state/spec'])
+        status, output, errors = self.run_main('check', str(recipe))
+        self.assertEqual((status, errors), (0, ''))
+        self.assertIn('Toolchain recipe spec 1.0 passes the check.', output)
+        area = Path(self.env['HOME']) / '.config/hull-toolchain-state/spec'
+        for path in ('.config/spec', '.local/share/spec', '.local/state/spec'):
+            self.assertIn(PROFILE.home + '/' + path + ' <- ' + str(area / path), output)
+        self.assertFalse(os.path.lexists(self.library))
+        self.assertFalse(os.path.lexists(toolchains.library_path(self.env)))
+        self.assertFalse(os.path.lexists(area))
+        self.assertEqual(self.engine.calls, [])
+
+    def test_check_names_the_product_of_a_conflicting_path(self):
+        product, shared = self.family_shared('.cache/')
+        recipe = self.state_recipe([shared, '.config/hull-x/y'])
+        status, output, errors = self.run_main('check', str(recipe))
+        self.assertEqual(status, 1)
+        self.assertIn('state path ' + shared + ' overlaps ' + shared + ', a shared directory of ' + product, errors)
+        self.assertIn('state path .config/hull-x/y overlaps .config/hull-x, the hull family (.config/hull-*)', errors)
+        self.assertNotIn('Traceback', errors)
+        self.assertEqual(self.engine.calls, [])
+        # Schema errors are reported the same way, by name.
+        bad = self.recipe(schema=4)
+        status, _, errors = self.run_main('check', str(bad))
+        self.assertEqual(status, 1)
+        self.assertIn('schema 4 is not supported', errors)
+
+    def test_check_against_an_existing_library(self):
+        self.add(**{'schema': 3, 'name': 'a', 'sources': [self.archive_source(tool_archive(), label='a',
+                                                                               strip_components=1)],
+                    'state': ['.config/tool'], 'env': {}})
+        calls = len(self.engine.calls)
+        env = self.env | {name('TOOLCHAINS_DIR'): str(self.library)}
+        status, _, errors = self.run_main('check', str(self.state_recipe(['.config/tool/x'], name='b')), env=env)
+        self.assertEqual(status, 1)
+        self.assertIn('the state of toolchain a 1.0', errors)
+        self.assertEqual(len(self.engine.calls), calls)
+        self.assertFalse((self.library / 'b').exists())
+
+    def test_check_and_add_never_fetch_a_conflicting_recipe(self):
+        url = {'url': 'https://unreachable.invalid/tool.tar', 'sha256': 'b' * 64, 'strip_components': 1}
+        clean = self.recipe(schema=3, name='remote', sources=[url], state=['.config/remote'], env={})
+        with patch.object(toolchains, 'download', side_effect=AssertionError('fetched')) as fetched:
+            status, output, errors = self.run_main('check', str(clean))
+            self.assertEqual((status, errors), (0, ''), output)
+            self.assertNotIn('Downloading', output)
+            product, shared = self.family_shared('.cache/')
+            self.assert_rejected('a shared directory of ' + product, schema=3, name='remote', sources=[url],
+                                 state=[shared], env={})
+            fetched.assert_not_called()
+        self.assertFalse(os.path.lexists(self.library))
+        self.assertEqual(self.engine.calls, [])
 
     def test_image_recipe_validation(self):
         # Images for the session container engine: digest-pinned references or
@@ -1001,6 +1175,14 @@ class ToolchainTests(unittest.TestCase):
         toolchains.add(self.library, 'C:/Work/recipes/java.json', self.env)
         manifest = json.loads((self.library / 'tool/toolchain.json').read_text())
         self.assertEqual(manifest['source'][0]['archive'], 'tool.tar')
+        # check translates the recipe path in the same way, and reads the archive path without opening it.
+        self.windows_recipe('C:\\Work\\recipes\\tool.tar', schema=2)
+        with patch.object(toolchains, 'drive_mounts', wraps=toolchains.drive_mounts) as mounts:
+            self.assertEqual(toolchains.check_recipe('C:\\Work\\recipes\\java.json', self.env)['name'], 'tool')
+        self.assertEqual(mounts.call_count, 2)
+        with self.assertRaises(common.SetupError) as raised:
+            toolchains.check_recipe('\\\\server\\share\\java.json', self.env)
+        self.assertIn('network or device path', str(raised.exception))
 
     def test_windows_network_wsl_unmounted_and_missing_paths_are_refused(self):
         self.windows_entry()
@@ -1182,6 +1364,64 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(len(warnings), 2)
         self.assertTrue(all('verify' in warning for warning in warnings))
 
+    def test_launch_env_lists_the_state_of_every_toolchain(self):
+        # An empty library has no state lines.
+        toolchains.render(toolchains.prepare_library(self.library, avoid=()))
+        self.assertEqual(toolchains.launch_env(self.library, BASE), ([], []))
+        self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
+                 state=['.config/spec', '.local/state/spec'], env={})
+        self.add(schema=3, name='side', default=False, state=['.cache/side'], env={},
+                 sources=[self.archive_source(tool_archive(command='side'), label='side', strip_components=1)])
+        self.add(name='plain', env={}, archive_bytes=tool_archive(command='plain'), check=['plain'])
+        state = [('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.cache/side'),
+                 ('state', 'spec', '1.0', str(self.library / 'spec/toolchain.json'), '.config/spec'),
+                 ('state', 'spec', '1.0', str(self.library / 'spec/toolchain.json'), '.local/state/spec')]
+        lines, _ = toolchains.launch_env(self.library, BASE)
+        self.assertEqual([line for line in lines if line[0] == 'state'], state)
+        # State does not depend on the default environment: a toolchain verified on another base keeps it.
+        lines, warnings = toolchains.launch_env(self.library, 'docker.io/library/other@sha256:' + 'e' * 64)
+        self.assertEqual(lines, state)
+        self.assertEqual(len(warnings), 2)
+        # A host snapshot, when present, names the recipe.
+        snapshots = self.base / 'snapshots'
+        snapshots.mkdir()
+        (snapshots / 'spec.json').write_text('{}')
+        lines, _ = toolchains.launch_env(self.library, BASE, snapshots)
+        self.assertIn(('state', 'spec', '1.0', str(snapshots / 'spec.json'), '.config/spec'), lines)
+        self.assertIn(('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.cache/side'), lines)
+
+    def test_launch_env_refuses_tampered_or_overlapping_state(self):
+        self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
+                 state=['.config/spec'], env={})
+        path = self.library / 'spec/toolchain.json'
+        manifest = json.loads(path.read_text())
+        for state in (['.ssh'], ['.config/a:b'], '.config/spec'):
+            with self.subTest(state=state):
+                path.write_text(json.dumps({**manifest, 'state': state}))
+                with self.assertRaisesRegex(common.SetupError, 'Invalid toolchain state in the manifest of spec'):
+                    toolchains.launch_env(self.library, BASE)
+        path.write_text(json.dumps(manifest))
+        shutil.copytree(self.library / 'spec', self.library / 'copy')
+        (self.library / 'copy/toolchain.json').write_text(json.dumps({**manifest, 'name': 'copy',
+                                                                       'state': ['.config/spec/inner']}))
+        with self.assertRaisesRegex(common.SetupError, 'toolchain spec state .config/spec overlaps toolchain '
+                                                        'copy state .config/spec/inner'):
+            toolchains.launch_env(self.library, BASE)
+
+    def test_state_survives_an_index_written_without_it(self):
+        # A wrapper without toolchain state (hull-ref-12 and earlier) regenerates the index
+        # from the manifests, without the state field, when it adds, removes or verifies;
+        # it keeps every manifest key. State therefore comes from the manifests.
+        self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
+                 state=['.config/spec'], env={})
+        index = self.index()
+        self.assertEqual(index['schema'], 1)
+        self.assertNotIn('state', index['toolchains'][0])
+        index['toolchains'][0] = {key: value for key, value in index['toolchains'][0].items() if key != 'state'}
+        (self.library / 'index.json').write_text(json.dumps(index))
+        lines, _ = toolchains.launch_env(self.library, BASE)
+        self.assertIn(('state', 'spec', '1.0', str(self.library / 'spec/toolchain.json'), '.config/spec'), lines)
+
     def test_mirror_profiles_from_eligible_defaults(self):
         source = self.archive_source(tool_archive(), strip_components=1)
         self.add(schema=2, name='base', sources=[source], registries=['rpm'])
@@ -1294,6 +1534,21 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
                          ['library\t' + str(self.library), 'path\t/toolchains/tool/bin', 'env\tTOOL_HOME\t/toolchains/tool'])
+        self.add(schema=3, name='spec', default=False, state=['.config/spec'], env={},
+                 sources=[self.archive_source(tool_archive(command='spec'), label='spec', strip_components=1)])
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
+                                 '--library', str(self.library)],
+                                capture_output=True, text=True, env={'HOME': self.env['HOME'], 'PATH': os.environ['PATH']})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1],
+                         'state\tspec\t1.0\t' + str(self.library / 'spec/toolchain.json') + '\t.config/spec')
+        # The library must stay outside the toolchain state area.
+        area = Path(self.env['HOME']) / '.config/hull-toolchain-state'
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
+                                 '--library', str(area / 'library')],
+                                capture_output=True, text=True, env={'HOME': self.env['HOME'], 'PATH': os.environ['PATH']})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('overlaps ' + str(area), result.stderr)
         result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
                                  '--library', str(self.library), '--avoid', str(self.library / 'x')],
                                 capture_output=True, text=True, env={'HOME': self.env['HOME'], 'PATH': os.environ['PATH']})
@@ -1494,6 +1749,50 @@ class ToolchainTests(unittest.TestCase):
         self.assertFalse(img_snapshot.exists())
         toolchains.remove(self.library, 'java', env)
         self.assertFalse(snapshot.exists())
+
+    def test_remove_and_replacing_add_keep_state_data(self):
+        # toolchain-state, "Removing a toolchain keeps its state".
+        for env in (self.env, self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(self.base / 'host-keep')}):
+            with self.subTest(host_root='WRAPPER_HOST_SANDBOX_DIR' in env):
+                if 'WRAPPER_HOST_SANDBOX_DIR' in env:
+                    (self.base / 'host-keep').mkdir(mode=0o700)
+                marker = toolchains.state_area(env) / 'spec/.config/spec/config.json'
+                marker.parent.mkdir(parents=True)
+                marker.write_text('kept')
+
+                def add(version):
+                    source = self.archive_source(tool_archive(), label='spec-' + version, strip_components=1)
+                    toolchains.add(self.library, self.recipe(schema=3, name='spec', version=version, sources=[source],
+                                                             state=['.config/spec'], env={}), env)
+                add('1.0')
+                add('2.0')
+                self.assertEqual(marker.read_text(), 'kept')
+                toolchains.remove(self.library, 'spec', env)
+                self.assertEqual(marker.read_text(), 'kept')
+                add('3.0')
+                self.assertEqual(marker.read_text(), 'kept')
+                self.assertEqual(sorted(path.name for path in marker.parent.iterdir()), ['config.json'])
+                toolchains.remove(self.library, 'spec', env)
+
+    def test_schema_three_snapshot_and_restore_keep_state(self):
+        host_root = self.base / 'host-state'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        state = ['.config/spec', '.local/share/spec']
+        source = self.archive_source(tool_archive(), label='spec', strip_components=1)
+        toolchains.add(self.library, self.recipe(schema=3, name='spec', sources=[source], state=state, env={}), env)
+        snapshot = json.loads((host_root / 'shared/toolchains/spec.json').read_text())
+        self.assertEqual((snapshot['schema'], snapshot['state']), (3, state))
+        self.assertEqual(toolchains.validate_recipe(snapshot)['state'], state)
+        # The state directories of the previous machine stay where they were.
+        marker = host_root / 'shared/.config/hull-toolchain-state/spec/.config/spec/config.json'
+        marker.parent.mkdir(parents=True)
+        marker.write_text('{}')
+        shutil.rmtree(self.library)
+        self.assertEqual(toolchains.restore(self.library, None, env), 0)
+        manifest = json.loads((self.library / 'spec/toolchain.json').read_text())
+        self.assertEqual((manifest['schema'], manifest['state']), (3, state))
+        self.assertEqual(marker.read_text(), '{}')
 
     def test_restore_dependency_order_single_target_skip_and_missing_local_archive(self):
         host_root = self.base / 'host-restore'

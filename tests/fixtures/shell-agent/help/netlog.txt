@@ -1,0 +1,31 @@
+Usage: <wrapper> --hull-netlog [--follow] [--session <n>] [--json]
+
+Show the traffic log of the current project. In mirror and provider sessions the
+trusted egress service records every mirror, ACL and provider request or tunnel
+in a log the session cannot write. Offline and unrestricted sessions record
+nothing. Must be the first argument; run it from the project directory.
+
+Each record has the time, kind (mirror, acl or connect), profile or ACL ID,
+method, host, port, outcome, status, bytes in each direction, duration and a
+reason code. Paths appear only for allowed mirror and ACL reads. Headers,
+credentials, cookies, query strings and bodies never appear.
+
+Logs: kept privately in the egress runtime directory (FIXTURE_SHELL_NETWORK_RUNTIME_DIR,
+  netlog/). The 10 most recent sessions of each project are retained; one log
+  stops at 5 MiB with a truncation marker.
+
+Without options it shows the running session of the project, else the latest
+retained log.
+
+Options:
+  --follow            stream new records until the session ends or Ctrl-C
+  --session <n>       show the n-th most recent retained log (1 is the latest)
+  --json              print the raw JSON records
+  help                show this help (as the only argument)
+
+Examples:
+  <wrapper> --hull-netlog
+  <wrapper> --hull-netlog --follow
+  <wrapper> --hull-netlog --session 2 --json
+
+See docs/mirrors.md for the session traffic log.

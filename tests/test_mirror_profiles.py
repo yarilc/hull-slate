@@ -337,3 +337,21 @@ class LibraryTests(unittest.TestCase):
                 patch.object(mirrors, 'mount_fstype', return_value='virtiofs'):
             with self.assertRaises(SetupError):
                 mirrors.main(['list'], drvfs_env)
+
+
+class AclSnapshotTests(unittest.TestCase):
+    """The validated ACL snapshot type the trusted mirror loads next to mirror profiles."""
+
+    def test_snapshot_reexpands_every_rule(self):
+        from mirror_policy import MAX_ACL_SNAPSHOT, acl_entry, acl_snapshot, decode
+        entries = [acl_entry('github.com/octo-org/docs-site'), acl_entry('https://docs.test/v2/')]
+        data = json.dumps({'schema': 1, 'acls': entries}).encode()
+        self.assertEqual(acl_snapshot(decode(data, MAX_ACL_SNAPSHOT))['acls'], entries)
+        for value in ({'schema': 1, 'acls': [dict(entries[0], routes=entries[0]['routes'][:1])]},
+                      {'schema': 1, 'acls': [dict(entries[1], rule='https://docs.test/')]},
+                      {'schema': 1, 'acls': [dict(entries[1], extra=True)]},
+                      {'schema': 1, 'acls': {}}, {'schema': '1', 'acls': []}, {'acls': []}):
+            with self.subTest(value=value), self.assertRaises(PolicyError):
+                acl_snapshot(value)
+        with self.assertRaises(PolicyError):
+            decode(b'{"schema": 1, "schema": 1, "acls": []}', MAX_ACL_SNAPSHOT)

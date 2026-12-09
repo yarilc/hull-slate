@@ -17,6 +17,7 @@ On Windows, `hull-slate.ps1` manages a shared, dedicated rootless Podman Machine
 - **WSL storage:** WSL manages the VM disk and the Windows drive mounts under `/mnt/<letter>`.
 - **Automatic start and stop across wrappers:** the first sandbox wrapper launched starts `hull` via `podman.exe`, concurrent sessions across any sandbox wrapper share it, and the last exiting wrapper stops it via `podman.exe`. Session tracking uses kernel-released exclusive file locks under `%LOCALAPPDATA%\hull`, so closing a console window abruptly releases its lock automatically.
 - **Restricted startup after a reboot:** the managed command qualifies the new Linux boot inside WSL before opening the session. If the WSL kernel stays running and the report still matches, the launcher reuses it.
+- **Help needs no machine:** `hull-slate --hull-help` prints the Windows part and then the common wrapper help of the checkout or installed copy, and `hull-slate --hull-toolchain help` (likewise `--hull-mirror`, `--hull-acl` and `--hull-netlog`, with `help` or `--help`) prints that command's detailed help. The output is the same whether the machine is running, stopped or missing and whether or not `podman.exe` is installed; help runs no `podman.exe` or `wsl.exe` command and reports no machine state.
 - **Lost machine recovery:** if `hull` is deleted or reset, ordinary launches stop and ask you to rerun `--hull-setup`. Setup recreates the machine without running automatically on an ordinary launch, seeds wrapper defaults from `%USERPROFILE%\.config\hull\hull-slate\preferences.json`, reuses your host configuration/state and mirror profiles directly, and offers interactively to restore missing saved toolchains from `%USERPROFILE%\.config\hull\shared\toolchains\` (or run `hull-slate --hull-toolchain restore` anytime).
 
 ### Host persistence (`%USERPROFILE%\.config\hull\`) & Windows NTFS ACLs
@@ -27,9 +28,10 @@ User-owned data persists on the Windows host under `%USERPROFILE%\.config\hull\`
 - `%USERPROFILE%\.config\hull\hull-slate\config\` — wrapper shared configuration, credentials, and history (default shared state).
 - `%USERPROFILE%\.config\hull\hull-slate\state\` — wrapper isolated application home (default when isolated state is selected).
 - `%USERPROFILE%\.config\hull\hull-slate\preferences.json` — portable non-secret setup defaults (`schema_version: 1`).
-- `%USERPROFILE%\.config\hull\shared\<relative>` — cross-wrapper shared directories (such as `.config\openspec`).
+- `%USERPROFILE%\.config\hull\shared\<relative>` — cross-wrapper shared directories that a wrapper profile declares.
+- `%USERPROFILE%\.config\hull\shared\.config\hull-toolchain-state\` — persistent [toolchain state](toolchains.md#toolchain-state), kept when a toolchain is removed.
 - `%USERPROFILE%\.config\hull\shared\mirrors\` — operator dependency mirror profiles shared across wrappers.
-- `%USERPROFILE%\.config\hull\shared\toolchains\` — normalized schema-2 toolchain recipe snapshots for recovery (`--hull-toolchain restore`).
+- `%USERPROFILE%\.config\hull\shared\toolchains\` — normalized toolchain recipe snapshots (schema 2, or 3 with `state`) for recovery (`--hull-toolchain restore`).
 
 Because WSL `drvfs` does not expose Linux POSIX mode bits by default, the Windows entry verifies strict user-only Windows NTFS permissions and non-reparse-point safety on `%USERPROFILE%\.config\hull` **before** entering WSL:
 - When setup creates `%USERPROFILE%\.config\hull`, it disables inheritance and grants `FullControl` only to your Windows user SID, `SYSTEM`, and `Administrators`.
