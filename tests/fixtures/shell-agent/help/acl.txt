@@ -1,0 +1,33 @@
+Usage: <wrapper> --hull-acl <command> [argument]
+
+Manage the read-only web ACLs of the current project. An ACL grants mirror and
+provider sessions bodyless GET and HEAD requests to one exact HTTPS location,
+for example the raw files of one GitHub repository, without opening the network.
+Must be the first argument; run it from the project directory. A linked Git
+worktree uses the ACLs of its main repository.
+
+Store: ${XDG_DATA_HOME:-~/.local/share}/hull-acl on Linux, or
+  ~/.config/hull/shared/acl/ through the macOS and Windows entries. One private
+  file per project, keyed by its canonical path and never read from the
+  workspace, so a session cannot widen its own ACLs.
+
+Commands:
+  add <rule>          add an ACL to this project. A rule is
+                        https://<host>[:<port>]/<prefix>   one HTTPS host, an
+                                                           optional port and a path prefix
+                        github.com/<owner>/<repo>          GitHub preset: raw files and archives
+  list                list the ACLs of this project, with their IDs, plus orphaned files
+  remove <id>         remove one ACL by the ID that list prints
+  help                show this help
+
+In a session, read through an ACL with: hull-fetch <https-url> [curl options]
+A URL outside every ACL fails with guidance to run add on the host. The approved
+hosts see the paths read and their timing, and a path itself can carry data to them.
+
+Examples:
+  <wrapper> --hull-acl add github.com/example/project
+  <wrapper> --hull-acl add https://docs.example.org/v2/
+  <wrapper> --hull-acl list
+  <wrapper> --hull-acl remove <id>
+
+See docs/mirrors.md for project ACLs.

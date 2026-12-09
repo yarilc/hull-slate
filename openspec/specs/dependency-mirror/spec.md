@@ -82,7 +82,7 @@ In mirror-enabled modes, the launcher SHALL validate and snapshot installed defa
 - **THEN** the launcher omits that name without printing a missing-profile warning and continues starting the session
 
 ### Requirement: Read-only requests on approved routes
-The trusted mirror SHALL accept only bodyless `GET` and `HEAD` requests on protocol routes under an active upstream's approved base or artifact prefixes. It SHALL generate upstream authority and framing from validated inputs, forward only approved read-related headers and omit all client credentials. It SHALL bound request and response processing and redact rejected input from diagnostics.
+The trusted mirror SHALL accept only bodyless `GET` and `HEAD` requests on protocol routes under an active upstream's approved base or artifact prefixes, or under an active project ACL `web` route. It SHALL generate upstream authority and framing from validated inputs, forward only approved read-related headers and omit all client credentials. It SHALL bound request and response processing and redact rejected input from diagnostics.
 
 #### Scenario: Approved dependency download
 - **WHEN** a client requests a permitted object with a bodyless `GET` or `HEAD`
@@ -97,6 +97,10 @@ The trusted mirror SHALL accept only bodyless `GET` and `HEAD` requests on proto
 - **WHEN** upstream metadata or a redirect names another URL
 - **THEN** the mirror only permits subsequent requests for explicitly approved origins and protocol paths
 - **AND** it refuses redirects that leave the applicable protected policy
+
+#### Scenario: Project ACL route
+- **WHEN** a client requests a path under an active project ACL `web` route with a bodyless `GET` or `HEAD` and no query string
+- **THEN** the mirror applies the same header, credential and upstream verification rules as for dependency routes
 
 ### Requirement: Verified mirror upstream connections
 The mirror SHALL use verified HTTPS with the system trust store or protected CA bundle selected by setup. It SHALL resolve names on the trusted side and connect to a validated peer address without a second unchecked lookup. A LAN upstream SHALL require an operator-declared address scope and credential-free access for its exact approved host, port and prefix.

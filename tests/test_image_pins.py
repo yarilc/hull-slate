@@ -1,7 +1,8 @@
 """Credential-free checks that the runtime image inputs are pinned (B05).
 
 Same parsing as the hull-amber reference. The pinned OpenCode version must
-equal the policy's ``tested.cli``.
+equal the policy's ``tested.cli``. OpenSpec comes from the operator toolchain
+library, never from the image.
 """
 import ast
 import fnmatch
@@ -11,7 +12,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ('@fission-ai/openspec',)
+OPENSPEC = ('@fission-ai/openspec', 'OPENSPEC_VERSION')
 TOOLSET = ('bash', 'bubblewrap', 'bzip2', 'ca-certificates', 'coreutils', 'curl', 'diffutils',
            'file', 'findutils', 'gawk', 'git', 'grep', 'jq', 'less', 'nano', 'patch', 'podman',
            'procps', 'python3', 'ripgrep', 'sed', 'tar', 'unzip', 'util-linux', 'xz-utils', 'zip')
@@ -60,9 +61,11 @@ def violations(recipe, tested_cli):
         if not VERSION.fullmatch(version):
             found.append('package is not pinned to an exact version: ' + spec)
         seen[name] = version
-    for package in PACKAGES:
-        if package not in seen:
-            found.append('required package is not installed with a pinned version: ' + package)
+    for name in OPENSPEC:
+        if name in recipe:
+            found.append('OpenSpec in the wrapper image: ' + name)
+    if 'NODE_EXTRA_CA_CERTS' in recipe:
+        found.append('NODE_EXTRA_CA_CERTS export belongs to the removed npm step')
     instructions = '\n'.join(line for line in recipe.splitlines() if not line.lstrip().startswith('#'))
     if re.search(r'opencode\.ai/(?:v2/)?install|/releases/latest/', instructions):
         found.append('opencode must not come from an unpinned install script or latest release URL')
@@ -185,20 +188,28 @@ class ImagePinTests(unittest.TestCase):
         self.assertEqual(violations(self.recipe, self.tested_cli), [])
         _, args, _ = pins(self.recipe)
         self.assertRegex(args['OPENCODE_VERSION'], VERSION)
-        self.assertRegex(args['OPENSPEC_VERSION'], VERSION)
+        self.assertNotIn('OPENSPEC_VERSION', args)
+        self.assertNotIn('@fission-ai/openspec', self.recipe)
+        self.assertNotIn('NODE_EXTRA_CA_CERTS', self.recipe)
         self.assertEqual(args['OPENCODE_VERSION'], self.tested_cli.split()[0])
 
     def test_mutated_recipes_are_rejected(self):
         _, args, _ = pins(self.recipe)
         digest = re.search(r'@sha256:[a-f0-9]{64}', self.recipe)
+        anchor = '    && rm -f /tmp/apt-bootstrap-ca.pem \\\n'
+
+        def install(specifier):
+            return self.recipe.replace(anchor, '    && npm install --global --omit=dev --ignore-scripts '
+                                       + specifier + ' \\\n' + anchor, 1)
+
         cases = {
             'tag-only base': self.recipe.replace(digest[0], '') if digest else self.recipe,
-            'latest package': self.recipe.replace('"@fission-ai/openspec@${OPENSPEC_VERSION}"',
-                                                  '@fission-ai/openspec@latest'),
-            'unversioned package': self.recipe.replace('"@fission-ai/openspec@${OPENSPEC_VERSION}"',
-                                                       '@fission-ai/openspec'),
-            'version range': self.recipe.replace('ARG OPENSPEC_VERSION=2.3.0', 'ARG OPENSPEC_VERSION=^2.3.0'),
-            'missing package': self.recipe.replace('        "@fission-ai/openspec@${OPENSPEC_VERSION}" \\\n', ''),
+            'pinned openspec': install('"@fission-ai/openspec@2.3.0"'),
+            'unpinned openspec': install('"@fission-ai/openspec"'),
+            'openspec version argument': self.recipe.replace(
+                '\n# Official anomalyco/opencode', '\nARG OPENSPEC_VERSION=2.3.0\n# Official anomalyco/opencode', 1),
+            'openspec ca export': self.recipe.replace(
+                anchor, '    && export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca \\\n' + anchor, 1),
             'third-party image': self.recipe.replace('docker.io/library/node:22-bookworm-slim',
                                                      'ghcr.io/anomalyco/opencode'),
             'install script': self.recipe.replace('# Install the recorded official OpenCode',
@@ -221,6 +232,8 @@ class ImagePinTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertNotEqual(recipe, self.recipe)
                 self.assertTrue(violations(recipe, self.tested_cli))
+        message = violations(cases['pinned openspec'], self.tested_cli)
+        self.assertTrue(any('OpenSpec' in item for item in message), message)
         message = violations(cases['diverging cli'], self.tested_cli)
         self.assertEqual(len(message), 1)
         self.assertIn('2.4.5', message[0])

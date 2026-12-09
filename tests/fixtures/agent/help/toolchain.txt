@@ -1,0 +1,52 @@
+Usage: <wrapper> --hull-toolchain <command> [argument]
+
+Manage the shared, read-only toolchain library that every session mounts at
+/toolchains. Toolchains add compilers, runtimes or container images without
+rebuilding the image, opening the network or granting host Podman access.
+Must be the first argument; the command runs on the host and starts no session.
+
+Library: ${XDG_DATA_HOME:-~/.local/share}/hull-toolchains
+  override with FIXTURE_AGENT_TOOLCHAINS_DIR; it must stay outside workspaces, state
+  directories and installations. On macOS and Windows the library lives inside
+  the dedicated Podman machine, and recipe snapshots are saved on the host in
+  ~/.config/hull/shared/toolchains/ (%USERPROFILE%\.config\hull\shared\toolchains\
+  on Windows). Set FIXTURE_AGENT_TOOLCHAINS=0 to omit the mount for one launch.
+
+Commands:
+  add <recipe.json>   install or replace a toolchain from a recipe. Prints each
+                      digest-pinned image or HTTPS archive before fetching it,
+                      verifies SHA-256, runs the recipe check offline and
+                      publishes atomically. The recipe file must lie outside
+                      the current project. Refuses a recipe that fails check
+                      before fetching anything, and prints the declared state
+                      paths after installing.
+  check <recipe.json> validate a recipe offline: schema, state paths and the
+                      paths every product of the family reserves. Fetches
+                      nothing, creates no library and starts no container;
+                      exits non-zero naming every problem
+  list                show the installed toolchains
+  remove <name>       remove a toolchain, including its image layers; its
+                      state data stays on the host
+  verify [<name>]     re-check one or all toolchains against the current image;
+                      a failed toolchain loses its default PATH entries
+  restore [<name>]    rebuild missing toolchains from the recipe snapshots saved
+                      on the host (macOS and Windows machine hosts)
+  help                show this help
+
+Examples:
+  <wrapper> --hull-toolchain check ~/recipes/java21.json
+  <wrapper> --hull-toolchain add ~/recipes/java21.json
+  <wrapper> --hull-toolchain list
+  <wrapper> --hull-toolchain verify java21
+  <wrapper> --hull-toolchain remove java21
+
+Inside a session, run a toolchain with: . /toolchains/<name>/env.sh && <command>
+The guide /toolchains/toolchains.md lists the installed toolchains.
+
+Schema 3 recipes can declare state: home paths below .config/, .local/share/,
+.local/state/ or .cache/ that persist between sessions, kept on the host in
+~/.config/hull-toolchain-state/<name>/ (~/.config/hull/shared/... on macOS and
+Windows).
+
+See docs/toolchains.md for recipe fields, toolchain state, image toolchains
+and the session container engine.

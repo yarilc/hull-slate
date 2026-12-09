@@ -2462,14 +2462,14 @@ printf 'APP_TTY=%s ARGS=%s\\n' "$terminal" "$*"
                 setup.authenticate(worktree, release)
                 self.assertEqual(run.call_args.args[0], ['bash', release / PROFILE.wrapper, '--hull-git-worktree'])
 
-    def test_existing_shared_openspec_permissions_are_preserved(self):
+    def test_existing_shared_directory_permissions_are_preserved(self):
         config = self.home / CONFIG_HOME
         config.parent.mkdir(parents=True, exist_ok=True)
         config.mkdir(mode=0o700)
-        openspec = self.home / '.config/openspec'
-        openspec.mkdir(mode=0o755, parents=True)
+        shared = self.home / '.config/fixture-shared'
+        shared.mkdir(mode=0o755, parents=True)
         common.prepare_state(self.env, create=True)
-        self.assertEqual(openspec.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(shared.stat().st_mode & 0o777, 0o755)
         self.assertEqual(config.stat().st_mode & 0o777, 0o700)
 
     def test_profile_declared_shared_directory_privacy(self):

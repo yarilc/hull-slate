@@ -1,0 +1,195 @@
+"""Session traffic log retention and the --hull-netlog command with synthetic logs."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from sandbox_profile import ROOT, env as setting, test_setting
+
+sys.path.insert(0, str(ROOT / 'setup'))
+import netlog  # noqa: E402
+from acl import project_key  # noqa: E402
+from common import SetupError  # noqa: E402
+
+ALLOWED = {'time': 1796738782.5, 'session': 's', 'kind': 'acl', 'id': '0a1b2c3d', 'method': 'GET',
+           'host': 'docs.test', 'port': 443, 'path': '/v2/guide/index.html', 'outcome': 'allowed', 'status': 200,
+           'bytes_out': 80, 'bytes_in': 52, 'duration_ms': 7, 'reason': ''}
+DENIED = {'time': 1796738783, 'session': 's', 'kind': 'acl', 'outcome': 'denied', 'host': 'docs.test',
+          'port': 443, 'reason': 'acl-path-denied'}
+
+
+class NetlogTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR'))
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.project = self.base / 'work' / 'project'
+        self.project.mkdir(parents=True)
+        self.runtime = self.base / 'runtime'
+        self.runtime.mkdir(mode=0o700)
+        self.env = {'HOME': str(self.base / 'home'), setting('NETWORK_RUNTIME_DIR'): str(self.runtime)}
+        self.logs = self.runtime / 'netlog' / project_key(self.project)
+        previous = Path.cwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, previous)
+
+    def session(self, name='session.Ab12Cd34Ef56', records=(ALLOWED, DENIED)):
+        session = self.runtime / name
+        (session / 'logs').mkdir(parents=True, mode=0o700)
+        if records is not None:
+            (session / 'logs' / 'traffic.jsonl').write_text(''.join(json.dumps(item) + '\n' for item in records))
+        return session
+
+    def launch(self, operation, session):
+        return netlog.main([operation, '--runtime', str(self.runtime), '--project', str(self.project),
+                            '--session', str(session)], self.env)
+
+    def show(self, *args, status=0):
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(netlog.main(['show', *args], self.env), status)
+        return output.getvalue(), error.getvalue()
+
+    def test_retention_moves_the_log_privately_and_clears_the_pointer(self):
+        session = self.session()
+        self.launch('activate', session)
+        pointer = self.logs / 'active' / session.name
+        self.assertEqual(pointer.read_text(), str(session) + '\n')
+        self.assertEqual(pointer.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.logs.stat().st_mode & 0o777, 0o700)
+        self.launch('retain', session)
+        self.assertFalse(pointer.exists())
+        [retained] = netlog.retained(self.logs)
+        self.assertRegex(retained.name, r'^\d{8}T\d{6}Z-session\.Ab12Cd34Ef56\.jsonl$')
+        self.assertEqual(retained.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((session / 'logs' / 'traffic.jsonl').exists())
+
+    def test_a_session_without_records_retains_nothing(self):
+        session = self.session(records=None)
+        self.launch('activate', session)
+        self.launch('retain', session)
+        self.assertEqual(netlog.retained(self.logs), [])
+        self.assertEqual(list((self.logs / 'active').iterdir()), [])
+
+    def test_the_eleventh_session_removes_the_oldest_log(self):
+        self.logs.mkdir(parents=True, mode=0o700)
+        for day in range(1, 11):
+            (self.logs / f'202601{day:02d}T000000Z-session.old{day:02d}.jsonl').write_text('{}\n')
+        self.launch('retain', self.session())
+        names = [path.name for path in netlog.retained(self.logs)]
+        self.assertEqual(len(names), 10)
+        self.assertNotIn('20260101T000000Z-session.old01.jsonl', names)
+        self.assertIn('20260102T000000Z-session.old02.jsonl', names)
+        self.assertTrue(names[0].endswith('-session.Ab12Cd34Ef56.jsonl'))
+
+    def test_linked_or_foreign_logs_are_refused(self):
+        session = self.session(records=None)
+        outside = self.base / 'outside.jsonl'
+        outside.write_text('{}\n')
+        (session / 'logs' / 'traffic.jsonl').symlink_to(outside)
+        with self.assertRaises(OSError):
+            self.launch('retain', session)
+        self.assertTrue(outside.exists())
+        with self.assertRaisesRegex(SetupError, 'not a session directory'):
+            self.launch('retain', self.base / 'elsewhere')
+
+    def test_no_log_names_the_modes_that_record_traffic(self):
+        output, error = self.show(status=1)
+        self.assertEqual(output, '')
+        self.assertIn('no traffic log exists for this project', error)
+        self.assertIn('offline and unrestricted sessions produce none', error)
+        self.logs.mkdir(parents=True, mode=0o700)
+        self.assertIn('no traffic log exists', self.show(status=1)[1])
+
+    def test_retained_logs_print_readable_lines_or_raw_records(self):
+        self.launch('retain', self.session())
+        output, error = self.show()
+        self.assertIn('retained log', error)
+        allowed, denied = output.splitlines()
+        self.assertRegex(allowed, r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d acl allowed GET docs.test:443/v2/guide/index.html '
+                                  r'200 out=80 in=52 7ms \[0a1b2c3d\]$')
+        self.assertRegex(denied, r' acl denied docs.test:443 \(acl-path-denied\)$')
+        output, _ = self.show('--json')
+        self.assertEqual([json.loads(line) for line in output.splitlines()], [ALLOWED, DENIED])
+
+    def test_session_selects_the_nth_most_recent_retained_log(self):
+        with patch.object(netlog.time, 'strftime', return_value='20261201T000000Z'):
+            self.launch('retain', self.session('session.first', [ALLOWED]))
+        self.launch('retain', self.session('session.second', [DENIED]))
+        self.assertIn('denied', self.show()[0])
+        self.assertIn('allowed', self.show('--session', '2')[0])
+        with self.assertRaisesRegex(SetupError, 'only 2 retained'):
+            self.show('--session', '3')
+        for args in (['--session', '0'], ['--session', 'x'], ['--bogus'], ['extra']):
+            with self.subTest(args=args), self.assertRaisesRegex(SetupError, 'usage: --hull-netlog'):
+                self.show(*args)
+        with self.assertRaisesRegex(SetupError, 'usage'):
+            netlog.main([], self.env)
+
+    def test_running_session_is_preferred_and_stale_pointers_are_ignored(self):
+        self.launch('retain', self.session('session.done', [DENIED]))
+        stale = self.session('session.stale', [DENIED])
+        self.launch('activate', stale)
+        os.rename(stale, self.base / 'moved')
+        running = self.session('session.live', [ALLOWED])
+        self.launch('activate', running)
+        output, error = self.show()
+        self.assertIn('running session session.live', error)
+        self.assertIn('allowed', output)
+        self.assertFalse((self.logs / 'active' / 'session.stale').exists())
+        self.assertIn('denied', self.show('--session', '1')[0])
+
+    def test_follow_streams_records_until_the_session_ends(self):
+        session = self.session(records=[ALLOWED])
+        self.launch('activate', session)
+        log = session / 'logs' / 'traffic.jsonl'
+
+        def session_activity():
+            time.sleep(.1)
+            with log.open('a') as handle:
+                handle.write(json.dumps(DENIED)[:20])
+                handle.flush()
+                time.sleep(.1)
+                handle.write(json.dumps(DENIED)[20:] + '\n')
+            time.sleep(.1)
+            self.launch('retain', session)
+
+        worker = threading.Thread(target=session_activity)
+        with patch.object(netlog, 'POLL', .02):
+            worker.start()
+            output, error = self.show('--follow')
+        worker.join()
+        self.assertEqual([line.split(' ')[3] for line in output.splitlines()], ['allowed', 'denied'])
+        self.assertIn('session ended', error)
+
+    def test_readable_lines_cover_tunnels_markers_and_hostile_values(self):
+        opened = {'time': 1, 'kind': 'connect', 'method': 'CONNECT', 'host': 'api.test', 'port': 443, 'path': '',
+                  'outcome': 'allowed', 'status': 'open'}
+        closed = {**opened, 'outcome': 'closed', 'bytes_out': 10, 'bytes_in': 20, 'duration_ms': 5}
+        self.assertTrue(netlog.readable(json.dumps(opened)).endswith(' connect open api.test:443'))
+        self.assertTrue(netlog.readable(json.dumps(closed)).endswith(' connect closed api.test:443 out=10 in=20 5ms'))
+        marker = {'time': 1, 'kind': 'log', 'outcome': 'truncated', 'reason': 'traffic-log-limit'}
+        self.assertTrue(netlog.readable(json.dumps(marker)).endswith(' log truncated (traffic-log-limit)'))
+        hostile = netlog.readable(json.dumps({**ALLOWED, 'path': '/a\nb\x1b[2J', 'id': 'x\ry'}))
+        self.assertNotIn('\n', hostile)
+        self.assertNotIn('\x1b', hostile)
+        self.assertNotIn('\r', hostile)
+        self.assertEqual(netlog.readable('not json'), '(unreadable record)')
+        self.assertEqual(netlog.readable('[1]'), '(unreadable record)')
+
+    def test_runtime_directory_defaults_to_the_setup_location(self):
+        self.assertEqual(netlog.runtime_dir({'HOME': '/home/u'}),
+                         Path('/home/u/.local/state') / netlog.PROFILE.state_name)
+        self.assertEqual(netlog.runtime_dir(self.env), self.runtime)
+
+
+if __name__ == '__main__':
+    unittest.main()

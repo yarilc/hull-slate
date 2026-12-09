@@ -89,7 +89,7 @@ Direct `offline`, `mirror`, or `provider` launches require a protected installat
 
 ## Arguments, Environment & Image Builds
 
-- **Arguments & I/O:** arguments that are not `--hull-*` flags pass unchanged to `opencode`. Stdin is forwarded, a TTY is allocated only when stdin and stdout are terminals, and the wrapper returns the session's exit status. `--hull-help` works without Podman.
+- **Arguments & I/O:** arguments that are not `--hull-*` flags pass unchanged to `opencode`. Stdin is forwarded, a TTY is allocated only when stdin and stdout are terminals, and the wrapper returns the session's exit status. `--hull-help` and `--hull-toolchain help` (likewise `--hull-mirror`, `--hull-acl` and `--hull-netlog`) work without Podman, Python or saved setup.
 - **Forwarded variables:** sessions receive `USER`, `EDITOR=nano`, `VISUAL=nano`, and by name `TERM`, `COLORTERM`, `LANG`, and `LC_ALL` when set. Unrestricted sessions also receive `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` and `CONTAINER_NAME`.
 - **Extra variables:** set `HULL_SLATE_ENV_VARS` to a whitespace-separated list of host variable names to forward by name (never by value). Invalid names stop launch; reserved launcher/proxy/CA names are skipped with a notice.
 - **Image builds:** `--hull-build` builds from the `Containerfile` beside the physical wrapper script using only `.containerignore`-admitted inputs and requires `HULL_SLATE_MAINTENANCE=1`. Each built image records a `build-inputs-hash` label; launches refuse stale images and print the rebuild command. Running `--hull-build` alone validates settings, builds, and exits without starting a session.

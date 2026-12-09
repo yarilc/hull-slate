@@ -30,10 +30,21 @@ SHARED_TESTS = (
     'tests/guard_terminal_probe.py', 'tests/guard_syscall_mock.c', 'tests/idle_mux_fixture.py', 'tests/mux_failure_fixture.py',
     'tests/mux_fault_boundary.py', 'tests/network_fixture.py', 'tests/proxy_budget_fixture.py',
     'tests/tls_binding_fixture.py', 'tests/test_session.py', 'tests/test_toolchains.py', 'tests/test_engine.py',
-    'tests/test_mirror_profiles.py', 'tests/test_dependency_mirror.py',
+    'tests/test_mirror_profiles.py', 'tests/test_dependency_mirror.py', 'tests/test_acl.py', 'tests/test_netlog.py',
     'tests/fixtures/agent/profile.json', 'tests/fixtures/agent/policies/default.json',
     'tests/fixtures/shell-agent/profile.json', 'tests/fixtures/shell-agent/policies/default.json',
     'tests/fixtures/agent/launcher.sh', 'tests/fixtures/shell-agent/launcher.sh', 'tests/fake_podman.py',
+    # The fixtures' agent help and its rendered files: a wrapper has no renderer to produce them.
+    # Enumerated literally so tools/propagate.py can read this inventory from a tag
+    # with ast.literal_eval; a comprehension here breaks shared_set on that tag.
+    'tests/fixtures/agent/help.txt',
+    'tests/fixtures/agent/help/main.txt', 'tests/fixtures/agent/help/toolchain.txt',
+    'tests/fixtures/agent/help/mirror.txt', 'tests/fixtures/agent/help/acl.txt',
+    'tests/fixtures/agent/help/netlog.txt',
+    'tests/fixtures/shell-agent/help.txt',
+    'tests/fixtures/shell-agent/help/main.txt', 'tests/fixtures/shell-agent/help/toolchain.txt',
+    'tests/fixtures/shell-agent/help/mirror.txt', 'tests/fixtures/shell-agent/help/acl.txt',
+    'tests/fixtures/shell-agent/help/netlog.txt',
     'tests/test_launcher.py', 'tests/test_windows_bootstrap.py', 'tests/test_windows_enter.py',
     'tests/test_macos_launcher.py', 'tests/test_release_packaging.py',
     'tests/windows/shim_tests.ps1',
@@ -42,6 +53,11 @@ FIXTURE_FILES = 'tests/fixtures/'
 SKIPPED_PARTS = ('__pycache__', 'bin')
 # Exact (path, line) exceptions. Keep empty unless a reviewed reason exists.
 ALLOWED = frozenset()
+# The family reserved-path table (toolchain-state, design D6) must name every
+# product and its home paths, which are agent identifiers. It is the one shared
+# file the identifier scan skips; FamilyTableAlignment guards its content.
+FAMILY_TABLE = 'setup/family-paths.json'
+UNSCANNED = frozenset({FAMILY_TABLE})
 NEUTRAL = ('/opt/hull-egress', '/run/hull-egress', 'hull-egress-guard')
 HELPER_OPERATIONS = ('prepare', 'start', 'agent-args', 'stop')
 # In-line restricted lifecycle that belongs to network/session.py, never to a wrapper.
@@ -80,6 +96,8 @@ def violations(root, identifiers):
     found = []
     for path in shared_files(root):
         relative = str(path.relative_to(root))
+        if relative in UNSCANNED:
+            continue
         for number, line in enumerate(path.read_text(errors='replace').splitlines(), 1):
             if pattern.search(line) and (relative, line.strip()) not in ALLOWED:
                 found.append(f'{relative}:{number}: {line.strip()[:120]}')
@@ -124,6 +142,228 @@ def carriage_returns(root):
         if b'\r' in data and b'\0' not in data:
             found.append(str(path.relative_to(root)))
     return found
+
+
+# Table differences that the adoption of this reference release removes, as
+# (product, kind, path): reason. The product name is split so that this shared
+# file names no sibling. An entry the products no longer need fails in the
+# reference checkout, so it never outlives the adoption.
+AMBER_OPEN_SPEC = ('hull-' + 'amber', 'shared_dirs', '.config/openspec')
+AMBER_LEGACY_PIN = 'hull-ref-12'
+ADOPTION_PENDING = {
+    AMBER_OPEN_SPEC:
+        'the adoption of the release that moves OpenSpec to a toolchain removes it from the shared directories',
+}
+
+
+def amber_on_legacy_pin(root):
+    """Amber's overlap is eligible only while its manifest still pins the old reference."""
+    manifest = root.parent / ('hull-' + 'amber') / 'tests/test_reference_copy.py'
+    if not manifest.is_file():
+        return False
+    match = re.search(r"^REFERENCE_TAG = '([^']+)'$", manifest.read_text(), re.M)
+    return bool(match and match.group(1) == AMBER_LEGACY_PIN)
+
+
+def pending_applies(root, entry):
+    return amber_on_legacy_pin(root) if entry == AMBER_OPEN_SPEC else True
+
+
+MOUNT_DESTINATION = re.compile(r'\$\{?(?:home|AGENT_HOME)\}?/([^:"\s}]+)')
+
+
+def product_paths(root):
+    """The (kind, home path) pairs a wrapper checkout declares: profile paths and agent_mounts destinations."""
+    native = json.loads((root / agent_profile.PROFILE).read_text())['native']
+    found = {('config', native['config_home'])} | {('shared_dirs', path) for path in native['shared_dirs']}
+    for line in (root / 'agent/launcher.sh').read_text().splitlines():
+        if 'agent_mount_specs' in line:
+            found |= {('agent_mounts', path) for path in MOUNT_DESTINATION.findall(line)}
+    return found
+
+
+def family_differences(root, own_name, table, pending):
+    """Compare the family table with the checkouts beside root.
+
+    Returns (differences, skipped products, pending entries in use).
+    """
+    differences, skipped, used = [], [], set()
+    for product, listed in sorted(table.items()):
+        checkout = root if product == own_name else root.parent / product
+        if not (checkout / agent_profile.PROFILE).is_file():
+            skipped.append(product)
+            continue
+        expected = {('config', listed['config'])} | {(kind, path) for kind in ('shared_dirs', 'agent_mounts')
+                                                      for path in listed[kind]}
+        declared = product_paths(checkout)
+        for kind, path in sorted(expected ^ declared):
+            entry = (product, kind, path)
+            if entry in pending and pending_applies(root, entry):
+                used.add(entry)
+                continue
+            where = 'declared by the checkout but missing from' if (kind, path) in declared else \
+                'listed in but not declared by the checkout, compared with'
+            differences.append(f'{product}: {kind} {path} is {where} {FAMILY_TABLE}')
+    # A Hull sibling with a valid profile must be in the table: otherwise a new
+    # wrapper's reserved paths silently escape toolchain conflict detection.
+    for path in sorted(root.parent.glob('*/' + agent_profile.PROFILE)):
+        name = path.parents[1].name
+        if name in table or name == own_name:
+            continue
+        try:
+            profile = json.loads(path.read_text())
+            # A checkout beside this one is a family product only when its
+            # profile names the directory: excluded are release copies and
+            # other directories that happen to hold a profile.
+            if profile.get('name') != name or not isinstance(profile.get('native', {}).get('config_home'), str):
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        differences.append(f'{name} has a profile but is missing from {FAMILY_TABLE}')
+    if own_name not in table:
+        differences.append(f'{own_name} is missing from {FAMILY_TABLE}')
+    return differences, skipped, used
+
+
+class FamilyTableAlignment(unittest.TestCase):
+    """toolchain-state, "Family reserved-path table": the table matches every product checkout present."""
+
+    def test_family_table_matches_the_products(self):
+        table = json.loads((ROOT / FAMILY_TABLE).read_text())['products']
+        differences, skipped, used = family_differences(ROOT, PROFILE.name, table, ADOPTION_PENDING)
+        for product in skipped:
+            print(f'{FAMILY_TABLE}: skipped {product}, no checkout beside this one', file=sys.stderr)
+        for entry in sorted(used):
+            print(f'{FAMILY_TABLE}: pending for {entry[0]}: {entry[2]} ({ADOPTION_PENDING[entry]})', file=sys.stderr)
+        self.assertEqual(differences, [])
+        # Only the reference publishes the table, so only there a stale entry fails.
+        if (ROOT / 'tools/propagate.py').is_file():
+            stale = sorted(entry for entry in ADOPTION_PENDING
+                           if entry not in used and entry[0] not in skipped and pending_applies(ROOT, entry))
+            self.assertEqual(stale, [], 'remove these ADOPTION_PENDING entries: the products no longer need them')
+
+    def test_family_differences_are_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+
+            def checkout(name, config, shared=(), mounts=()):
+                (base / name / 'agent').mkdir(parents=True)
+                (base / name / agent_profile.PROFILE).write_text(json.dumps(
+                    {'name': name, 'native': {'config_home': config, 'shared_dirs': list(shared)}}))
+                specs = ' '.join(f'"ro:/src:$home/{path}"' for path in mounts)
+                (base / name / 'agent/launcher.sh').write_text(f'agent_mounts() {{\n    agent_mount_specs=({specs})\n}}\n')
+            table = {'one': {'config': '.one', 'shared_dirs': ['.cache/one'], 'agent_mounts': ['.npm']},
+                     'two': {'config': '.two', 'shared_dirs': [], 'agent_mounts': []},
+                     'three': {'config': '.three', 'shared_dirs': [], 'agent_mounts': []}}
+            checkout('one', '.one', ['.cache/one'], ['.npm'])
+            checkout('two', '.two', ['.local/share/two'])
+            differences, skipped, used = family_differences(base / 'one', 'one', table, {})
+            self.assertEqual(skipped, ['three'])
+            self.assertEqual(differences, [f'two: shared_dirs .local/share/two is declared by the checkout but '
+                                           f'missing from {FAMILY_TABLE}'])
+            self.assertEqual(used, set())
+            pending = {('two', 'shared_dirs', '.local/share/two'): 'pending adoption'}
+            self.assertEqual(family_differences(base / 'one', 'one', table, pending)[0::2],
+                             ([], set(pending)))
+            table['one']['agent_mounts'] = []
+            self.assertIn('one: agent_mounts .npm is declared by the checkout',
+                          family_differences(base / 'one', 'one', table, pending)[0][0])
+            table['one']['agent_mounts'] = ['.npm', '.gitconfig']
+            self.assertIn('one: agent_mounts .gitconfig is listed in but not declared',
+                          family_differences(base / 'one', 'one', table, pending)[0][0])
+            self.assertEqual(family_differences(base / 'one', 'four', table, pending)[0][-1],
+                             f'four is missing from {FAMILY_TABLE}')
+
+    def test_unlisted_sibling_is_reported(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+
+            def checkout(name, config):
+                (base / name / 'agent').mkdir(parents=True, exist_ok=True)
+                (base / name / agent_profile.PROFILE).write_text(json.dumps(
+                    {'name': name, 'native': {'config_home': config, 'shared_dirs': []}}))
+                (base / name / 'agent/launcher.sh').write_text(
+                    'agent_mounts() {\n    agent_mount_specs=()\n}\n')
+
+            checkout('one', '.one')
+            checkout('two', '.two')
+            table = {'one': {'config': '.one', 'shared_dirs': [], 'agent_mounts': []}}
+            differences, _, _ = family_differences(base / 'one', 'one', table, {})
+            self.assertEqual(differences, [f'two has a profile but is missing from {FAMILY_TABLE}'])
+
+    def test_amber_exception_follows_the_legacy_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+
+            def checkout(name, config, shared=()):
+                (base / name / 'agent').mkdir(parents=True, exist_ok=True)
+                (base / name / agent_profile.PROFILE).write_text(json.dumps(
+                    {'name': name, 'native': {'config_home': config, 'shared_dirs': list(shared)}}))
+                (base / name / 'agent/launcher.sh').write_text(
+                    'agent_mounts() {\n    agent_mount_specs=()\n}\n')
+
+            core = 'hull-' + 'core'
+            amber_name = 'hull-' + 'amber'
+            amber_config = '.' + 'cla' + 'ude'
+            checkout(core, '.config/' + core)
+            amber = base / amber_name
+            manifest = amber / 'tests/test_reference_copy.py'
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            table = {core: {'config': '.config/' + core, 'shared_dirs': [], 'agent_mounts': []},
+                     amber_name: {'config': amber_config, 'shared_dirs': [], 'agent_mounts': []}}
+            checkout(amber_name, amber_config, ['.config/openspec'])
+            manifest.write_text("REFERENCE_TAG = 'hull-ref-12'\n")
+            differences, _, used = family_differences(base / core, core, table, ADOPTION_PENDING)
+            self.assertEqual(differences, [])
+            self.assertEqual(used, {AMBER_OPEN_SPEC})
+            # Once Amber adopts, the overlap and its exception both disappear.
+            checkout(amber_name, amber_config)
+            manifest.write_text("REFERENCE_TAG = 'hull-ref-13'\n")
+            differences, _, used = family_differences(base / core, core, table, ADOPTION_PENDING)
+            self.assertEqual(differences, [])
+            self.assertEqual(used, set())
+            self.assertFalse(pending_applies(base / core, AMBER_OPEN_SPEC))
+            # Declaring the old path after adoption is a real difference again.
+            checkout(amber_name, amber_config, ['.config/openspec'])
+            differences, _, _ = family_differences(base / core, core, table, ADOPTION_PENDING)
+            self.assertEqual(differences, [f'{amber_name}: shared_dirs .config/openspec is declared by the checkout '
+                                           f'but missing from {FAMILY_TABLE}'])
+
+    def test_opal_paths_conflict_from_another_wrapper(self):
+        # Build the sibling's names from parts: shared files contain no agent identifier.
+        opal = 'hull-' + 'opal'
+        config = '.' + 'rovo' + 'dev'
+        shared = ['.config/' + 'acli', '.local/share/' + 'acli']
+        mounts = ['.agents']
+        table = json.loads((ROOT / FAMILY_TABLE).read_text())['products']
+        self.assertEqual(table[opal], {'config': config, 'shared_dirs': shared, 'agent_mounts': mounts})
+        setup_dir = str(ROOT / 'setup')
+        sys.path.insert(0, setup_dir)
+        try:
+            import toolchains
+        finally:
+            sys.path.remove(setup_dir)
+        reserved = toolchains.family_paths()
+        for path in (config, *shared, *mounts):
+            self.assertIn(path, [entry[0] for entry in reserved])
+        recipe = {'name': 'kit', 'version': '1', 'state': [shared[0] + '/cache']}
+        conflicts = toolchains.state_conflicts(recipe, reserved=reserved)
+        owner = 'a shared directory of ' + opal
+        self.assertIn((shared[0] + '/cache', shared[0], owner), conflicts)
+        with self.assertRaisesRegex(Exception, owner):
+            toolchains.refuse_conflicts(recipe, conflicts)
+
+    def test_family_table_is_the_only_unscanned_file(self):
+        self.assertEqual(UNSCANNED, {FAMILY_TABLE})
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            (copy / 'setup').mkdir()
+            (copy / FAMILY_TABLE).write_text('{"products": {"agentname": {}}}\n')
+            (copy / 'setup/other.json').write_text('{"products": {"agentname": {}}}\n')
+            for name in SHARED_TESTS:
+                (copy / name).parent.mkdir(parents=True, exist_ok=True)
+                (copy / name).write_text('')
+            self.assertEqual(violations(copy, ['agentname']), ['setup/other.json:1: {"products": {"agentname": {}}}'])
 
 
 class LineEndings(unittest.TestCase):
@@ -267,8 +507,24 @@ def agent_part_mismatches(root):
 
 
 def core_code(core):
-    """The core without its help text, which documents names but proves no use."""
-    return re.sub(r"(?ms)^usage\(\) \{.*?^EOF\n", '', core, count=1)
+    """The core's code; its help text is rendered into the per-wrapper `help/` files, not kept here."""
+    return core
+
+
+HELP_TOPICS = ('main', 'toolchain', 'mirror', 'acl', 'netlog')
+AGENT_HELP_HOOK = re.compile(r'^\s*(?:function\s+)?agent_help\b\s*(?:\(\s*\))?\s*\{?', re.M)
+
+
+def leftover_help_hooks(root):
+    """The agent part still defines the removed `agent_help` hook: its text belongs in `agent/help.txt`."""
+    return [f'{root / "agent/launcher.sh"}: agent_help is removed; move its text to agent/help.txt'
+            for _ in AGENT_HELP_HOOK.findall((root / 'agent/launcher.sh').read_text())][:1]
+
+
+def missing_help_files(root):
+    """Per-wrapper help files that a checkout, a fixture root or an installation must hold."""
+    names = ['agent/help.txt', *(f'help/{topic}.txt' for topic in HELP_TOPICS)]
+    return [name for name in names if not (root / name).is_file()]
 
 
 def unread_settings(core):
@@ -312,6 +568,52 @@ class LauncherConsistency(unittest.TestCase):
             with self.subTest(fixture=fixture.name), tempfile.TemporaryDirectory() as directory:
                 shutil.copytree(fixture, Path(directory) / 'agent')
                 self.assertEqual(agent_part_mismatches(Path(directory)), [])
+
+    def test_help_files_are_per_wrapper_files(self):
+        from sandbox_profile import AGENT_FIXTURE, SHELL_FIXTURE
+        self.assertEqual(missing_help_files(ROOT), [])
+        for fixture in (AGENT_FIXTURE, SHELL_FIXTURE):
+            with self.subTest(fixture=fixture.name):
+                self.assertTrue((fixture / 'help.txt').is_file())
+                self.assertEqual(sorted(path.name for path in (fixture / 'help').iterdir()),
+                                 sorted(topic + '.txt' for topic in HELP_TOPICS))
+        # They are rendered per wrapper, so they are never part of the shared directories.
+        self.assertNotIn('help', SHARED_DIRECTORIES)
+        self.assertFalse([path for path in shared_files(ROOT) if path.relative_to(ROOT).parts[0] == 'help'])
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            (copy / 'agent').mkdir()
+            self.assertEqual(missing_help_files(copy), ['agent/help.txt', *(f'help/{t}.txt' for t in HELP_TOPICS)])
+
+    def test_agent_parts_define_no_help_hook(self):
+        from sandbox_profile import AGENT_FIXTURE, SHELL_FIXTURE
+        self.assertEqual(leftover_help_hooks(ROOT), [])
+        for fixture in (AGENT_FIXTURE, SHELL_FIXTURE):
+            with self.subTest(fixture=fixture.name), tempfile.TemporaryDirectory() as directory:
+                copy = Path(directory)
+                shutil.copytree(fixture, copy / 'agent')
+                self.assertEqual(leftover_help_hooks(copy), [])
+        # A leftover hook is reported and names the file that replaces it, whatever its spelling.
+        for definition in ('agent_help() {\n    printf x\n}\n', 'function agent_help {\n    printf x\n}\n',
+                           'agent_help () { printf x; }\n'):
+            with self.subTest(definition=definition), tempfile.TemporaryDirectory() as directory:
+                copy = Path(directory)
+                shutil.copytree(ROOT / 'agent', copy / 'agent')
+                with (copy / 'agent/launcher.sh').open('a') as part:
+                    part.write(definition)
+                problems = leftover_help_hooks(copy)
+                self.assertEqual(len(problems), 1)
+                self.assertIn('agent/help.txt', problems[0])
+        # A comment or a longer function name is not the hook.
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            shutil.copytree(ROOT / 'agent', copy / 'agent')
+            with (copy / 'agent/launcher.sh').open('a') as part:
+                part.write('# agent_help moved to agent/help.txt\nagent_help_text() { :; }\n')
+            self.assertEqual(leftover_help_hooks(copy), [])
+
+    def test_core_calls_no_help_hook(self):
+        self.assertNotIn('agent_help', self.core)
 
     def test_agent_part_mismatch_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -8,6 +8,7 @@ import re
 import socket
 import sys
 import time
+from urllib.parse import urlsplit
 
 from mux import (Channel, CLOSE_TIMEOUT, IDLE_TIMEOUT as STREAM_IDLE, MAX_DATA, OPEN_OK, OPEN_ERR,
                  StreamClosed, ProtocolError, bridge, bounded)
@@ -62,24 +63,113 @@ def resolve(host, port, exception=None):
         raise Rejected(str(error), host, port) from None
 
 
-class Audit:
-    def __init__(self, path, session):
-        self.path, self.session = Path(path), session
-        self.size_limit = 1024 * 1024
+TRAFFIC_LIMIT = 5 * 1024 * 1024
+DENIAL_LIMIT = 1024 * 1024
+MAX_PATH = 512
+REASON = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+
+
+def append(path, entry):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'a') as log:
+        log.write(entry)
+
+
+def size_of(path):
+    try:
+        return os.stat(path, follow_symlinks=False).st_size
+    except FileNotFoundError:
+        return 0
+
+
+def reason_code(value):
+    """Fixed reason codes only; anything else is reported as one generic code."""
+    return value if isinstance(value, str) and REASON.fullmatch(value) else 'rejected'
+
+
+def clean_path(value):
+    """A normalized route path, bounded and free of control characters and queries."""
+    value = value.split('?', 1)[0].split('#', 1)[0]
+    value = ''.join(char for char in value if 32 < ord(char) < 127)
+    return value[:MAX_PATH]
+
+
+class Traffic:
+    """The session traffic log written by the trusted proxy (egress-traffic-log).
+
+    One append-only ``traffic.jsonl`` holds a record per mirror or ACL request
+    and per CONNECT open and close. Only normalized hostnames, ports, route
+    paths of admitted reads and fixed reason codes reach a record; headers,
+    credentials, queries, bodies and raw rejected input never do. Denials are
+    also written to ``denials.jsonl``, the denial-only view diagnostics read.
+    """
+
+    def __init__(self, directory, session, *, limit=TRAFFIC_LIMIT):
+        directory = Path(directory)
+        self.path, self.denials, self.session = directory / 'traffic.jsonl', directory / 'denials.jsonl', session
+        self.limit = limit
+        self.size = size_of(self.path)
+        self.truncated = False
+
+    def write(self, value):
+        if self.truncated:
+            return
+        entry = json.dumps({'time': round(time.time(), 3), 'session': self.session, **value},
+                           separators=(',', ':')) + '\n'
+        if self.size + len(entry) > self.limit:
+            # One marker, then nothing: the session continues without records.
+            self.truncated = True
+            entry = json.dumps({'time': round(time.time(), 3), 'session': self.session, 'kind': 'log',
+                                'outcome': 'truncated', 'reason': 'traffic-log-limit'},
+                               separators=(',', ':')) + '\n'
+        self.size += len(entry)
+        append(self.path, entry)
 
     def record(self, reason, host='', port=0):
+        """A denial or transport event, in the denial-only view."""
         # Only normalized hostnames reach this point. Never use raw request data.
-        if self.path.exists() and self.path.stat().st_size >= self.size_limit:
+        if size_of(self.denials) >= DENIAL_LIMIT:
             return
-        entry = json.dumps({'session': self.session, 'reason': reason,
-                            'host': host[:253], 'port': port, 'time': int(time.time())}) + '\n'
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'a') as log:
-            log.write(entry)
+        append(self.denials, json.dumps({'session': self.session, 'reason': reason_code(reason),
+                                         'host': host[:253], 'port': port, 'time': int(time.time())}) + '\n')
+
+    def denied(self, kind, reason, host='', port=0):
+        """A refused request: destination, port, session and reason only, never its path."""
+        self.record(reason, host, port)
+        self.write({'kind': kind, 'outcome': 'denied', 'host': host[:253], 'port': port,
+                    'reason': reason_code(reason)})
+
+    def request(self, kind, *, ident, method, host, port, path, outcome, status, received, sent, started,
+                reason=''):
+        """An admitted request or tunnel event, with its normalized route path."""
+        self.write({'kind': kind, 'id': ident, 'method': method, 'host': host[:253], 'port': port,
+                    'path': clean_path(path), 'outcome': outcome, 'status': status, 'bytes_out': received,
+                    'bytes_in': sent, 'duration_ms': int((time.monotonic() - started) * 1000),
+                    'reason': reason_code(reason) if reason else ''})
+
+
+class Counted:
+    """Counts the bytes of an upstream connection in each direction for the close record."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+        self.received = self.sent = 0
+
+    async def read(self, size=-1):
+        data = await self.reader.read(size)
+        self.received += len(data)
+        return data
+
+    def write(self, data):
+        self.sent += len(data)
+        self.writer.write(data)
+
+    def __getattr__(self, name):
+        return getattr(self.writer, name)
 
 
 class Proxy:
-    def __init__(self, profile, audit, *, mirror_profiles=None, mirror_client=None, mirror_cache=None):
+    def __init__(self, profile, audit, *, mirror_profiles=None, mirror_client=None, mirror_cache=None, acls=()):
         self.provider = profile is not None
         self.rules = {(d['host'], d['port']): d.get('addresses') for d in (profile or {}).get('destinations', ())}
         self.audit = audit
@@ -89,6 +179,7 @@ class Proxy:
         self.mirror_profiles = mirror_profiles
         self.mirror_client = mirror_client
         self.mirror_cache = mirror_cache
+        self.acls = list(acls)
 
     def reserve(self):
         if self.inspection_storage + STORAGE > STORAGE * MAX_CONNECTIONS:
@@ -219,7 +310,9 @@ class Proxy:
 
     async def tunnel(self, stream, raw_authority):
         upstream_writer = None
+        counted = None
         host, port = '', 0
+        started = time.monotonic()
         try:
             if not re.fullmatch(rb'[A-Za-z0-9.-]+:[1-9][0-9]{0,4}', raw_authority):
                 raise Rejected('invalid-request')
@@ -229,6 +322,10 @@ class Proxy:
                 return
             stream.opened = True
             await stream.channel.frame(OPEN_OK, stream.ident)
+            counted = Counted(upstream_reader, upstream_writer)
+            upstream_reader = upstream_writer = counted
+            self.audit.request('connect', ident='', method='CONNECT', host=host, port=port, path='',
+                               outcome='allowed', status='open', received=0, sent=0, started=started)
             self.reserve()
             try:
                 parser = await self.inspect(stream, upstream_writer, host)
@@ -238,43 +335,72 @@ class Proxy:
                 self.inspection_storage -= STORAGE
             await bridge(stream, upstream_reader, upstream_writer)
         except TLSRejected as error:
-            self.audit.record(str(error), host, port)
+            self.audit.denied('connect', str(error), host, port)
         except Rejected as error:
-            self.audit.record(error.reason, error.host, error.port)
+            self.audit.denied('connect', error.reason, error.host, error.port)
             if not stream.closed:
                 reason = b'denied' if error.reason in ('policy-denied', 'invalid-request', 'unsafe-address') else b'unavailable'
                 await stream.channel.frame(OPEN_ERR, stream.ident, reason)
         except (OSError, asyncio.TimeoutError):
-            self.audit.record('connection-failure', host, port)
+            self.audit.denied('connect', 'connection-failure', host, port)
             if not stream.opened and not stream.closed:
                 await stream.channel.frame(OPEN_ERR, stream.ident, b'unavailable')
         finally:
             if upstream_writer:
                 upstream_writer.close()
+            if counted is not None:
+                self.audit.request('connect', ident='', method='CONNECT', host=host, port=port, path='',
+                                   outcome='closed', status='closed', received=counted.sent,
+                                   sent=counted.received, started=started)
 
     async def dependency(self, stream, data):
+        began = time.monotonic()
+        # The request line's target only selects the record kind and, for an
+        # ACL request, its normalized destination; it is never recorded itself.
+        first = data.split(b'\r\n', 1)[0].split(b' ')
+        target = first[1].decode('ascii', 'replace') if len(first) == 3 else ''
+        kind = 'acl' if target.startswith(mirror.ACL_PREFIX) else 'mirror'
         try:
             request = mirror.parse_request(data)
-            destination = mirror.route(request.target, self.mirror_profiles)
+            if request.target.startswith(mirror.ACL_PREFIX):
+                destination = mirror.acl_route(request.target, self.acls)
+            else:
+                destination = mirror.route(request.target, self.mirror_profiles)
         except mirror.Rejected as error:
-            self.audit.record(str(error))
+            host, port = mirror.acl_destination(target) if kind == 'acl' else ('', 0)
+            self.audit.denied(kind, str(error), host, port)
             await stream.channel.frame(OPEN_ERR, stream.ident, b'denied')
             return
         stream.opened = True
         await stream.channel.frame(OPEN_OK, stream.ident)
         started = False
+        status = ''
+        sent = 0
 
         async def sink(data):
-            nonlocal started
+            nonlocal started, status, sent
+            if not started:
+                match = re.match(rb'HTTP/1\.1 ([0-9]{3}) ', data)
+                status = int(match[1]) if match else ''
             started = True
+            sent += len(data)
             await stream.send(data)
 
+        url = urlsplit(destination.url)
+        ident = (destination.revision if kind == 'acl'
+                 else f"{destination.profile}/{destination.upstream.get('id', '')}")
+        outcome, reason = 'allowed', ''
         try:
             await self.mirror_client.transfer(request, destination, sink, self.mirror_cache)
         except (mirror.Rejected, OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as error:
-            self.audit.record(str(error) if isinstance(error, mirror.Rejected) else 'mirror-upstream-failure')
+            reason = str(error) if isinstance(error, mirror.Rejected) else 'mirror-upstream-failure'
+            outcome = 'failed'
+            self.audit.record(reason)
             if not started:
-                await stream.send(mirror.response_head((502, {}, 0, False)))
+                await sink(mirror.response_head((502, {}, 0, False)))
+        self.audit.request(kind, ident=ident, method=request.method, host=url.hostname or '', port=url.port or 443,
+                           path=url.path, outcome=outcome, status=status, received=len(data), sent=sent,
+                           started=began, reason=reason)
         await stream.eof()
         # The relay acknowledges after draining the response to the HTTP client.
         await bounded(stream.remote_done.wait(), CLOSE_TIMEOUT)
@@ -321,6 +447,7 @@ async def main(*, mirror_resolver=None):
         profile, policy_identity = selected(policy, os.environ['EGRESS_PROFILE']), revision(policy)
     validate_manifest(manifest, policy_identity, os.environ['EGRESS_PROFILE'], os.environ['EGRESS_SESSION'])
     profiles = client = cache = None
+    acls = []
     os.umask(0o077)
     if 'mirror' in manifest:
         content = Path('/config/mirror.json').read_bytes()
@@ -338,10 +465,16 @@ async def main(*, mirror_resolver=None):
         directory.mkdir(mode=0o700)
         cache = Cache(directory)
         policy_identity += f" mirror={manifest['mirror']} mode={mode} ca={ca_identity}"
+        if 'acl' in manifest:
+            content = Path('/config/acl.json').read_bytes()
+            if hashlib.sha256(content).hexdigest() != manifest['acl']:
+                raise ValueError('invalid protected ACL identity')
+            acls = mirror_policy.acl_snapshot(mirror_policy.decode(content, mirror_policy.MAX_ACL_SNAPSHOT))['acls']
+            policy_identity += f" acl={manifest['acl']}"
     elif mode == 'mirror':
         raise ValueError('missing protected mirror snapshot')
-    proxy = Proxy(profile, Audit('/logs/denials.jsonl', os.environ['EGRESS_SESSION']),
-                  mirror_profiles=profiles, mirror_client=client, mirror_cache=cache)
+    proxy = Proxy(profile, Traffic('/logs', os.environ['EGRESS_SESSION']),
+                  mirror_profiles=profiles, mirror_client=client, mirror_cache=cache, acls=acls)
     server = await asyncio.start_unix_server(proxy.handle, '/transport/proxy.sock', limit=MAX_HEADER)
     Path('/transport/ready').write_text(
         f"{policy_identity} guard={manifest['sha256']} mux={MUX_PROTOCOL} tls={ENFORCEMENT} filter={manifest['filter']}\n")

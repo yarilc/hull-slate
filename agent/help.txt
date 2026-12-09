@@ -1,0 +1,31 @@
+  HULL_SLATE_YOLO auto-approve every OpenCode permission request,
+                          including configured ask/deny rules: 1, true or yes
+                          (case-insensitive; default: disabled; never applied in
+                          shell mode; refused with a host OPENCODE_CONFIG_CONTENT)
+  HULL_SLATE_PROVIDER forward one provider's API-key variables by name in
+                          provider and unrestricted sessions: anthropic, openai,
+                          google, xai, deepseek, mistral, cohere, opencode,
+                          openrouter, vercel, helicone, huggingface, llmgateway,
+                          zenmux, groq, cerebras, fireworks, together, deepinfra,
+                          nvidia, baseten, nebius, modal, venice, ollama-cloud,
+                          moonshot, minimax, zai, scaleway, ovhcloud, stackit,
+                          amazon-bedrock, azure or none (default; OPENAI_BASE_URL
+                          is forwarded only in unrestricted mode; offline and
+                          mirror modes forward no provider variable)
+  HULL_SLATE_AGENTS_DIR exactly 1 mounts ~/.agents read-only
+                          (default: not mounted)
+  HULL_SLATE_SYSTEM_CONFIG exactly 1 mounts /etc/opencode read-only
+                          (default: not mounted)
+
+Provider authentication: the unified opencode profile covers 32 fixed-host
+HTTPS providers compatible with hull-slate (see docs/providers.md). Store keys
+with `hull-slate auth login`, list variables in HULL_SLATE_ENV_VARS, or select
+one variable set with HULL_SLATE_PROVIDER.
+
+OPENCODE_CONFIG, OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_CONTENT,
+OPENCODE_CLI_CONFIG_CONTENT and OPENCODE_SERVER_PASSWORD are forwarded by name
+when set. Unrestricted sessions also forward OPENCODE_DISABLE_AUTOUPDATE,
+OPENCODE_DISABLE_MODELS_FETCH and OPENCODE_DISABLE_FREE_MODELS. Offline, mirror
+and provider sessions set OPENCODE_DISABLE_AUTOUPDATE and
+OPENCODE_DISABLE_MODELS_FETCH to 1; forwarded variables and settings cannot
+override them. Server-backed invocations receive --standalone automatically.

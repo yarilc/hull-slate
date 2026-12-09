@@ -145,7 +145,7 @@ class SessionHelper(unittest.TestCase):
         for name in ('session.py', 'revisions.py', 'agent_profile.py', 'agent_budgets.py', 'policy.py',
                      'mirror_policy.py', 'mirror_settings.py', 'proxy_hardening.py', 'platform_check.py',
                      'relay.py', 'mux.py', 'resolv.conf', 'qualification_proxy.py',
-                     'qualification_probe.py', 'qualification_runtime.py'):
+                     'qualification_probe.py', 'qualification_runtime.py', 'hull-fetch'):
             shutil.copyfile(NETWORK / name, self.install / 'network' / name)
         shutil.copyfile(ROOT / 'agent/profile.json', self.install / 'agent/profile.json')
         (self.install / 'network/control.py').write_text(FAKE_CONTROL)
@@ -266,7 +266,7 @@ class SessionHelper(unittest.TestCase):
     def test_prepare_outputs_guard_identity_and_probe_record(self):
         result = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.decode(), DIGEST + '\n')
+        self.assertEqual(result.stdout.decode(), DIGEST + '\n/opt/hull-egress/client\n')
         self.assertIn(b'Landlock ABI 3', result.stderr)
         self.assertEqual([call[:2] for call in self.calls()], [['control', 'preflight']])
         self.assertFalse(self.engine_calls())
@@ -278,7 +278,7 @@ class SessionHelper(unittest.TestCase):
         probe, writable = self.offline_fixture('isolated')
         result = self.prepare('offline', *probe, writable=writable)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.decode(), f'{DIGEST} {TOKEN} 1\n')
+        self.assertEqual(result.stdout.decode(), f'{DIGEST} {TOKEN} 1\n/opt/hull-egress/client\n')
         self.assertEqual([call[:2] for call in self.calls()],
                          [['control', 'preflight'], ['control', 'qualification-input']])
         for invalid in ('short 1', TOKEN + ' 2', TOKEN, ''):
@@ -302,7 +302,7 @@ class SessionHelper(unittest.TestCase):
                                 env=os.environ | self.env)
         caller.close()
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout.decode(), DIGEST + '\n')
+        self.assertEqual(result.stdout.decode(), DIGEST + '\n/opt/hull-egress/client\n')
         self.assertIn(b'Landlock ABI 3', peer.recv(65536))
         guard.write_text('#!/bin/sh\nexit 78\n')
         result = self.prepare()
@@ -879,17 +879,77 @@ class SessionHelper(unittest.TestCase):
             with self.subTest(mode=mode, probe=bool(extra)):
                 options, _, _ = self.agent_args(mode, *extra)
                 staged = self.staged(options)
+                # Client files form one read-only directory in the stage (project-egress-acl).
+                client = staged.pop('/opt/hull-egress/client', None)
+                if mode != 'offline':
+                    self.assertEqual(client, self.last_stage / 'client')
+                    self.assertEqual(sorted(path.name for path in client.iterdir()), ['acl-routes', 'hull-fetch'])
+                    self.assertEqual((client / 'hull-fetch').read_bytes(), (self.install / 'network/hull-fetch').read_bytes())
+                    self.assertEqual((client / 'hull-fetch').stat().st_mode & 0o777, 0o500)
+                    self.assertEqual((client / 'acl-routes').read_text(), '')
+                    self.assertEqual((client / 'acl-routes').stat().st_mode & 0o777, 0o400)
+                    staged_names = sorted([*(source.name for source in staged.values()), 'client'])
+                else:
+                    self.assertIsNone(client)
+                    staged_names = sorted(source.name for source in staged.values())
                 self.assertEqual(set(staged), set(expected))
                 for target, (name, mode_bits) in expected.items():
                     source = staged[target]
                     self.assertEqual(source.parent, self.last_stage)
                     self.assertEqual(source.read_bytes(), (self.install / 'network' / name).read_bytes())
                     self.assertEqual(source.stat().st_mode & 0o777, mode_bits)
-                self.assertEqual(sorted(path.name for path in self.last_stage.iterdir()),
-                                 sorted(source.name for source in staged.values()))
+                self.assertEqual(sorted(path.name for path in self.last_stage.iterdir()), staged_names)
                 self.assertFalse([value for value in options if str(self.install) in value])
                 self.assertFalse(any(value.endswith((':ro,z', ':rw,z', ':rw,Z')) for value in options))
         self.assertFalse(self.calls())
+
+    def test_acl_snapshot_reaches_the_proxy_read_only(self):
+        self.acl_session()
+        result = self.helper('start', *self.network(), '--mode', 'mirror', '--proxy-image', 'd' * 64,
+                             '--runtime', str(self.runtime), '--session', str(self.session),
+                             '--guard-digest', DIGEST, env=self.ready_env(), text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        control = [call for call in self.calls() if call[:2] == ['control', 'snapshot']][0]
+        self.assertEqual(control[control.index('--acl-config') + 1], str(self.session / 'acl.json'))
+        self.assertGreater(control.index('--acl-config'), control.index('--mirror-config'))
+        create = next(call for call in self.engine_calls() if call[0] == 'create')
+        volumes = [create[i + 1] for i, value in enumerate(create) if value == '--volume']
+        # The proxy reads the validated copy under its read-only /config; only its logs are writable.
+        self.assertIn(f'{self.session}/config:/config:ro', volumes)
+        self.assertEqual([volume for volume in volumes if volume.endswith(':rw')],
+                         [f'{self.session}/transport:/transport:rw', f'{self.session}/logs:/logs:rw'])
+
+    def acl_session(self):
+        sys.path.insert(0, str(NETWORK))
+        import mirror_policy
+        (self.session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+        acls = [mirror_policy.acl_entry('github.com/octo-org/docs-site'),
+                mirror_policy.acl_entry('https://docs.test:8443/v2/')]
+        (self.session / 'acl.json').write_text(json.dumps({'schema': 1, 'acls': acls}))
+        return acls
+
+    def test_acl_routes_reach_the_agent_only_as_a_read_only_client_file(self):
+        acls = self.acl_session()
+        for mode in ('mirror', 'provider'):
+            with self.subTest(mode=mode):
+                options, _, _ = self.agent_args(mode)
+                client = self.last_stage / 'client'
+                self.assertEqual((client / 'acl-routes').read_text(),
+                                 'raw.githubusercontent.com 443 /octo-org/docs-site/\n'
+                                 'github.com 443 /octo-org/docs-site/archive/\n'
+                                 'codeload.github.com 443 /octo-org/docs-site/\n'
+                                 'docs.test 8443 /v2/\n')
+                volumes = [options[i + 1] for i, value in enumerate(options) if value == '--volume']
+                self.assertIn(f'{client}:/opt/hull-egress/client:ro,Z', volumes)
+                # No ACL input, store or snapshot is mounted, let alone writable, in the agent.
+                self.assertFalse([volume for volume in volumes if 'acl' in volume.rsplit(':', 2)[0].lower()
+                                  or str(self.session) + '/' in volume and 'transport' not in volume])
+                self.assertFalse([volume for volume in volumes if volume.rsplit(':', 1)[-1].startswith('rw')])
+        (self.session / 'acl.json').write_text(json.dumps({'schema': 1, 'acls': [dict(acls[0], routes=[])]}))
+        result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'mirror',
+                             '--session', str(self.session), '--stage', str(self.stage()),
+                             '--guard-digest', self.guard_digest(), '--', '/bin/true')
+        self.assertNotEqual(result.returncode, 0)
 
     def test_sessions_refuse_a_guard_changed_after_preflight(self):
         stage = self.stage()

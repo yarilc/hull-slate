@@ -179,6 +179,44 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(manifest['session'], session.name)
             # The agent mounts the protected network/resolv.conf; no per-session copy.
             self.assertEqual(sorted(path.name for path in session.iterdir()), ['config', 'logs', 'transport'])
+            # Project ACLs ride on the mirror snapshot: a validated, read-only copy
+            # bound into the manifest and the policy identity (project-egress-acl).
+            import mirror_policy
+            acl_session = runtime / 'session-acl'
+            acl_session.mkdir(mode=0o700)
+            (acl_session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+            acls = {'schema': 1, 'acls': [mirror_policy.acl_entry('https://docs.test/v2/')]}
+            (acl_session / 'acl.json').write_text(json.dumps(acls))
+            mirror_command = [sys.executable, '-I', str(install / 'network/control.py'), 'snapshot',
+                              '--installation', str(install), '--writable', str(workspace), '--mode', 'mirror',
+                              '--proxy-image', 'sha256:' + 'a' * 64, '--runtime', str(runtime),
+                              '--session', str(acl_session), '--mirror-config', str(acl_session / 'mirror.json'),
+                              '--acl-config', str(acl_session / 'acl.json')]
+            result = subprocess.run(mirror_command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            copied = (acl_session / 'config/acl.json').read_bytes()
+            self.assertEqual((acl_session / 'config/acl.json').stat().st_mode & 0o777, 0o400)
+            acl_manifest = json.loads((acl_session / 'config/manifest.json').read_text())
+            self.assertEqual(acl_manifest['acl'], hashlib.sha256(copied).hexdigest())
+            self.assertTrue(result.stdout.rstrip().endswith(' acl=' + acl_manifest['acl']), result.stdout)
+            widened = {'schema': 1, 'acls': [dict(acls['acls'][0], routes=[
+                {'host': 'docs.test', 'port': 443, 'prefix': '/'}])]}
+            for name, content, extra in (('session-widened', widened, ()),
+                                         ('session-no-mirror', acls, ('--mirror-config',))):
+                with self.subTest(case=name):
+                    other = runtime / name
+                    other.mkdir(mode=0o700)
+                    (other / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+                    (other / 'acl.json').write_text(json.dumps(content))
+                    command_copy = [str(other / Path(item).name) if item.startswith(str(acl_session) + '/') else
+                                    str(other) if item == str(acl_session) else item for item in
+                                    (str(part) for part in mirror_command)]
+                    if extra:
+                        index = command_copy.index('--mirror-config')
+                        del command_copy[index:index + 2]
+                    rejected = subprocess.run(command_copy, capture_output=True, text=True)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertFalse((other / 'config/acl.json').exists())
             preflight = command.copy()
             preflight[3] = 'preflight'
             for target in ('/', '/tmp', '/tmp/child', '/run/nested', '/var/tmp/child'):
@@ -224,18 +262,20 @@ class PolicyTests(unittest.TestCase):
             file.write_text('{"schema_version":1,"schema_version":2}')
             with self.assertRaises(policy.PolicyError):
                 policy.load(file)
-            audit = proxy.Audit(Path(directory) / 'audit.jsonl', 'synthetic-session')
+            audit = proxy.Traffic(Path(directory), 'synthetic-session')
             secret_request = b'CONNECT user:secret@allowed.test:443 HTTP/1.1\r\nAuthorization: secret\r\n\r\n'
             with self.assertRaises(proxy.Rejected) as caught:
                 proxy.authority(secret_request)
-            audit.record(caught.exception.reason, caught.exception.host, caught.exception.port)
-            entry = audit.path.read_text()
-            self.assertNotIn('secret', entry)
-            self.assertNotIn('Authorization', entry)
-            self.assertEqual(audit.path.stat().st_mode & 0o777, 0o600)
-            audit.size_limit = 1
-            audit.record('second-record')
-            self.assertEqual(audit.path.read_text(), entry)
+            audit.denied('connect', caught.exception.reason, caught.exception.host, caught.exception.port)
+            for path in (audit.denials, audit.path):
+                entry = path.read_text()
+                self.assertNotIn('secret', entry)
+                self.assertNotIn('Authorization', entry)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            entry = audit.denials.read_text()
+            with patch.object(proxy, 'DENIAL_LIMIT', 1):
+                audit.record('second-record')
+            self.assertEqual(audit.denials.read_text(), entry)
 
 
 class AsyncProxyTests(unittest.IsolatedAsyncioTestCase):

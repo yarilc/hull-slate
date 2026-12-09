@@ -16,7 +16,7 @@ AGENT_COMMAND=fixture
 AGENT_EXEC=/usr/local/bin/fixture
 AGENT_CONFIG_DIR_ENV=FIXTURE_CONFIG_DIR
 AGENT_CONFIG_HOME=.fixture
-AGENT_SHARED_DIRS=(.config/openspec)
+AGENT_SHARED_DIRS=(.config/fixture-shared)
 AGENT_PRIVATE_SHARED_DIRS=0
 AGENT_APPROVAL_BYPASS_ENV=FIXTURE_AGENT_YOLO
 AGENT_EXEC_TMP=1
@@ -36,10 +36,6 @@ fixture_record() {
 }
 fixture_fail() { [[ " ${FIXTURE_HOOK_FAIL:-} " != *" $1 "* ]]; }
 
-agent_help() {
-    fixture_record agent_help
-    printf '  FIXTURE_AGENT_EXTRA  fixture agent variable read only by its hooks\n'
-}
 agent_validate() {
     fixture_record agent_validate "$@"
     fixture_fail agent_validate

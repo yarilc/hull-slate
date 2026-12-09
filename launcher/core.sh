@@ -55,182 +55,18 @@ capture_response() {
     fi
 }
 
-usage() {
-    # Builtins only: help works without sed or any other host tool.
-    local text
-    IFS= read -r -d '' text <<'EOF' || true
-Usage: @WRAPPER@ [container option] [arguments...]
-
-Runs @DISPLAY@ (@COMMAND@) in a read-only Podman container. The current
-directory (or its parent with --hull-git-worktree) and the @DISPLAY@
-configuration and shared directories are mounted read/write. Sessions default
-to @DEFAULT_MODE@ mode.
-
-Container options:
-  --hull-setup      prepare a user installation with a short questionnaire
-  --hull-advanced-setup
-                         configure networking, paths and other installation options
-  --hull-qualify    run fixed qualification controls for diagnostics or manual preparation
-  --hull-build      build or refresh the container image; without other
-                         arguments it builds and exits
-  --hull-shell      start a Bash shell instead of @COMMAND@ (always Bash
-                         when @COMMAND@ is the shell)
-  --hull-git-worktree mount the parent of the current directory read/write
-                         for Git worktrees; the container starts in the current directory
-  --hull-toolchain  manage the shared read-only toolchain library; must be first:
-                         add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>];
-                         add pulls pinned images and downloads pinned archives itself
-  --hull-mirror     manage dependency mirror profiles; must be first:
-                         add <profile.json> | list | remove <name> | verify [<name>]
-  --hull-version    show the product version and exit
-  --hull-help       show this wrapper help
-
-All other arguments are passed to @COMMAND@ (or to Bash in shell mode) unchanged.
-
-Environment:
-@NETWORK_HELP@  @P@_MAINTENANCE authorize image preparation only with exact value 1
-  @P@_IMAGE  image name (default: @IMAGE@:latest)
-  @CONFIG_ENV@ configuration directory (default: ~/@CONFIG_HOME@)
-  @P@_STATE_DIR optional isolated home; unset keeps shared configuration
-                           (must not be, contain or lie inside the workspace)
-  @P@_TRUST_HOST_CA  trust a host CA bundle: 1, true, or yes (default: disabled)
-  @P@_CA_BUNDLE      CA bundle file to trust (default: first of
-                                   /etc/ssl/certs/ca-certificates.crt and
-                                   /etc/pki/tls/certs/ca-bundle.crt)
-  @P@_MEMORY_LIMIT   shell memory, integer with k/m/g unit (default: 6g)
-  @P@_CPU_LIMIT      shell CPUs, up to 3 decimals (default: 4)
-  @P@_PIDS_LIMIT     shell process limit (default: 1024)
-                                   Budgets cannot be disabled; managed launches use
-                                   the values saved by setup unless exported
-  @P@_RUN_TIMEOUT    container lifetime in whole seconds
-                                   (default: 0, disabled by default)
-  @P@_ALLOW_UNSAFE_WORKSPACE  exact 1 permits a refused sensitive
-                                   workspace with a warning (default: disabled)
-  @P@_TOOLCHAINS     0, false, or no omits the read-only /toolchains
-                                   library mount (default: mounted)
-  @P@_TOOLCHAINS_DIR toolchain library shared by the wrappers (default:
-                                   ${XDG_DATA_HOME:-~/.local/share}/hull-toolchains)
-  @P@_ENV_VARS       whitespace-separated host variable names to forward by
-                                   name, never by value; an invalid name stops
-                                   the launch and reserved names are skipped
-  @P@_READONLY_STATE 1, true, or yes mounts the existing configuration and
-                                   shared directories read-only (default: disabled)
-@PROVIDER_HELP@@AGENT_HELP@
-Restricted use needs a protected installation: new users first run
-  bash ./@WRAPPER@ --hull-setup
-and then use the managed launch command printed by setup from a workspace. A
-restricted launch, including the default mode, from a location without a
-protected installation stops with this guidance before engine queries or state
-creation.
-Direct use from a checkout needs explicit unrestricted networking, for example:
-  @P@_NETWORK=unrestricted bash ./@WRAPPER@
-  @P@_NETWORK=unrestricted @P@_MAINTENANCE=1 bash ./@WRAPPER@ --hull-build
-Offline sessions have no external network. Restricted failures never retry
-unrestricted.
-
-Configured launch requires a verified Linux rootless engine, locally or via an explicit
-same-host Unix CONTAINER_HOST with an absolute socket pathname beyond /.
-Named connections and TCP/SSH are unsupported.
-Host Podman delegation was removed: @P@_PODMAN=1 stops startup. Worktree mode
-exposes the entire parent read/write.
-State directories must belong to the caller and deny group/other access.
-Unset @CONFIG_ENV@ when selecting an isolated home; no state is imported.
-Temporary /tmp, /run and /var/tmp mounts, and the ephemeral home of sessions
-without a writable isolated home, are limited to 512/32/512/512 MiB and noexec;
-a profile may allow execution in /tmp and the home for native runtime parts.
-Host GNU timeout is required. Shutdown is bounded to 20 seconds, with at most
-5 seconds for graceful exit before forced owned-container removal. Cleanup
-failures are reported without changing the session or first signal status.
-Engine verification replies must contain one record, with no terminator or a
-single final LF; extra blank or nonblank records stop startup before builds.
-The macOS entry reads @P@_MACOS_MACHINE for the local machine name (default:
-hull) and @P@_MACOS_INSTALL_DIR for the absolute guest installation directory.
-Network restriction requires a protected
-installation outside writable workspace/state trees and host Python 3. Eligible
-Linux/WSL2 x86_64 and Apple Silicon Podman Machine Linux aarch64 installations
-require a same-host Unix rootless Netavark service, Podman >= 4.9, standard OCI
-seccomp, a matching native guard and usable Landlock ABI >= 3.
-Unsupported setups fail closed. Image pulls/build RUN steps remain outside
-runtime filtering and require separate maintenance authorization.
-Restricted startup requires a protected static guard and SHA-256 manifest in
-network/bin plus a current protected local qualification report. Managed launches
-qualify automatically when needed, including after a reboot. Direct use of a
-manually prepared installation requires --hull-qualify. Kernel/server
-exact pins and upper bounds do not determine support. SELinux/AppArmor remains
-active when enabled; compatibility is not guaranteed and denials stop startup.
-The guard adds
-unprivileged Landlock and restrictive seccomp, preserving the OCI profile.
-New Unix services are unavailable; fixed-peer pairs may have private inert names.
-See network/README.md for packaging and docs/validation.md for measured evidence.
-Every session container, in all network modes, drops all
-capabilities, enables no-new-privileges and receives the memory, CPU and process
-budgets whose cgroup v2 controller the rootless engine delegates (only with the
-systemd cgroup manager; cgroupfs delegates none); a budget whose controller is
-not delegated is not enforced and a notice names why. Without pids, the
-process budget falls back to a per-session process rlimit, set by the session's
-first process, when the engine kernel is Linux 5.14 or later. Memory and
-CPU have no fallback. The created configuration is checked before the session
-starts; a delegated limit or fallback that is ignored stops startup. Without
-memory or process budgets a session can exhaust host memory or processes for
-your user.
-Budgets and tmpfs sizes do not limit workspace or state storage growth.
-The workspace mount (the parent in worktree mode) must not be /, your home,
-/home, /root, /etc, /usr, /var, /bin, /sbin, /lib, /lib64, /boot, /opt, /srv,
-/mnt, /media, /proc, /sys, /dev, /run, /tmp or a WSL drive root such as /mnt/c.
-On a drive mount it must not be Users, a profile Users/<name>, its Documents,
-OneDrive or OneDrive/Documents, anything in its AppData, Windows, Program Files,
-Program Files (x86) or ProgramData, in any letter case.
-A reached lifetime limit is reported; the exit status is preserved.
-Qualification is credential-free, uses disposable fixed controls and never grants
-image maintenance or forwards a command. ABI queries alone do not qualify an
-installation. Changed boot, engine/backend/security, code/images, policy/profile,
-CA trust or hardening, including budgets and lifetime, invalidates evidence.
-Unknown active LSM policy identity requires the gate each launch.
-Locally-qualified installations are visibly distinguished from exact
-release-measured acceptance records.
-EOF
-    local network provider='' item hosts agent_text=''
-    if ((${#AGENT_CREDENTIALS[@]})); then
-        network="  @P@_NETWORK offline, mirror, provider (default when unset or empty), or
-                           unrestricted
-"
-        provider="  @P@_NETWORK_PROFILE protected provider policy profile name
-  @P@_NETWORK_POLICY  absolute operator policy JSON path
-  @P@_NETWORK_RUNTIME_DIR private native directory at its host path
-  @P@_EGRESS_IMAGE    immutable proxy image ID or registry digest
-
-Provider mode connects the harness to approved hosts for remote inference.
-Offline and mirror modes cannot reach a hosted model. Allowed hosts:
-"
-        for item in "${AGENT_POLICY_HOSTS[@]}"; do
-            hosts=${item#*=}
-            provider+="  ${item%%=*}: ${hosts// /, }
-"
-        done
-    else
-        network="  @P@_NETWORK offline (default when unset or empty), mirror or unrestricted;
-                           provider is unavailable: the profile declares no
-                           authentication method
-"
-    fi
-    if declare -F agent_help >/dev/null; then
-        agent_text=$(agent_help) || die 'hook agent_help failed'
-        agent_text+=$'\n'
-    fi
-    text=${text//@NETWORK_HELP@/$network}
-    text=${text//@PROVIDER_HELP@/$provider}
-    text=${text//@AGENT_HELP@/$agent_text}
-    text=${text//@P@/$P}
-    text=${text//@WRAPPER@/$AGENT_WRAPPER}
-    text=${text//@IMAGE@/$AGENT_IMAGE}
-    text=${text//@CONFIG_HOME@/$AGENT_CONFIG_HOME}
-    text=${text//@CONFIG_ENV@/$AGENT_CONFIG_DIR_ENV}
-    text=${text//@DISPLAY@/$AGENT_DISPLAY_NAME}
-    text=${text//@COMMAND@/$AGENT_COMMAND}
-    text=${text//@DEFAULT_MODE@/$(default_mode)}
+# Print a rendered help file of the checkout or installed copy with shell
+# builtins only: help works without sed, readlink, Python, Podman or timeout.
+print_help() {
+    local file text
+    # shellcheck disable=SC2154 # wrapper_dir is set by the entry script.
+    file=$wrapper_dir/help/$1.txt
+    [[ -f "$file" && -r "$file" ]] || die "help file missing: $file; reinstall or run setup"
+    IFS= read -r -d '' text < "$file" || true
     printf '%s' "$text"
-    printf '\nMirror access uses confined HTTP and verified upstream HTTPS. Approved upstreams see allowed request paths and timing.\n'
 }
+
+usage() { print_help main; }
 
 # A profile with authentication methods defaults to provider mode (U1); the
 # shell reference, without methods, to offline.
@@ -263,6 +99,16 @@ core_arguments() {
     for arg in "$@"; do
         [[ "$arg" != --hull-version ]] || { show_version; exit 0; }
     done
+    # Detailed help of a management command: exactly `help` or `--help` after it,
+    # served from the rendered file before any prerequisite (Python included).
+    if [[ $# == 2 && ( "$2" == help || "$2" == --help ) ]]; then
+        case "$1" in
+            --hull-toolchain) print_help toolchain; exit 0 ;;
+            --hull-mirror) print_help mirror; exit 0 ;;
+            --hull-acl) print_help acl; exit 0 ;;
+            --hull-netlog) print_help netlog; exit 0 ;;
+        esac
+    fi
     for arg in "$@"; do
         if [[ "$arg" == --hull-setup || "$arg" == --hull-advanced-setup ]]; then
             [[ $# == 1 ]] || die "$arg must be used alone"
@@ -274,7 +120,7 @@ core_arguments() {
     done
     # Toolchain management runs on the host and never starts a session.
     if [[ "${1:-}" == --hull-toolchain ]]; then
-        [[ "${2:-}" != launch-env ]] || die 'usage: --hull-toolchain add <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>]'
+        [[ "${2:-}" != launch-env ]] || die 'usage: --hull-toolchain add <recipe.json> | check <recipe.json> | list | remove <name> | verify [<name>] | restore [<name>] | help'
         command -v python3 >/dev/null || die 'host Python 3 is required for the toolchain library'
         exec python3 -I "$wrapper_dir/setup/toolchains.py" "${@:2}"
     fi
@@ -282,6 +128,15 @@ core_arguments() {
         [[ "${2:-}" != snapshot ]] || die 'use --hull-mirror add, list, remove, or verify'
         command -v python3 >/dev/null || die 'host Python 3 is required for the mirror profile library'
         exec python3 -I "$wrapper_dir/setup/mirrors.py" "${@:2}"
+    fi
+    if [[ "${1:-}" == --hull-acl ]]; then
+        [[ "${2:-}" != snapshot && "${2:-}" != count ]] || die 'use --hull-acl add, list, or remove'
+        command -v python3 >/dev/null || die 'host Python 3 is required for project ACLs'
+        exec python3 -I "$wrapper_dir/setup/acl.py" "${@:2}"
+    fi
+    if [[ "${1:-}" == --hull-netlog ]]; then
+        command -v python3 >/dev/null || die 'host Python 3 is required for the traffic log'
+        exec python3 -I "$wrapper_dir/setup/netlog.py" show "${@:2}"
     fi
     for arg in "$@"; do
         if [[ "$arg" == --hull-qualify ]]; then
@@ -310,6 +165,8 @@ core_arguments() {
             --hull-git-worktree) git_worktree=1 ;;
             --hull-toolchain) die '--hull-toolchain must be the first argument' ;;
             --hull-mirror) die '--hull-mirror must be the first argument' ;;
+            --hull-acl) die '--hull-acl must be the first argument' ;;
+            --hull-netlog) die '--hull-netlog must be the first argument' ;;
             *) args+=("$arg") ;;
         esac
     done
@@ -727,6 +584,8 @@ core_engine_session() {
 # mounted with a fixed context= option (such as a Podman machine's host share).
 # Launches label only directories they create; setup labels the others.
 CONTAINER_FILE_TYPE=container_file_t
+# Host area of toolchain state below the shared-directory base (setup/toolchains.py STATE_AREA).
+TOOLCHAIN_STATE_AREA=.config/hull-toolchain-state
 container_accessible() {
     local context options
     context=$(stat -c '%C' -- "$1" 2>/dev/null) || context=''
@@ -1129,6 +988,90 @@ core_agent_mounts() {
     done
 }
 
+# Toolchain state (toolchain-state): the home paths that installed toolchains
+# declare. Every path is checked against this launch's configuration directory,
+# shared directories and agent_mounts destinations first; one conflict stops the
+# launch, naming them all, before any toolchain state directory is created.
+# Shared state then mounts one private host directory per path at its native
+# home path; isolated state persists the paths in the isolated home; read-only
+# state mounts the existing directories read-only.
+toolchain_state_source() {
+    local name=$1 relative=$2 base
+    if [[ -n "$state_dir" ]]; then
+        printf '%s\n' "$state_dir/$relative"
+        return
+    fi
+    base=$HOME
+    [[ -z "${WRAPPER_HOST_SANDBOX_DIR:-}" ]] || base=$WRAPPER_HOST_SANDBOX_DIR/shared
+    printf '%s\n' "$base/$TOOLCHAIN_STATE_AREA/$name/$relative"
+}
+
+core_toolchain_state() {
+    local index name version recipe relative target source path check part reserved_index conflicts='' count=0
+    local -a reserved=("$AGENT_HOME/$AGENT_CONFIG_HOME") owners=("the configuration directory of $AGENT_NAME")
+    ((${#toolchain_state[@]})) || return 0
+    for relative in "${AGENT_SHARED_DIRS[@]}"; do
+        reserved+=("$AGENT_HOME/$relative")
+        owners+=("a shared directory of $AGENT_NAME")
+    done
+    for target in "${agent_mount_targets[@]}"; do
+        reserved+=("$target")
+        owners+=("a mount that $AGENT_NAME adds for this launch (agent_mounts)")
+    done
+    for ((index=0; index<${#toolchain_state[@]}; index+=4)); do
+        name=${toolchain_state[index]} version=${toolchain_state[index+1]}
+        recipe=${toolchain_state[index+2]} relative=${toolchain_state[index+3]}
+        target=$AGENT_HOME/$relative
+        for ((reserved_index=0; reserved_index<${#reserved[@]}; reserved_index++)); do
+            [[ "$target/" == "${reserved[reserved_index]}/"* || "${reserved[reserved_index]}/" == "$target/"* ]] \
+                || continue
+            count=$((count + 1))
+            source=$(toolchain_state_source "$name" "$relative")
+            printf -v conflicts '%s\n  - toolchain %s %s (recipe: %s) declares state %s\n    it overlaps %s, %s\n    host path: %s\n    container path: %s' \
+                "$conflicts" "$name" "$version" "$recipe" "$relative" "${reserved[reserved_index]}" \
+                "${owners[reserved_index]}" "$source" "$target"
+        done
+    done
+    if ((count)); then
+        die "toolchain state conflicts with this wrapper's own paths ($count found); the session was not started:$conflicts
+A toolchain must never share a home path with the wrapper's configuration, shared directories or mounts: one mount would hide the other, and the toolchain would read or change wrapper state.
+Remedies: fix the state paths in the recipe, validate it with --hull-toolchain check <recipe.json> and add it again with --hull-toolchain add <recipe.json>; or remove the toolchain with --hull-toolchain remove <name>; or start without the library with ${P}_TOOLCHAINS=0.
+See docs/toolchains.md, section Toolchain state conflicts (#toolchain-state-conflicts)."
+    fi
+    for ((index=0; index<${#toolchain_state[@]}; index+=4)); do
+        name=${toolchain_state[index]} relative=${toolchain_state[index+3]}
+        source=$(toolchain_state_source "$name" "$relative")
+        if [[ -n "$state_dir" ]]; then
+            # The isolated containment check of configuration children (M4).
+            path=$(readlink -m -- "$source")
+            [[ "$path" == "$(readlink -m -- "$state_dir")/"* ]] \
+                || die "isolated toolchain state escapes state home: $source"
+            ((readonly_state)) || continue
+        fi
+        if ((readonly_state)); then
+            # Optional tool data: a missing directory is skipped, never created.
+            [[ -d "$source" ]] || continue
+            path=$(resolve_state_directory "$source")
+            require_container_label "$path" 'toolchain state directory'
+            state_mounts+=(--volume "$path:$AGENT_HOME/$relative:ro")
+            continue
+        fi
+        # No component below the shared base may be a symbolic link.
+        check=${source%%/"$TOOLCHAIN_STATE_AREA"/*}
+        for part in ${TOOLCHAIN_STATE_AREA//\// } "$name" ${relative//\// }; do
+            check=$check/$part
+            [[ ! -L "$check" ]] || die "toolchain state directory must not be a symbolic link: $check"
+        done
+        create_private_directory "$source"
+        path=$(resolve_state_directory "$source")
+        private_directory "$path" "$source"
+        private_directory "${source%%/"$TOOLCHAIN_STATE_AREA"/*}/$TOOLCHAIN_STATE_AREA"
+        require_container_label "$path" 'toolchain state directory'
+        state_mounts+=(--volume "$path:$AGENT_HOME/$relative:rw")
+        writable_state+=("$path")
+    done
+}
+
 # Names the core sets itself; neither agent_environment nor <P>_ENV_VARS may.
 core_set_names() {
     printf '%s\n' HOME USER TERM COLORTERM LANG LC_ALL EDITOR VISUAL PATH CONTAINER_HOST DOCKER_HOST CONTAINER_NAME \
@@ -1273,7 +1216,7 @@ core_mounts_image() {
     # below its shared or read-only state directories (U7).
     home_mount=()
     if [[ -z "$state_dir" ]] || ((readonly_state)); then
-        home_mount=(--tmpfs "$AGENT_HOME:rw,nosuid,nodev,$temporary_exec,size=512m,mode=1777")
+        home_mount=(--tmpfs "$AGENT_HOME:rw,nosuid,nodev,$temporary_exec,notmpcopyup,size=512m,mode=1777")
     fi
     core_agent_mounts
     # The operator's toolchain library is mounted read-only; the shared module
@@ -1283,6 +1226,7 @@ core_mounts_image() {
     toolchain_path=''
     toolchain_env=()
     toolchain_registries=()
+    toolchain_state=()
     engine_store=''
     if ((toolchains_enabled && ! qualification_probe)); then
         command -v python3 >/dev/null \
@@ -1295,19 +1239,25 @@ core_mounts_image() {
         ((container_labels == 0)) || toolchain_avoid+=(--selinux)
         toolchain_output=$(python3 -I "$script_dir/setup/toolchains.py" launch-env "${toolchain_avoid[@]}") \
             || die "toolchain library check failed; set ${P}_TOOLCHAINS=0 to start without it"
-        while IFS=$'\t' read -r toolchain_kind toolchain_first toolchain_second; do
+        while IFS=$'\t' read -r toolchain_kind toolchain_first toolchain_second toolchain_third toolchain_fourth; do
             case "$toolchain_kind" in
                 library) toolchain_library=$toolchain_first ;;
                 path) toolchain_path+=":$toolchain_first" ;;
                 env) toolchain_env+=(--env "$toolchain_first=$toolchain_second") ;;
                 registry) toolchain_registries+=(--toolchain "$toolchain_first") ;;
                 store) engine_store=$toolchain_first ;;
+                state)
+                    # name, version, recipe, home-relative path (validated by the module).
+                    [[ "$toolchain_fourth" =~ ^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)+$ \
+                        && "$toolchain_third" == /* ]] || die 'unexpected toolchain library output'
+                    toolchain_state+=("$toolchain_first" "$toolchain_second" "$toolchain_third" "$toolchain_fourth") ;;
                 *) die 'unexpected toolchain library output' ;;
             esac
         done <<<"$toolchain_output"
         [[ "$toolchain_library" == /* ]] || die 'toolchain library check returned no library'
         require_container_label "$toolchain_library" 'toolchain library' ", or set ${P}_TOOLCHAINS=0"
     fi
+    core_toolchain_state
     # A library with images gives the session a private container engine
     # (session-container-engine); its image is named after the agent image.
     engine_image_name=''
@@ -1353,7 +1303,11 @@ core_mounts_image() {
         fi
         # shellcheck disable=SC2154 # set by capture_response
         prepared=$(printf '%s' "$network_platform" | "${session_helper[@]}" prepare "${network_inputs[@]}" "${prepare_inputs[@]}")
-        read -r guard_digest qualification_token qualification_tls <<< "$prepared"
+        { read -r guard_digest qualification_token qualification_tls; read -r client_dir || client_dir=''; } <<< "$prepared"
+        # Mirror-enabled sessions mount the client files, hull-fetch included, in
+        # the helper's client directory; it follows the image PATH like toolchain entries.
+        [[ "$client_dir" == /* ]] || die 'the session helper returned no client directory'
+        ((egress_enabled == 0 || qualification_probe)) || toolchain_path+=:$client_dir
         if ((qualification_probe)); then
             qualification_inputs=(--probe --token "$qualification_token" --workspace "$workspace"
                 --qualification-input "${cfg_QUALIFICATION_INPUT:-}")
@@ -1484,6 +1438,7 @@ session_start_pid=''
 owned_collision=0
 cid_value=
 qualification_check_pid=''
+netlog_enabled=0
 
 cleanup_warning() {
     local proxy_id=unknown
@@ -1607,6 +1562,17 @@ creation_lookup() {
     return "$lookup_status"
 }
 
+# Moves the session traffic log into the project's retained logs within the
+# shutdown budget. A failure only warns: the session status is kept.
+retain_traffic_log() {
+    local remaining=$((shutdown_deadline - SECONDS - 1))
+    if ((remaining >= 1)) && timeout --kill-after=1 "$remaining" python3 -I "$script_dir/setup/netlog.py" retain \
+            --runtime "$cfg_NETWORK_RUNTIME_DIR" --project "$workspace" --session "$session_dir"; then
+        return 0
+    fi
+    printf '%s: warning: the session traffic log was not retained\n' "$AGENT_NAME" >&2
+}
+
 # shellcheck disable=SC2329 # Invoked by EXIT and signal traps.
 shutdown() {
     local primary_status=$1 signal=${2:-} graceful_until diagnostics_until
@@ -1671,6 +1637,7 @@ shutdown() {
             "${session_helper[@]}" stop --session "$session_dir" --deadline "$((shutdown_deadline - SECONDS))" \
                 --container "${container_id:-unknown}" || true
         fi
+        ((netlog_enabled == 0)) || retain_traffic_log
         rm -rf -- "$session_dir"
         [[ -z "$release_stage" ]] || rm -rf -- "$release_stage"
     fi
@@ -1902,6 +1869,23 @@ core_engine_start() {
     container_args+=(--network "container:$engine_id" --volume "$session_dir/hosts:/etc/hosts:ro")
 }
 
+# An offline session has no external channel, so project ACLs stay inactive;
+# one notice names how many and the mode that enables them. A store that
+# cannot be read only warns here: offline sessions never use it.
+core_inactive_acl_notice() {
+    local acl_writable=(--writable "$workspace_mount") core_path acl_count
+    for core_path in "${writable_state[@]}"; do
+        acl_writable+=(--writable "$core_path")
+    done
+    if ! acl_count=$(python3 -I "$script_dir/setup/acl.py" count --project "$workspace" "${acl_writable[@]}"); then
+        printf '%s: warning: project ACLs could not be checked; they are inactive in offline mode\n' "$AGENT_NAME" >&2
+        return 0
+    fi
+    [[ "$acl_count" =~ ^[0-9]+$ ]] || return 0
+    ((acl_count == 0)) || printf '%s: notice: %s project ACL%s inactive in offline mode; set %s_NETWORK=mirror to use them\n' \
+        "$AGENT_NAME" "$acl_count" "$( ((acl_count == 1)) && printf ' is' || printf 's are')" "$P" >&2
+}
+
 # Phases 6-7: session directory, qualification check, creation, budget
 # verification, start and lifetime notice; shutdown runs from the traps.
 core_create_start() {
@@ -1931,6 +1915,9 @@ core_create_start() {
     fi
     session_token=${session_dir##*/}
     printf '%s: network mode=%s\n' "$AGENT_NAME" "$network_mode" >&2
+    if [[ "$network_mode" == offline ]] && ((qualification_probe == 0)); then
+        core_inactive_acl_notice
+    fi
     if [[ "$network_mode" != unrestricted ]] && ((qualification_probe == 0)); then
         # A session with a container engine also needs the engine's qualification.
         qualification_check=(check)
@@ -1958,6 +1945,16 @@ core_create_start() {
             done
             python3 -I "$script_dir/setup/mirrors.py" snapshot "${mirror_selection[@]}" "${toolchain_registries[@]}" \
                 >"$session_dir/mirror.json"
+            # Project ACLs ride on the mirror: a launch snapshot, announced after
+            # the mirror profiles; later --hull-acl changes reach the next launch.
+            python3 -I "$script_dir/setup/acl.py" snapshot --project "$workspace" "${mirror_selection[@]:2}" \
+                >"$session_dir/acl.json"
+            # The traffic log of a running session is found through a private
+            # pointer; shutdown retains the log even when the pointer failed.
+            netlog_enabled=1
+            python3 -I "$script_dir/setup/netlog.py" activate --runtime "$cfg_NETWORK_RUNTIME_DIR" \
+                --project "$workspace" --session "$session_dir" \
+                || printf '%s: warning: --hull-netlog cannot follow this session\n' "$AGENT_NAME" >&2
         fi
         # The helper starts the session's proxy in its own process group.
         "${session_helper[@]}" start --mode "$network_mode" "${network_inputs[@]}" "${qualification_inputs[@]}" --session "$session_dir" \

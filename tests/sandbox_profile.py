@@ -50,7 +50,10 @@ def fixture_root(fixture=AGENT_FIXTURE, parent=None):
     for name in ('network', 'setup', 'tests', 'launcher'):
         if (REAL_ROOT / name).is_dir():
             shutil.copytree(REAL_ROOT / name, root / name, ignore=SKIPPED)
-    shutil.copytree(fixture, root / 'agent')
+    # The fixture's rendered help (tests/test_render_docs.py keeps it current) is
+    # the per-wrapper `help/` of the root, as the renderer writes it for a wrapper.
+    shutil.copytree(fixture, root / 'agent', ignore=shutil.ignore_patterns('help'))
+    shutil.copytree(fixture / 'help', root / 'help')
     for name in ('Containerfile', '.containerignore', 'VERSION'):
         if (REAL_ROOT / name).exists():
             shutil.copyfile(REAL_ROOT / name, root / name)

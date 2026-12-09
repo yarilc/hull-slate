@@ -442,7 +442,7 @@ grep '^Max processes' /proc/self/limits
 
     def test_tools_without_capabilities(self):
         result=self.shell('''git init -q repo && git -C repo -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x
-openspec --version >/dev/null
+! command -v openspec >/dev/null
 bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true && echo BWRAP_OK
 ''')
         self.assert_success(result)

@@ -12,7 +12,7 @@ from typing import Optional
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree
 
-from mirror_policy import SEGMENT, is_name
+from mirror_policy import SEGMENT, acl_authority, acl_match, acl_origin, acl_path, is_name
 from policy import PolicyError, resolved_addresses, revision
 import mirror_metadata
 
@@ -331,6 +331,67 @@ def split_rpm_route(name, identity, upstream, parts):
     raise Rejected('rpm-prefix-denied')
 
 
+ACL_PREFIX = '/acl/'
+
+
+def acl_upstream(host, port, entry, acls):
+    """A generic web origin of one active ACL; ``acls`` bounds its redirects."""
+    return {'id': entry['id'], 'ecosystem': 'web', 'base_url': f'https://{acl_origin(host, port)}/',
+            'addresses': None, 'acls': acls}
+
+
+def acl_destination(target):
+    """The normalized host and port named by an ACL request target, or ('', 0)."""
+    if not isinstance(target, str) or not target.startswith(ACL_PREFIX):
+        return '', 0
+    authority = target[len(ACL_PREFIX):].split('/', 1)[0]
+    try:
+        return acl_authority(authority)
+    except PolicyError:
+        return '', 0
+
+
+def acl_route(target, acls):
+    """Map /acl/<host>[:<port>]/<path> to an active ACL route, or refuse it."""
+    if len(target) > 4096 or not target.startswith(ACL_PREFIX):
+        raise Rejected('acl-route-denied')
+    if '?' in target or '#' in target:
+        raise Rejected('acl-query-denied')
+    authority, _, rest = target[len(ACL_PREFIX):].partition('/')
+    try:
+        host, port = acl_authority(authority)
+    except PolicyError:
+        raise Rejected('acl-route-denied') from None
+    path = '/' + rest
+    if not acl_path(path):
+        raise Rejected('acl-path-invalid')
+    match = acl_match(acls or (), host, port, path)
+    if match is None:
+        raise Rejected('acl-path-denied')
+    entry = match[0]
+    return Route('acl', entry['id'], acl_upstream(host, port, entry, acls), rest)
+
+
+def acl_redirect(destination, location):
+    """Follow an ACL redirect only to another active ACL route without a query."""
+    if (not location or not location.isascii() or any(char in location for char in '\\?#')
+            or any(ord(char) <= 32 or ord(char) >= 127 for char in location)):
+        raise Rejected('acl-redirect-denied')
+    try:
+        target = urlsplit(urljoin(destination.url, location))
+        host, port = acl_authority(target.netloc)
+    except (ValueError, PolicyError):
+        raise Rejected('acl-redirect-denied') from None
+    path = target.path or '/'
+    acls = destination.upstream['acls']
+    if target.scheme != 'https' or not acl_path(path):
+        raise Rejected('acl-redirect-denied')
+    match = acl_match(acls, host, port, path)
+    if match is None:
+        raise Rejected('acl-redirect-denied')
+    return Route('acl', match[0]['id'], acl_upstream(host, port, match[0], acls), path[1:])
+
+
 def upstream_request(request, destination):
     url = urlsplit(destination.url)
     fields = [f'{request.method} {url.path} HTTP/1.1', f'Host: {url.netloc}',
@@ -437,6 +498,8 @@ def is_npm_tarball(destination):
 
 
 def cache_key(request, destination):
+    if destination.upstream.get('ecosystem') == 'web':
+        return None
     artifact = (destination.upstream.get('artifact') or is_npm_tarball(destination)
                 or destination.suffix.endswith(('.rpm', '.jar', '.zip', '.whl')))
     if (request.method != 'GET' or not artifact
@@ -604,7 +667,11 @@ class Client:
                     return
                 if attempt == 3:
                     raise Rejected('upstream-redirect-limit')
-                destination = redirect_route(destination, response[1].get('location'))
+                location = response[1].get('location')
+                if destination.upstream.get('ecosystem') == 'web':
+                    destination = acl_redirect(destination, location)
+                else:
+                    destination = redirect_route(destination, location)
             finally:
                 writer.close()
 

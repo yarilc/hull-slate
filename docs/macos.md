@@ -34,9 +34,10 @@ User-owned configuration and state persist on the Mac under `~/.config/hull/` (c
 - `~/.config/hull/hull-slate/config/` — wrapper shared configuration, credentials, and history (default shared state).
 - `~/.config/hull/hull-slate/state/` — wrapper isolated application home (default when isolated state is selected).
 - `~/.config/hull/hull-slate/preferences.json` — portable non-secret setup defaults (`schema_version: 1`).
-- `~/.config/hull/shared/<relative>` — cross-wrapper shared directories (such as `.config/openspec`).
+- `~/.config/hull/shared/<relative>` — cross-wrapper shared directories that a wrapper profile declares.
+- `~/.config/hull/shared/.config/hull-toolchain-state/` — persistent [toolchain state](toolchains.md#toolchain-state), kept when a toolchain is removed.
 - `~/.config/hull/shared/mirrors/` — operator dependency mirror profiles shared across wrappers.
-- `~/.config/hull/shared/toolchains/` — normalized schema-2 toolchain recipe snapshots for recovery (`--hull-toolchain restore`).
+- `~/.config/hull/shared/toolchains/` — normalized toolchain recipe snapshots (schema 2, or 3 with `state`) for recovery (`--hull-toolchain restore`).
 
 Guest-executed binaries and engine-internal storage stay on fast native Linux storage inside the machine: `~/.local/lib/hull-slate` (releases, static guard, `setup.json`, qualification reports), `~/.local/bin/hull-slate`, egress runtime sockets, container images, and `~/.local/share/hull-toolchains` (extracted binaries and `.images/` OCI store). Workspaces remain strictly excluded from `~/.config/hull/`, and each wrapper's state mounts stay isolated from `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, and other wrappers.
 
@@ -112,6 +113,10 @@ hull-slate --hull-shell -c 'git status'
 - **Reconfiguring:** run `hull-slate --hull-advanced-setup` to choose machine or guest settings from the installed copy.
 - **Updating:** pull a newer checkout and run `./hull-slate.sh --hull-setup` from it to update both the guest release and the Mac copy.
 - **Removing the Mac command:** delete `~/.local/bin/hull-slate` and `~/.local/lib/hull-slate`. The shared `hull` machine and its guest installation stay until removed manually (`podman machine rm hull`).
+
+## Help on the Mac
+
+`hull-slate --hull-help` prints the macOS part (the dedicated machine, `HULL_SLATE_MACOS_MACHINE`, `HULL_SLATE_MACOS_INSTALL_DIR` and both setup commands) followed by the common wrapper help, and `hull-slate --hull-toolchain help` (likewise `--hull-mirror`, `--hull-acl` and `--hull-netlog`, with `help` or `--help`) prints that command's detailed help. Help comes from the checkout or the installed Mac copy, needs no Podman, running machine or installed release, and creates no state. A bare `--help` is not wrapper help: like any other argument it reaches the session command, so `hull-slate --help` shows the application's own help (and needs the machine like any session).
 
 ## Machine Selection & Host Keys
 

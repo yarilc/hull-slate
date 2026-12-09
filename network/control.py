@@ -82,6 +82,7 @@ def main():
     parser.add_argument('--workspace')
     parser.add_argument('--mode')
     parser.add_argument('--mirror-config')
+    parser.add_argument('--acl-config')
     parser.add_argument('--ca-bundle')
     args = parser.parse_args()
     for writable in args.writable:
@@ -98,7 +99,8 @@ def main():
             trusted_path(installation / name, args.writable)
         except PolicyError as error:
             raise PolicyError(f'{name}: {error}') from None
-    for optional in ('setup/diagnostics.py', 'setup/toolchains.py', 'setup/mirrors.py'):
+    for optional in ('setup/diagnostics.py', 'setup/toolchains.py', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py',
+                     'network/hull-fetch'):
         if (installation / optional).exists() or (installation / optional).is_symlink():
             trusted_path(installation / optional, args.writable)
     for target in args.mount_target:
@@ -187,6 +189,22 @@ def main():
                 (session / 'config/ca.pem').chmod(0o400)
                 identity['ca'] = hashlib.sha256(data).hexdigest()
             policy_identity += ' mirror=' + identity['mirror'] + ' mode=' + mode + ' ca=' + identity['ca']
+            if args.acl_config:
+                # Project ACLs ride on the mirror (project-egress-acl): a
+                # validated, read-only launch snapshot bound into the identity.
+                path = trusted_path(args.acl_config, args.writable)
+                if path != session / 'acl.json':
+                    raise PolicyError('invalid ACL snapshot location')
+                with path.open('rb') as handle:
+                    data = handle.read(mirror_policy.MAX_ACL_SNAPSHOT + 1)
+                acls = mirror_policy.acl_snapshot(mirror_policy.decode(data, mirror_policy.MAX_ACL_SNAPSHOT))
+                content = canonical(acls)
+                (session / 'config/acl.json').write_bytes(content)
+                (session / 'config/acl.json').chmod(0o400)
+                identity['acl'] = hashlib.sha256(content).hexdigest()
+                policy_identity += ' acl=' + identity['acl']
+        elif args.acl_config:
+            raise PolicyError('project ACLs require the mirror snapshot')
         elif mode == 'mirror':
             raise PolicyError('missing mirror snapshot')
         (session / 'config/manifest.json').write_text(json.dumps(guard_identity | identity, sort_keys=True) + '\n')

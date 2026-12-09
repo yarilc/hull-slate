@@ -1,0 +1,31 @@
+Usage: <wrapper> --hull-mirror <command> [argument]
+
+Manage dependency mirror profiles. A profile names the package registries that
+mirror and provider sessions may read through the confined mirror, for example
+npm, PyPI, Maven Central or an operating system repository.
+Must be the first argument; the command runs on the host and starts no session.
+
+Profiles: ${XDG_DATA_HOME:-~/.local/share}/hull-mirrors on Linux, or
+  ~/.config/hull/shared/mirrors/ on the host (%USERPROFILE%\.config\hull\shared\mirrors\
+  on Windows) when running through the macOS or Windows Podman machine, so that
+  profiles survive machine recreation and are shared by all wrappers.
+
+Commands:
+  add <profile.json>  validate and install a profile file
+  list                list the installed profiles
+  remove <name>       remove a profile
+  verify [<name>]     probe the upstreams of one or all profiles live
+  help                show this help
+
+A workspace file .hull-mirrors.json ({"profiles": ["npm", "pypi"]}) selects the
+installed profiles of a project. Sessions use them only in mirror and provider
+network modes (FIXTURE_AGENT_NETWORK).
+
+Examples:
+  <wrapper> --hull-mirror add ~/mirrors/npm.json
+  <wrapper> --hull-mirror list
+  <wrapper> --hull-mirror verify npm
+  <wrapper> --hull-mirror remove npm
+
+See docs/mirrors.md for the profile format, the supported ecosystems and the
+client settings.

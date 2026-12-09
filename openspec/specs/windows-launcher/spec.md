@@ -101,15 +101,19 @@ The Windows entry SHALL run basic or advanced setup interactively and alone insi
 - **THEN** setup copies its inputs from `%LOCALAPPDATA%\Programs\hull-slate`
 
 ### Requirement: Windows entry help
-`--hull-help` SHALL take precedence over every other argument and print `HULL_SLATE_WINDOWS_MACHINE`, `HULL_SLATE_WSL_DISTRO`, `HULL_SLATE_WSL_USER`, `HULL_SLATE_WSL_INSTALLATION`, supported modes, both setup options, and install/uninstall options, plus wrapper help when the distribution is already running. Help SHALL create no state, query no engine, and never initialize or start a machine, exiting with status 0 even when the machine is unavailable.
+`--hull-help` SHALL take precedence over every other argument. The entry SHALL print the Windows variables `<P>_WINDOWS_MACHINE`, `<P>_WSL_DISTRO`, `<P>_WSL_USER` and `<P>_WSL_INSTALLATION`, the modes, setup and install/uninstall options, then the common wrapper help from its checkout or installed copy. Help SHALL create no state, query no engine or machine, run no `wsl.exe`, and exit 0 whether or not Podman, WSL or the machine exist.
 
 #### Scenario: Help with a machine
-- **WHEN** the user runs `hull-slate.ps1 --hull-help` while the machine is already running
-- **THEN** the output contains the Windows variables (including `HULL_SLATE_WINDOWS_MACHINE`), `--hull-install` and `--hull-uninstall`, followed by the wrapper help, and the status is 0
+- **WHEN** the user runs `<name>.ps1 --hull-help` while the machine is already running
+- **THEN** the output contains the Windows variables (including `<P>_WINDOWS_MACHINE`), `--hull-install` and `--hull-uninstall`, followed by the common wrapper help, and the status is 0
 
 #### Scenario: Help without a machine
-- **WHEN** the dedicated machine is not initialized or `podman.exe` or `wsl.exe` is unavailable
-- **THEN** the Windows part, both setup options and the machine guidance are printed, no machine is initialized or started, and the status is 0
+- **WHEN** the dedicated machine is not initialized or stopped, or `podman.exe` or `wsl.exe` is unavailable
+- **THEN** the Windows part, both setup options and the common wrapper help are printed, no machine is queried, initialized or started, and the status is 0
+
+#### Scenario: Help from the installed copy
+- **WHEN** the user runs `<name> --hull-help` from the copy that `--hull-install` created
+- **THEN** the common wrapper help comes from that copy
 
 ### Requirement: Arguments reach Bash unchanged
 Each argument given to the entry SHALL reach Bash in the session as the same string, in the same order, including empty values, spaces, quotes, backslashes and non-ASCII text. No argument value SHALL appear on the `wsl.exe` command line. Arguments whose encoded form exceeds 32766 characters, the largest value one Windows environment variable carries through WSL on both PowerShell versions, SHALL fail with status 1 before WSL runs. An argument that is a PowerShell array SHALL be refused.
@@ -426,3 +430,14 @@ A launch through the entry SHALL be refused with status 1 before any engine quer
 #### Scenario: Wrapper state mount reaches control or sibling paths under %USERPROFILE%\.config\hull
 - **WHEN** a state mount targets `%USERPROFILE%\.config\hull`, `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's directory (in any letter case)
 - **THEN** the launch is refused before any engine query
+
+### Requirement: Windows management command help
+The Windows entry SHALL print the detailed help of `--hull-toolchain`, `--hull-mirror`, `--hull-acl` and `--hull-netlog` from its checkout or installed copy when the only argument after the command is `help` or `--help`. It SHALL do so with status 0, without running `wsl.exe`, querying or starting a machine, or creating state.
+
+#### Scenario: Toolchain help with the machine stopped
+- **WHEN** the user runs `<name>.ps1 --hull-toolchain help` while the dedicated machine is stopped
+- **THEN** the toolchain help is printed, the machine stays stopped and the status is 0
+
+#### Scenario: Help form with extra arguments
+- **WHEN** the user runs `<name>.ps1 --hull-mirror help npm`
+- **THEN** the entry does not print local help and handles the arguments as an ordinary management command invocation

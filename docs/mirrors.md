@@ -39,6 +39,51 @@ At launch, the launcher snapshots the active profiles (changes during a running 
 
 For the full profile JSON schema (including LAN `addresses` scopes, split `artifact_bases`, and Go `sumdb`), see [docs/setup.md](setup.md#dependency-mirror-profiles) and [docs/network-contract.md](network-contract.md).
 
+## Project Egress ACLs (`mirror` & `provider` Modes)
+
+Project ACLs grant a session read-only access to exact web locations, such as the raw files of one GitHub repository, without opening the network. Each ACL names an exact HTTPS host, an optional port and a path prefix; sessions read through it with bodyless `GET`/`HEAD` requests only.
+
+### Managing project ACLs
+
+Run `--hull-acl` on the host, as the first argument, from the project directory:
+
+```bash
+hull-slate --hull-acl add github.com/<owner>/<repo>           # GitHub preset: raw files and archives
+hull-slate --hull-acl add https://docs.example.org/v2/        # one HTTPS host and path prefix
+hull-slate --hull-acl list                                    # ACLs of this project, plus orphaned files
+hull-slate --hull-acl remove <id>                             # remove one ACL by the ID list prints
+```
+
+- **Storage:** one private file per project in `${XDG_DATA_HOME:-~/.local/share}/hull-acl` on native Linux, or in `${HOME}/.config/hull/shared/acl/` through the macOS and Windows entries. Files are keyed by the SHA-256 of the canonical project path and are never read from the workspace, so a session cannot widen the ACLs of a later launch. A linked Git worktree uses the ACLs of its main repository. The store must belong to you, deny group/other access and contain no symbolic links; unsafe paths are reported and never repaired.
+- **Rules:** `https://<host>[:<port>]/<prefix>` with an exact DNS host and a normalized prefix that ends at a path segment (`/v2` and `/v2/` both grant `/v2/...`, never `/v2-beta/`). Wildcards, IP literals, plain HTTP, credentials, query strings, fragments, `.`/`..` segments and unsafe percent-encoding are refused. A project holds at most 64 ACLs.
+- **GitHub preset:** `github.com/<owner>/<repo>` grants exactly `https://raw.githubusercontent.com/<owner>/<repo>/`, `https://github.com/<owner>/<repo>/archive/` and `https://codeload.github.com/<owner>/<repo>/`. No other GitHub page, API, release asset or write operation is granted. `add` prints the routes before storing the rule.
+- **Activation:** ACLs are active only in `mirror` mode and, on agent wrappers, next to provider access in `provider` mode. Each launch snapshots them and lists them after the mirror profiles; a change applies to the next launch. An `offline` launch prints how many ACLs are inactive and opens no channel.
+- **Moved projects:** ACLs stay with the old path; `list` reports such files as orphaned and never moves them.
+
+### Reading through an ACL in a session
+
+```bash
+hull-fetch https://raw.githubusercontent.com/<owner>/<repo>/main/README.md
+hull-fetch https://github.com/<owner>/<repo>/archive/refs/heads/main.tar.gz --output main.tar.gz
+```
+
+`hull-fetch <https-url> [curl options]` rewrites an approved URL to the local route `http://127.0.0.1:18081/acl/<host>/<path>` and reads it with `curl`. The trusted egress service checks every request again, uses the same verified HTTPS, trusted DNS, address validation, header filtering and credential stripping as the dependency mirror, follows redirects only to another active ACL route without a query string, and caches nothing. A URL outside every ACL fails with guidance to run `--hull-acl add` on the host. Tools that open HTTPS themselves, such as plain `curl https://...` or an agent's web-fetch tool, stay denied.
+
+**Disclosure:** an approved host sees the paths a session reads and their timing, and can return any content. A request path can itself carry data to that host, so grant only hosts and prefixes you would let the session talk to.
+
+## Session Traffic Log
+
+In `mirror` and `provider` modes the trusted egress service records every mirror, ACL and provider request or tunnel of the session in a log the session cannot write. Each record holds the time, kind (`mirror`, `acl` or `connect`), profile or ACL ID, method, host, port, outcome, status, bytes in each direction, duration and a fixed reason code. Paths appear only for allowed mirror and ACL reads, after normalization; headers, credentials, cookies, query strings, bodies and rejected input never do. A session log stops at 5 MiB with a truncation marker. At shutdown the launcher keeps the log of each project privately in the egress runtime directory (`netlog/`), the 10 most recent sessions per project.
+
+```bash
+hull-slate --hull-netlog                  # the running session of this project, else the latest retained log
+hull-slate --hull-netlog --follow         # stream new records until the session ends or Ctrl-C
+hull-slate --hull-netlog --session 2      # the second most recent retained log
+hull-slate --hull-netlog --json           # raw JSON records
+```
+
+`offline` and `unrestricted` sessions have no trusted proxy and produce no traffic log.
+
 ## Trusting a Host CA
 
 Host CA trust is **disabled by default**. On corporate networks that inspect TLS with a custom CA, enable it in `--hull-setup` or for one launch:

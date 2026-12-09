@@ -197,35 +197,3 @@ agent_command_args() {
 agent_approval_bypass() {
     agent_bypass_env=('OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}')
 }
-
-agent_help() {
-    printf '  HULL_SLATE_YOLO auto-approve every OpenCode permission request,\n'
-    printf '                          including configured ask/deny rules: 1, true or yes\n'
-    printf '                          (case-insensitive; default: disabled; never applied in\n'
-    printf '                          shell mode; refused with a host OPENCODE_CONFIG_CONTENT)\n'
-    printf '  HULL_SLATE_PROVIDER forward one provider'"'"'s API-key variables by name in\n'
-    printf '                          provider and unrestricted sessions: anthropic, openai,\n'
-    printf '                          google, xai, deepseek, mistral, cohere, opencode,\n'
-    printf '                          openrouter, vercel, helicone, huggingface, llmgateway,\n'
-    printf '                          zenmux, groq, cerebras, fireworks, together, deepinfra,\n'
-    printf '                          nvidia, baseten, nebius, modal, venice, ollama-cloud,\n'
-    printf '                          moonshot, minimax, zai, scaleway, ovhcloud, stackit,\n'
-    printf '                          amazon-bedrock, azure or none (default; OPENAI_BASE_URL\n'
-    printf '                          is forwarded only in unrestricted mode; offline and\n'
-    printf '                          mirror modes forward no provider variable)\n'
-    printf '  HULL_SLATE_AGENTS_DIR exactly 1 mounts ~/.agents read-only\n'
-    printf '                          (default: not mounted)\n'
-    printf '  HULL_SLATE_SYSTEM_CONFIG exactly 1 mounts /etc/opencode read-only\n'
-    printf '                          (default: not mounted)\n'
-    printf '\nProvider authentication: the unified opencode profile covers 32 fixed-host\n'
-    printf 'HTTPS providers compatible with hull-slate (see docs/providers.md). Store keys\n'
-    printf 'with `hull-slate auth login`, list variables in HULL_SLATE_ENV_VARS, or select\n'
-    printf 'one variable set with HULL_SLATE_PROVIDER.\n'
-    printf '\nOPENCODE_CONFIG, OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_CONTENT,\n'
-    printf 'OPENCODE_CLI_CONFIG_CONTENT and OPENCODE_SERVER_PASSWORD are forwarded by name\n'
-    printf 'when set. Unrestricted sessions also forward OPENCODE_DISABLE_AUTOUPDATE,\n'
-    printf 'OPENCODE_DISABLE_MODELS_FETCH and OPENCODE_DISABLE_FREE_MODELS. Offline, mirror\n'
-    printf 'and provider sessions set OPENCODE_DISABLE_AUTOUPDATE and\n'
-    printf 'OPENCODE_DISABLE_MODELS_FETCH to 1; forwarded variables and settings cannot\n'
-    printf 'override them. Server-backed invocations receive --standalone automatically.\n'
-}

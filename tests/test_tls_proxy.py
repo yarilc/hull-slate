@@ -1,5 +1,6 @@
 """Production proxy/relay inspection with controlled upstream byte counters."""
 import asyncio
+import json
 from pathlib import Path
 import shutil
 import ssl
@@ -72,7 +73,9 @@ class TLSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.connections = []
         self.audit = []
         self.instance = proxy.Proxy({'destinations': [{'host': 'allowed.test', 'port': 443}]},
-                                    type('Audit', (), {'record': lambda _, *args: self.audit.append(args)})())
+                                    type('Audit', (), {'record': lambda _, *args: self.audit.append(args),
+                                                       'denied': lambda _, kind, *args: self.audit.append(args),
+                                                       'request': lambda *_args, **_options: None})())
         self.upstream = await asyncio.start_server(self.endpoint, '127.0.0.1', 0)
         self.server = await asyncio.start_server(self.instance.handle, '127.0.0.1', 0)
         self.original_connect = self.instance.connect
@@ -147,6 +150,32 @@ class TLSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('secret', repr(self.audit))
         self.assertIn('tls-identity', repr(self.audit))
         self.assertIn('tls-ech', repr(self.audit))
+
+    async def test_traffic_log_records_tunnel_open_close_and_denials(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.instance.audit = proxy.Traffic(directory.name, 'synthetic-session')
+        payload = records(message()) + b'tunnel-bytes'
+        await self.accepted(payload)
+        with self.assertRaises(mux.StreamClosed):
+            stream = await self.channel.open(b'denied.test:443')
+            await asyncio.wait_for(stream.read(), 2)
+        for _ in range(100):
+            entries = [json.loads(line) for line in self.instance.audit.path.read_text().splitlines()]
+            if len(entries) == 3:
+                break
+            await asyncio.sleep(.02)
+        [denied] = [entry for entry in entries if entry['outcome'] == 'denied']
+        opened, closed = [entry for entry in entries if entry['outcome'] != 'denied']
+        self.assertEqual({key: opened[key] for key in ('kind', 'method', 'host', 'port', 'outcome', 'status', 'path')},
+                         {'kind': 'connect', 'method': 'CONNECT', 'host': 'allowed.test', 'port': 443,
+                          'outcome': 'allowed', 'status': 'open', 'path': ''})
+        self.assertEqual((closed['outcome'], closed['bytes_out'], closed['bytes_in']), ('closed', len(payload), len(payload)))
+        self.assertGreaterEqual(closed['duration_ms'], 0)
+        self.assertEqual(denied, {'time': denied['time'], 'session': 'synthetic-session', 'kind': 'connect',
+                                  'outcome': 'denied', 'host': 'denied.test', 'port': 443, 'reason': 'policy-denied'})
+        self.assertIn('policy-denied', self.instance.audit.denials.read_text())
+        self.assertNotIn(b'tunnel-bytes', self.instance.audit.path.read_bytes())
 
     async def test_actual_connect_relay_progress_and_exact_forwarding(self):
         reader, writer = await asyncio.open_connection('127.0.0.1', self.relay.sockets[0].getsockname()[1])

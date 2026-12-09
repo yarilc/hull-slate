@@ -1,5 +1,6 @@
 """Validate the profile data shared by the installed launcher and trusted mirror."""
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -164,3 +165,162 @@ def snapshot(value):
     if any(name != data['name'] for name, data in result.items()):
         raise PolicyError('mirror snapshot profile name mismatch')
     return {'schema': 1, 'profiles': result}
+
+
+# Project egress ACLs (project-egress-acl): read-only web routes, each an exact
+# HTTPS host and port with a path prefix that ends at a segment boundary.
+MAX_ACLS = 64
+MAX_RULE = 1024
+MAX_ACL_SNAPSHOT = 262144
+DEFAULT_PORT = 443
+# Unreserved and sub-delimiter characters without '*', plus upper-case percent
+# escapes; acl_segment() refuses escapes of characters that need none.
+ACL_SEGMENT = re.compile(r"(?:[A-Za-z0-9._~!$&'()+,;=:@-]|%[0-9A-F]{2})+")
+ACL_ID = re.compile(r'[a-f0-9]{8}')
+GITHUB_OWNER = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})')
+GITHUB_REPO = re.compile(r'[A-Za-z0-9._-]{1,100}')
+GITHUB_HOSTS = ('raw.githubusercontent.com', 'github.com', 'codeload.github.com')
+UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~')
+
+
+def acl_segment(segment):
+    """Whether one path segment is normalized and free of dot segments and unsafe escapes."""
+    if segment in ('.', '..') or not ACL_SEGMENT.fullmatch(segment):
+        return False
+    for escape in re.findall('%([0-9A-F]{2})', segment):
+        value = int(escape, 16)
+        if value < 0x20 or value >= 0x7f or chr(value) in UNRESERVED or chr(value) in '/\\%?#':
+            return False
+    return True
+
+
+def acl_path(path, *, directory=False):
+    """Validate an absolute request or prefix path; only the last segment may be empty."""
+    if not isinstance(path, str) or not path.startswith('/') or len(path) > 4096:
+        return False
+    segments = path[1:].split('/')
+    if segments[-1] == '':
+        segments.pop()
+    elif directory:
+        return False
+    return all(acl_segment(segment) for segment in segments)
+
+
+def acl_authority(value):
+    """Exact DNS host and port of an ACL rule: no wildcard, IP literal or userinfo."""
+    if '@' in value:
+        raise PolicyError('ACL rules must not contain credentials (userinfo)')
+    if '*' in value:
+        raise PolicyError('ACL rules must name an exact host; wildcards are not allowed')
+    if value.startswith('['):
+        raise PolicyError('ACL rules must name a DNS host, not an IP literal')
+    host, separator, port = value.partition(':')
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise PolicyError('ACL rules must name a DNS host, not an IP literal')
+    if re.fullmatch(r'[0-9.]+', host):
+        raise PolicyError('ACL rules must name a DNS host, not an IP literal')
+    try:
+        host = hostname(host)
+    except PolicyError:
+        raise PolicyError('ACL rules must name a valid DNS host with at least one dot') from None
+    if separator:
+        if not re.fullmatch(r'[1-9][0-9]{0,4}', port) or int(port) > 65535:
+            raise PolicyError('ACL rule port must be a number from 1 to 65535')
+        return host, int(port)
+    return host, DEFAULT_PORT
+
+
+def acl_origin(host, port):
+    return host if port == DEFAULT_PORT else f'{host}:{port}'
+
+
+def acl_routes(rule):
+    """Validate one ACL rule and return its canonical text and read routes."""
+    if not isinstance(rule, str) or not rule.isascii() or not 0 < len(rule) <= MAX_RULE or any(
+            ord(char) <= 32 or ord(char) >= 127 for char in rule):
+        raise PolicyError('ACL rules must be printable ASCII without spaces, at most 1024 characters')
+    if '*' in rule:
+        raise PolicyError('ACL rules must name an exact host; wildcards are not allowed')
+    if '\\' in rule:
+        raise PolicyError('ACL rules must not contain backslashes')
+    preset = re.fullmatch(r'github\.com/([^/]+)/([^/]+)', rule)
+    if preset:
+        owner, repository = preset.groups()
+        if (not GITHUB_OWNER.fullmatch(owner) or not GITHUB_REPO.fullmatch(repository)
+                or repository in ('.', '..')):
+            raise PolicyError('the GitHub preset needs github.com/<owner>/<repo> with valid names')
+        base = f'/{owner}/{repository}/'
+        return rule, [{'host': 'raw.githubusercontent.com', 'port': DEFAULT_PORT, 'prefix': base},
+                      {'host': 'github.com', 'port': DEFAULT_PORT, 'prefix': base + 'archive/'},
+                      {'host': 'codeload.github.com', 'port': DEFAULT_PORT, 'prefix': base}]
+    scheme, separator, rest = rule.partition('://')
+    if not separator:
+        raise PolicyError('ACL rules must be https://<host>[:<port>]/<prefix> or github.com/<owner>/<repo>')
+    if scheme.lower() != 'https':
+        raise PolicyError('ACL rules must use https; plain HTTP and other schemes are not allowed')
+    if '@' in re.split(r'[/?#]', rest, maxsplit=1)[0]:
+        raise PolicyError('ACL rules must not contain credentials (userinfo)')
+    if '?' in rest:
+        raise PolicyError('ACL rules must not contain a query string')
+    if '#' in rest:
+        raise PolicyError('ACL rules must not contain a fragment')
+    authority, slash, path = rest.partition('/')
+    host, port = acl_authority(authority)
+    path = '/' + path if slash else '/'
+    if not path.endswith('/'):
+        path += '/'
+    if '//' in path:
+        raise PolicyError('ACL rule paths must not contain empty segments')
+    segments = path[1:-1].split('/') if path != '/' else []
+    if any(segment in ('.', '..') for segment in segments):
+        raise PolicyError('ACL rule paths must not contain dot segments')
+    if not acl_path(path, directory=True):
+        raise PolicyError('ACL rule paths must use normalized, safe percent-encoding')
+    return f'https://{acl_origin(host, port)}{path}', [{'host': host, 'port': port, 'prefix': path}]
+
+
+def acl_id(rule):
+    return hashlib.sha256(rule.encode('ascii')).hexdigest()[:8]
+
+
+def acl_entry(rule):
+    rule, routes = acl_routes(rule)
+    return {'id': acl_id(rule), 'rule': rule, 'routes': routes}
+
+
+def acl_list(values):
+    """Validate stored or snapshot ACL entries against their own rules."""
+    if not isinstance(values, list) or len(values) > MAX_ACLS:
+        raise PolicyError(f'a project holds at most {MAX_ACLS} ACLs')
+    result = []
+    for value in values:
+        fields(value, ('id', 'rule', 'routes'))
+        entry = acl_entry(value['rule'])
+        if value != entry:
+            raise PolicyError('ACL entry does not match its rule')
+        result.append(entry)
+    if len({entry['id'] for entry in result}) != len(result):
+        raise PolicyError('duplicate ACL entry')
+    return result
+
+
+def acl_snapshot(value):
+    fields(value, ('schema', 'acls'))
+    if type(value['schema']) is not int or value['schema'] != 1:
+        raise PolicyError('invalid ACL snapshot')
+    return {'schema': 1, 'acls': acl_list(value['acls'])}
+
+
+def acl_match(acls, host, port, path):
+    """Return the first active ACL and route granting a read of path, or None."""
+    for entry in acls:
+        for item in entry['routes']:
+            prefix = item['prefix']
+            if (item['host'], item['port']) == (host, port) and (
+                    path.startswith(prefix) or path + '/' == prefix):
+                return entry, item
+    return None

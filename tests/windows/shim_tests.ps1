@@ -254,6 +254,11 @@ function Build-Checkout([string]$Root, [string]$Fixture) {
     foreach ($file in @($fixtureProfile.wrapper, 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh')) {
         [IO.File]::WriteAllText((Join-Path $Root $file), "#!/usr/bin/env bash`n:`n")
     }
+    # The rendered help files of the checkout, with a marker per topic.
+    [void](New-Item -ItemType Directory -Force -Path (Join-Path $Root 'help'))
+    foreach ($topic in @('main', 'toolchain', 'mirror', 'acl', 'netlog')) {
+        [IO.File]::WriteAllText((Join-Path $Root ('help/' + $topic + '.txt')), ('HELP-' + $topic.ToUpperInvariant() + "`nsecond line`n"))
+    }
     return (Join-Path $Root ($fixtureProfile.name + '.ps1'))
 }
 
@@ -422,7 +427,8 @@ function Initialize-Case {
 }
 
 # Installer helpers: the payload of the synthetic checkout and the installed copy.
-$Payload = @($agentProfile.wrapper, 'VERSION', 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh', 'agent/profile.json')
+$Payload = @($agentProfile.wrapper, 'VERSION', 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh', 'agent/profile.json',
+    'help/main.txt', 'help/toolchain.txt', 'help/mirror.txt', 'help/acl.txt', 'help/netlog.txt')
 function Get-Target { return (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $Name) }
 function Invoke-Install([string]$InputText = "`n") {
     $env:FAKE_WSL_MANIFEST = $Payload -join ' '
@@ -585,6 +591,13 @@ try {
         Assert-Equal 1 (Get-Argument (Invoke-Entry { & $Entry ('a' * 24572) })).Count 'largest accepted argument'
         Assert-Refused (Invoke-Entry { & $Entry ('a' * 24573) }) 'more than the 32766'
     }
+    Test-Case 'Arguments reach Bash unchanged / Host data commands' {
+        foreach ($arguments in @(@('--hull-mirror', 'list'), @('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
+                @('--hull-acl', 'remove', '4985b2a3'), @('--hull-netlog', '--follow'),
+                @('--hull-netlog', '--session', '2', '--json'))) {
+            Assert-Equal $arguments (Get-Argument (Invoke-Entry { & $Entry @arguments })) ('arguments ' + $arguments[0])
+        }
+    }
     Test-Case 'Arguments reach Bash unchanged / Unquoted comma' {
         Assert-Refused (Invoke-Entry { & $Entry -c true a,b }) 'argument 3 is a list'
     }
@@ -645,6 +658,7 @@ try {
         $r = Invoke-Entry { & $shellCore -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code ('help status: ' + $r.Err)
         Assert-Text 'Windows entry (fixture-shell.ps1' $r.Out 'shell Windows part'
+        Assert-Text 'HELP-MAIN' $r.Out 'common help after the Windows part'
         Assert-True (-not $r.Out.Contains('Authentication keys')) 'no key line in the help of a profile without methods'
     }
     Test-Case 'Environment forwarded by name / Windows path in the configuration-directory variable' {
@@ -737,18 +751,60 @@ try {
                 'Authentication keys forwarded when set: FIXTURE_API_KEY.')) {
             Assert-Text $text $r.Out 'Windows part'
         }
-        Assert-Equal @('-d', 'podman-hull', '-u', 'user', '--cd', $WinEntry, '--exec', '/bin/bash', $agentProfile.wrapper, '--hull-help') $r.Calls[2].Arguments.ToArray() 'wrapper help call'
-        Assert-Equal '' $r.Calls[2].WslEnv 'no forwarded variables'
-        Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
+        Assert-True ($r.Out.EndsWith("`nHELP-MAIN`nsecond line`n")) 'the common help follows the Windows part unchanged'
+        Assert-Equal 0 (@($r.Calls)).Count 'help runs no wsl.exe'
+        Assert-Equal 0 (@($r.PodmanCalls)).Count 'help runs no podman.exe'
     }
-    Test-Case 'Windows entry help / Help without a machine' {
-        Write-FakeMachineState '' '' 'Ubuntu' 'Ubuntu'
+    Test-Case 'Windows entry help / Same output with the machine running, stopped, missing and Podman absent' {
+        $outputs = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($state in @(@('hull', 'hull', 'podman-hull', 'podman-hull'), @('hull', '', 'podman-hull', ''),
+                @('', '', '', ''), @('', '', 'Ubuntu', 'Ubuntu'))) {
+            Write-FakeMachineState $state[0] $state[1] $state[2] $state[3]
+            $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
+            Assert-Equal 0 $r.Code 'status'
+            Assert-Equal 0 (@($r.Calls)).Count 'help runs no wsl.exe'
+            Assert-Equal 0 (@($r.PodmanCalls)).Count 'help runs no podman.exe'
+            $outputs.Add($r.Out)
+        }
+        $env:PATH = $script:NoPodmanPath
         $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
-        Assert-Equal 0 $r.Code 'status'
-        Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
-        Assert-Text '--hull-setup' $r.Out 'machine guidance'
-        Assert-Equal 2 $r.Calls.Count 'only the two list calls'
-        Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help mutates no machine'
+        Assert-Equal 0 $r.Code 'status without podman.exe'
+        $outputs.Add($r.Out)
+        foreach ($text in $outputs) {
+            Assert-Equal $outputs[0] $text 'help is the same in every machine state'
+        }
+        Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $outputs[0] 'Windows part'
+        Assert-Text '--hull-advanced-setup' $outputs[0] 'advanced setup'
+        Assert-True (-not $outputs[0].Contains('is stopped')) 'help reports no machine state'
+    }
+    Test-Case 'Windows entry help / Management command help is local' {
+        Write-FakeMachineState 'hull' '' 'podman-hull' ''
+        foreach ($topic in @('toolchain', 'mirror', 'acl', 'netlog')) {
+            foreach ($form in @('help', '--help')) {
+                $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @(('--hull-' + $topic), $form) }
+                Assert-Equal 0 $r.Code ($topic + ' ' + $form + ' status')
+                Assert-Equal ('HELP-' + $topic.ToUpperInvariant() + "`nsecond line`n") $r.Out ($topic + ' ' + $form + ' output')
+                Assert-Equal 0 (@($r.Calls)).Count 'topic help runs no wsl.exe'
+                Assert-Equal 0 (@($r.PodmanCalls)).Count 'topic help runs no podman.exe'
+            }
+        }
+        $env:PATH = $script:NoPodmanPath
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-toolchain', 'help') }
+        Assert-Equal 0 $r.Code 'status without podman.exe'
+        Assert-Text 'HELP-TOOLCHAIN' $r.Out 'help without podman.exe'
+    }
+    Test-Case 'Windows entry help / Help forms with other arguments are ordinary invocations' {
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-mirror', 'help', 'npm') }
+        Assert-True (-not $r.Out.Contains('HELP-MIRROR')) 'no local help for extra arguments'
+        Assert-True ((@($r.Calls).Count + @($r.PodmanCalls).Count) -gt 0) 'the invocation takes the machine path'
+    }
+    Test-Case 'Windows entry help / A missing help file stops the entry' {
+        [IO.File]::Delete((Join-Path $script:Checkout 'help/acl.txt'))
+        $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-acl', 'help') }
+        Assert-Equal 1 $r.Code 'status'
+        Assert-Text 'help file missing:' $r.Err 'message'
+        Assert-Text 'reinstall or run setup' $r.Err 'guidance'
+        [IO.File]::WriteAllText((Join-Path $script:Checkout 'help/acl.txt'), "HELP-ACL`nsecond line`n")
     }
     Test-Case 'Windows entry version / Prints product version without WSL or Podman' {
         $env:PATH = $script:NoPodmanPath
@@ -756,7 +812,7 @@ try {
         Assert-Equal 0 $r.Code ('version status: ' + $r.Err)
         Assert-Equal ($Name + ' 1.0.0') $r.Out.Trim() 'checkout version output'
         Assert-Equal 0 $r.Calls.Count 'no wsl.exe calls for --hull-version'
-        Assert-Equal 0 $r.PodmanCalls.Count 'no podman.exe calls for --hull-version'
+        Assert-Equal 0 (@($r.PodmanCalls)).Count 'no podman.exe calls for --hull-version'
         $env:PATH = $script:BasePath
         Assert-Equal 0 (Invoke-Install).Code 'install with VERSION'
         $installedEntry = Join-Path (Get-Target) ($Name + '.ps1')
@@ -866,9 +922,10 @@ try {
         $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @('--hull-help') }
         Assert-Equal 0 $r.Code 'status'
         Assert-Text 'FIXTURE_AGENT_WINDOWS_MACHINE' $r.Out 'Windows part'
-        Assert-Text 'The Podman machine ''hull'' is stopped' $r.Out 'machine guidance'
+        Assert-Text 'HELP-MAIN' $r.Out 'common help without a running machine'
         Assert-Text '--hull-advanced-setup' $r.Out 'advanced setup help without a running machine'
         Assert-Equal 0 (@($r.PodmanCalls | Where-Object { $_.Arguments[1] -in @('init', 'set', 'start', 'stop') })).Count 'help leaves machine stopped'
+        Assert-Equal 0 (@($r.Calls)).Count 'help runs no wsl.exe'
     }
     Test-Case 'Setup from the Windows checkout / First setup initializes dedicated machine with CA opt-in' {
         Write-FakeMachineState '' '' '' ''
@@ -1016,6 +1073,25 @@ try {
             Assert-Equal 0 $r.Code ('setup from the installed copy: ' + $r.Err)
             Assert-Equal '--hull-advanced-setup' $r.Calls[-1].Arguments[-1] 'installed workflow'
             Assert-Text ('start sessions with ' + $Name + ' from a project directory') $r.Out 'next step without .\'
+        } finally {
+            [IO.Directory]::Move($away, $script:Checkout)
+        }
+    }
+    Test-Case 'Self-contained installed copy / Help comes from the installed copy without the checkout' {
+        Assert-Equal 0 (Invoke-Install).Code 'install'
+        $target = Get-Target
+        [IO.File]::WriteAllText((Join-Path $target 'help/main.txt'), "INSTALLED-MAIN`n")
+        [IO.File]::WriteAllText((Join-Path $target 'help/netlog.txt'), "INSTALLED-NETLOG`n")
+        $away = $script:Checkout + '-away'
+        [IO.Directory]::Move($script:Checkout, $away)
+        try {
+            $r = Invoke-Entry { & (Join-Path $target ($Name + '.ps1')) --hull-help }
+            Assert-Equal 0 $r.Code ('help from the installed copy: ' + $r.Err)
+            Assert-True ($r.Out.EndsWith("`nINSTALLED-MAIN`n")) 'common help of the installed copy'
+            $r = Invoke-Entry { & (Join-Path $target ($Name + '.ps1')) --hull-netlog help }
+            Assert-Equal 0 $r.Code ('topic help from the installed copy: ' + $r.Err)
+            Assert-Equal "INSTALLED-NETLOG`n" $r.Out 'topic help of the installed copy'
+            Assert-Equal 0 (@($r.Calls)).Count 'no wsl.exe call'
         } finally {
             [IO.Directory]::Move($away, $script:Checkout)
         }
@@ -1173,7 +1249,7 @@ try {
         Assert-True (-not [IO.Directory]::Exists((Get-Target))) 'folder removed'
         Assert-Text 'the shared dedicated Podman machine ''hull'' and the installation inside it stay' $r.Out 'machine note'
         Assert-Equal 0 $r.Calls.Count 'no wsl.exe call'
-        Assert-Equal 0 $r.PodmanCalls.Count 'no podman.exe call'
+        Assert-Equal 0 (@($r.PodmanCalls)).Count 'no podman.exe call'
         Assert-True ([IO.File]::Exists($cfgFile)) 'machine.json untouched by uninstall'
     }
     Test-Case 'Install and uninstall options used alone / Uninstall from a checkout; missing installation' {

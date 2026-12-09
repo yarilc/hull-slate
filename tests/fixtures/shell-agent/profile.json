@@ -19,7 +19,7 @@
     "command": "bash",
     "config_dir_env": "FIXTURE_SHELL_CONFIG_DIR",
     "config_home": ".config/fixture-shell",
-    "shared_dirs": [".config/openspec"]
+    "shared_dirs": [".config/fixture-shared"]
   },
   "auth": {}
 }

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "products": {
+    "hull-core": {"config": ".config/hull-core", "shared_dirs": [], "agent_mounts": []},
+    "hull-amber": {"config": ".claude", "shared_dirs": [], "agent_mounts": []},
+    "hull-cobalt": {"config": ".gemini", "shared_dirs": [], "agent_mounts": []},
+    "hull-jade": {"config": ".codex", "shared_dirs": [], "agent_mounts": []},
+    "hull-opal": {"config": ".rovodev", "shared_dirs": [".config/acli", ".local/share/acli"], "agent_mounts": [".agents"]},
+    "hull-quartz": {"config": ".pi", "shared_dirs": [".agents"], "agent_mounts": [".npm", ".gitconfig"]},
+    "hull-slate": {"config": ".config/opencode",
+                   "shared_dirs": [".local/share/opencode", ".cache/opencode", ".local/state/opencode"],
+                   "agent_mounts": [".agents"]}
+  }
+}

@@ -242,6 +242,23 @@ class MacOSLauncherTests(unittest.TestCase):
         self.assertEqual(command.read_bytes(), dispatcher)
         self.assertEqual(sorted(path.name for path in installation.iterdir()), ['current', 'releases'])
 
+    def test_host_data_commands_reach_the_guest_unchanged(self):
+        # --hull-acl, --hull-netlog and --hull-toolchain run like --hull-mirror: the guest
+        # gets the exact arguments and the Mac directory, which selects the project.
+        home, _, _ = self.mac_home()
+        project = self.base / 'shared project' / 'repo'
+        for args in (('--hull-mirror', 'list'), ('--hull-toolchain', 'check', str(home / 'recipes/state.json')), ('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
+                     ('--hull-acl', 'remove', '4985b2a3'), ('--hull-netlog', '--follow'),
+                     ('--hull-netlog', '--session', '2', '--json')):
+            with self.subTest(args=args):
+                status, payloads, _, _ = self.mac_main(home, args=args, cwd=project)
+                self.assertEqual(status, 0)
+                self.assertEqual(payloads[0]['args'], list(args))
+                self.assertEqual(payloads[0]['directory'], str(project))
+                self.assertEqual(payloads[0]['files'], {})
+                self.assertEqual(payloads[0]['env']['WRAPPER_HOST_SANDBOX_DIR'],
+                                 str(entry.mac_machine.config_dir(home.resolve())))
+
     def test_workspace_overlapping_the_mac_copy_or_command_is_refused(self):
         home, installation, command = self.mac_home()
         self.assertEqual(self.mac_main(home)[0], 0)
@@ -259,6 +276,79 @@ class MacOSLauncherTests(unittest.TestCase):
             self.assertEqual(entry.main(ROOT / PROFILE.wrapper, ['--hull-advanced-setup', '--hull-help'], {}), 0)
             self.assertIn('rootless Apple Silicon Podman Machine', out.getvalue())
             self.assertIn('hull', out.getvalue())
+
+    def help_main(self, args, root=ROOT, env=None):
+        """Run the entry on this (non-Darwin) host with every machine and Podman path forbidden."""
+        out = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(entry, 'ROOT', root))
+            for target in ('read_machine', 'invoke', 'establish_state'):
+                stack.enter_context(patch.object(entry, target, side_effect=AssertionError(target)))
+            for target in ('prepare_machine_for_setup', 'machine_session'):
+                stack.enter_context(patch.object(entry.mac_machine, target, side_effect=AssertionError(target)))
+            stack.enter_context(patch.object(entry.subprocess, 'run', side_effect=AssertionError('run')))
+            stack.enter_context(patch.object(entry.subprocess, 'Popen', side_effect=AssertionError('Popen')))
+            stack.enter_context(patch('sys.stdout', new=out))
+            status = entry.main(root / PROFILE.wrapper, list(args), env or {})
+        return status, out.getvalue()
+
+    def installed_copy(self):
+        home, installation, _ = self.mac_home()
+        self.assertEqual(self.mac_main(home)[0], 0)
+        return (installation / 'current').resolve()
+
+    def test_common_help_follows_the_mac_part_from_the_checkout_and_the_installed_copy(self):
+        release = self.installed_copy()
+        for root in (ROOT, release):
+            with self.subTest(root=root):
+                status, text = self.help_main(['--hull-help'], root)
+                self.assertEqual(status, 0)
+                mac, _, common = text.partition('\n\n')
+                for expected in (PROFILE.env('MACOS_MACHINE'), PROFILE.env('MACOS_INSTALL_DIR'), '--hull-setup',
+                                 '--hull-advanced-setup', 'rootless Apple Silicon Podman Machine', 'hull'):
+                    self.assertIn(expected, mac)
+                self.assertEqual(common, (root / 'help/main.txt').read_text())
+        # An installed copy serves its own release's file, not the checkout's.
+        (release / 'help/main.txt').write_text('release help\n')
+        self.assertTrue(self.help_main(['--hull-help'], release)[1].endswith('\n\nrelease help\n'))
+
+    def test_management_command_help_is_local_on_every_host(self):
+        release = self.installed_copy()
+        for root in (ROOT, release):
+            for topic, command in (('toolchain', '--hull-toolchain'), ('mirror', '--hull-mirror'),
+                                   ('acl', '--hull-acl'), ('netlog', '--hull-netlog')):
+                for form in ('help', '--help'):
+                    with self.subTest(root=root, command=command, form=form):
+                        status, text = self.help_main([command, form], root)
+                        self.assertEqual(status, 0)
+                        self.assertEqual(text, (root / f'help/{topic}.txt').read_text())
+        # Extra arguments are an ordinary invocation, which needs the Apple Silicon host.
+        with self.assertRaisesRegex(entry.SetupError, 'natively on Apple Silicon'):
+            self.help_main(['--hull-acl', 'help', 'list'])
+
+    def test_help_files_must_exist_in_the_checkout_or_installed_copy(self):
+        release = self.installed_copy()
+        (release / 'help/main.txt').unlink()
+        (release / 'help/acl.txt').unlink()
+        for args in (['--hull-help'], ['--hull-acl', 'help']):
+            with self.subTest(args=args):
+                with self.assertRaisesRegex(entry.SetupError, 'help file missing: .*help/.*reinstall or run setup'):
+                    self.help_main(args, release)
+
+    def test_bare_help_reaches_the_session_command(self):
+        home, _, _ = self.mac_home()
+        self.assertEqual(self.mac_main(home)[0], 0)
+        for args in (('--help',), ('-c', 'x', '--help')):
+            with self.subTest(args=args):
+                status, payloads, out, err = self.mac_main(home, args=args)
+                self.assertEqual(status, 0, err)
+                self.assertEqual(payloads[0]['args'], list(args))
+                self.assertNotIn('Session options', out)
+        with self.assertRaisesRegex(entry.SetupError, '--hull-setup must be its own invocation'):
+            self.mac_main(home, args=('--help', '--hull-setup'))
+        status, text = self.help_main(['--help', '--hull-help'])
+        self.assertEqual(status, 0)
+        self.assertIn('Session options:', text)
 
     def test_entry_uses_dedicated_sandboxes_lifecycle_and_host_ca_handoff(self):
         home, _, _ = self.mac_home()
