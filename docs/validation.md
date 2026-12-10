@@ -1,5 +1,15 @@
 # Sandbox Alignment Acceptance
 
+## Node.js 22.24.0 runtime base (2026-12-10)
+
+The root `Containerfile` pins the multi-platform index `sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070`. The Docker Registry configs for `linux/amd64` and `linux/arm64` both report Node.js 22.24.0.
+
+The credential-free `python3 -B -m unittest tests.test_image_pins tests.test_alignment tests.test_reference_copy` run passed **44 tests**. The shared base digest was the only change in the root recipe.
+
+The synthetic stale-image case `test_image_freshness_and_build_arguments` passed with a private executable fixture directory on the workspace mount. It verifies stale-image rejection and the maintenance build arguments.
+
+The Linux arm64 session exposes its rootless Podman service over TCP. `HULL_SLATE_NETWORK=unrestricted HULL_SLATE_MAINTENANCE=1 ./hull-slate.sh --hull-build` exited before the pull because the launcher requires local Podman or a same-host Unix socket. The local engine probe also lacked subordinate UID/GID mappings and writable CNI configuration. On a supported host, repeat the maintenance rebuild and verify `node --version` reports `v22.24.0`, then run `bash tests/run-runtime.sh` (including image smoke) and `bash tests/run-runtime.sh --qualification` for the supported restricted modes.
+
 ## Adoption of `hull-ref-15` (2026-12-10)
 
 Adopted `hull-core` commit `c16ab0d4b013739314ed63e83b72dedc8f7f7211` from `hull-ref-14`.
