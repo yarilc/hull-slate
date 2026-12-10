@@ -7,15 +7,15 @@ Provide one generic, reproducible OpenCode runtime image with the common toolset
 ## Requirements
 
 ### Requirement: Generic image with the common toolset
-The image SHALL be built on `docker.io/library/node:22-bookworm-slim` referenced by digest and SHALL provide OpenCode, OpenSpec and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
+The image SHALL be built on `docker.io/library/node:22-bookworm-slim` referenced by digest and SHALL provide OpenCode and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
 
 #### Scenario: Common toolset
 - **WHEN** the recipe is inspected
 - **THEN** it installs `bash`, `bubblewrap`, `bzip2`, `ca-certificates`, `coreutils`, `curl`, `diffutils`, `file`, `findutils`, `gawk`, `git`, `grep`, `jq`, `less`, `nano`, `patch`, `podman`, `procps`, `python3`, `ripgrep`, `sed`, `tar`, `unzip`, `util-linux`, `xz-utils` and `zip`
 
 #### Scenario: Tool inventory
-- **WHEN** image verification runs in a session as the mapped non-root user
-- **THEN** each listed tool, `opencode` and `openspec` are available and the image metadata defines no user-specific build argument
+- **WHEN** image verification runs in a session as the mapped non-root user with the operator toolchain library disabled
+- **THEN** each listed tool and `opencode` are available, `openspec` is absent, and the image metadata defines no user-specific build argument
 
 #### Scenario: Interactive interface on glibc
 - **WHEN** OpenTUI starts in a PTY on the generic image with the executable `/tmp`
@@ -47,7 +47,7 @@ The image recipe SHALL install OpenCode from recorded per-architecture official 
 
 ### Requirement: Version updates follow explicit maintenance
 Documentation SHALL describe the update procedure:
-- record the new OpenCode version and per-architecture URLs/SHA-256 checksums, OpenSpec version, or base digest;
+- record the new OpenCode version and per-architecture URLs/SHA-256 checksums or base digest; OpenSpec is not an image input, it comes from the operator toolchain library;
 - re-read provider metadata, active `OPENCODE_DISABLE_*` switches, and v2 `permissions` merge behavior;
 - rebuild with `--hull-build`;
 - rerun credential-free and real-engine checks, including OpenTUI;
@@ -93,8 +93,8 @@ Mirror and provider modes SHALL use the immutable egress proxy image named by `H
 The runtime image recipe SHALL fetch Debian packages only from `https://` sources, with TLS peer verification enabled for every fetch. The build SHALL NOT require outbound port 80 and SHALL NOT fall back to plain HTTP. The built image SHALL keep HTTPS Debian sources.
 
 #### Scenario: Host blocks outbound port 80
-- **WHEN** the runtime image is built under maintenance authorization on a host where outbound TCP 80 is blocked and HTTPS to the Debian, npm and container registries is reachable
-- **THEN** the build completes and the image reports the recorded OpenCode and OpenSpec versions
+- **WHEN** the runtime image is built under maintenance authorization with outbound TCP 80 blocked and HTTPS access to the Debian repositories, the base image registry and the recorded OpenCode GitHub Release archive, including HTTPS redirects
+- **THEN** the build completes and a container started directly from that image reports the recorded OpenCode version, with `command -v openspec` failing
 
 #### Scenario: Built image keeps HTTPS sources
 - **WHEN** a user inspects the Debian source configuration inside a container started from the runtime image
