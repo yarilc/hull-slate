@@ -179,7 +179,7 @@ class SetupWrapperTests(unittest.TestCase):
                                     cwd=self.workspace, env=env | {PROFILE.approval_bypass_env: 'invalid'},
                                     text=True, capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('Container options:', result.stdout)
+            self.assertIn('Session options:', result.stdout)
             code, output = pty_run(['/bin/bash', str(WRAPPER)],
                                    env, self.workspace, [])
             self.assertEqual(code, 1, output)

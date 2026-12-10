@@ -184,7 +184,8 @@ class WrapperTests(unittest.TestCase):
         for relative in ('.config/opencode', '.local/share/opencode', '.cache/opencode', '.local/state/opencode'):
             self.assertIn(f'{self.home / relative}:/hull-home/{relative}:rw', volumes)
         self.assertFalse(any(v.startswith('/srv') or 'srv-data/opencode' in v for v in volumes))
-        self.assertIn('/hull-home:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
+        self.assertIn('/hull-home:rw,nosuid,nodev,exec,notmpcopyup,size=512m,mode=1777',
+                      self.options(create, '--tmpfs'))
         self.assertIn('/tmp:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
         self.assertFalse(any('.claude' in a for a in create))
         self.assertEqual(self.command(create), ['--standalone', 'run', 'x'])

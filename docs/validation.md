@@ -1,5 +1,46 @@
 # Sandbox Alignment Acceptance
 
+## Stale host-unit-test assertions (2026-12-10)
+
+Change `fix-opal-slate-host-unit-tests` corrected two wrapper-owned assertions
+after `hull-ref-14`: the `/hull-home` tmpfs check now requires the adopted
+`notmpcopyup` flag while keeping the independent `/tmp` check, and the setup
+dispatch check now requires the rendered `Session options:` heading. No shared
+file, launcher, or runtime behavior changed.
+
+Commands ran with `HULL_TEST_TMPDIR` pointed at a private directory on the
+workspace mount. Two environments were used:
+
+| Environment | Result |
+| --- | --- |
+| Session host: Linux `aarch64`, Python 3.11.2, remote TCP Podman context only, `AF_UNIX` bind through `/proc/self/fd` denied | `python3 -B -m unittest discover -s tests -p test_wrapper.py -v`: 15 tests, the corrected `test_fixed_xdg_bases_and_unrestricted_layout` passed; 12 other `RestrictedTests` failed because the shared synthetic control helper could not bind its Unix socket (`PermissionError: [Errno 1] Operation not permitted`). `python3 -B -m unittest discover -s tests -p test_setup_wrapper.py -v`: 11/11 passed, including `test_missing_mode_keeps_help_setup_and_fixed_qualification_dispatch`. |
+| Disposable `localhost/al2023-systemd:1.0.0` container on the same `aarch64` engine, `--network=none`, private workspace mount, Python 3.9.25, non-root uid `501:1000`; Unix socket binds succeed | `python3 -B -m unittest discover -s tests -p test_wrapper.py -v`: 15/15 passed (94.651 s). `python3 -B -m unittest discover -s tests -p test_setup_wrapper.py -v`: 11/11 passed (19.225 s). |
+
+The container run supplies the socket-capable Linux evidence the sandbox host
+cannot. The session's socket restriction is an environment limit, not a
+regression from these assertion updates.
+
+Pending evidence, kept separate from the results above:
+
+- the `verify` job for the candidate commit, once publication makes that commit
+  available on GitHub: confirm the full `Host unit tests` step passes, including
+  `setup_wrapper`, and that the release packaging dry-run passes;
+- a rerun on a native x64 Linux host remains follow-up verification, not a
+  blocker for this change.
+
+Integration checks in this checkout: `git diff --check` exited 0, and
+`python3 -B -m unittest discover -s tests -p test_reference_copy.py -v` passed
+5/5, including `test_sibling_checkout_at_the_reference_tag_matches`, which
+compared the shared files with the sibling `hull-core` tree. The manifest still
+selects `hull-ref-14` at `c0888449eae94fa1eeb156a25b47fef3805bf1b2`; no shared
+file was edited.
+
+Hosted verification is pending: no candidate commit has been published yet
+(the fixes are uncommitted on the `hull-ref-14` baseline), and no GitHub CLI is
+available in this session. The `verify` job links and outcomes for the exact
+candidate commits will be added here once publication makes those runs
+available.
+
 ## Adoption of `hull-ref-14`: 2026-12-10
 
 Copied from `hull-core` tag `hull-ref-14` (commit `c088844`): `.github/workflows/ci.yml`.
