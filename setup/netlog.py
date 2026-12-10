@@ -10,6 +10,7 @@ directory, outside every session mount.
 """
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -73,23 +74,23 @@ def retain(runtime, project, session):
     token = session_token(session)
     directory = project_dir(runtime, project, create=True)
     active = directory / 'active'
-    if active.is_dir() and not active.is_symlink():
-        try:
-            (active / token).unlink()
-        except FileNotFoundError:
-            pass
     source = Path(session) / 'logs' / 'traffic.jsonl'
     try:
-        descriptor = regular(source)
-    except FileNotFoundError:
-        return None
-    os.close(descriptor)
-    target = directory / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + token + '.jsonl')
-    os.rename(source, target)
-    os.chmod(target, 0o600, follow_symlinks=False)
-    for old in retained(directory)[KEEP:]:
-        old.unlink()
-    return target
+        try:
+            descriptor = regular(source)
+        except FileNotFoundError:
+            return None
+        os.close(descriptor)
+        target = directory / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + token + '.jsonl')
+        os.rename(source, target)
+        os.chmod(target, 0o600, follow_symlinks=False)
+        for old in retained(directory)[KEEP:]:
+            old.unlink()
+        return target
+    finally:
+        # A follower may still need to open the retained file when the marker disappears.
+        if active.is_dir() and not active.is_symlink():
+            (active / token).unlink(missing_ok=True)
 
 
 def retained(directory):
@@ -157,24 +158,28 @@ def readable(line):
 class Reader:
     """Complete lines of a growing log, read from the last position."""
 
-    def __init__(self, path, raw):
-        self.path, self.raw, self.offset, self.pending = path, raw, 0, b''
+    def __init__(self, raw):
+        self.raw = raw
+        self.handle = None
+        self.pending = b''
 
-    def read(self):
-        try:
-            descriptor = regular(self.path)
-        except FileNotFoundError:
-            return False
-        with os.fdopen(descriptor, 'rb') as handle:
-            handle.seek(self.offset)
-            data = handle.read()
-        self.offset += len(data)
-        *lines, self.pending = (self.pending + data).split(b'\n')
+    def read(self, path):
+        if self.handle is None:
+            try:
+                descriptor = regular(path)
+            except FileNotFoundError:
+                return False
+            self.handle = os.fdopen(descriptor, 'rb')
+        *lines, self.pending = (self.pending + self.handle.read()).split(b'\n')
         for line in lines:
             if line.strip():
                 text = line.decode('utf-8', 'replace')
                 print(text if self.raw else readable(text), flush=True)
         return True
+
+    def close(self):
+        if self.handle is not None:
+            self.handle.close()
 
 
 def show(argv, env):
@@ -209,19 +214,24 @@ def show(argv, env):
         if index >= len(logs):
             raise SetupError(f'only {len(logs)} retained traffic log(s) exist for this project.')
         path = logs[index]
-    reader = Reader(path, args.json)
     print(PROFILE.message_prefix + ('running session ' + session.name if session else 'retained log ' + path.name),
           file=sys.stderr)
-    reader.read()
-    if not args.follow or session is None:
-        return 0
-    try:
-        while session.is_dir() and (directory / 'active' / session.name).is_file():
-            time.sleep(POLL)
-            reader.read()
-    except KeyboardInterrupt:
-        return 130
-    reader.read()
+    with closing(Reader(args.json)) as reader:
+        if not args.follow or session is None:
+            reader.read(path)
+            return 0
+        try:
+            reader.read(path)
+            while session.is_dir() and (directory / 'active' / session.name).is_file():
+                time.sleep(POLL)
+                reader.read(path)
+            if not reader.read(path):
+                suffix = f'-{session.name}.jsonl'
+                archived = next((log for log in retained(directory) if log.name.endswith(suffix)), None)
+                if archived is not None:
+                    reader.read(archived)
+        except KeyboardInterrupt:
+            return 130
     print(PROFILE.message_prefix + 'session ended', file=sys.stderr)
     return 0
 
