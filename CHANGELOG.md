@@ -5,6 +5,35 @@ All notable changes to `hull-slate` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0]
+
+### Added
+
+- Adopt shared reference `hull-ref-15` with project egress ACLs (`--hull-acl`,
+  `hull-fetch`), the per-project traffic log (`--hull-netlog`) and persistent
+  state for schema 3 toolchains. Use `--hull-toolchain check <recipe.json>` to
+  validate a recipe offline.
+
+### Changed
+
+- **OpenSpec migration (breaking).** The runtime image drops the bundled CLI
+  and sessions stop mounting the host's `~/.config/openspec`. Register the
+  recipe from the [standalone OpenSpec kit](https://github.com/yarilc/openspec-toolchain)
+  with `hull-slate --hull-toolchain add <recipe.json>`. Copy the contents of your
+  existing configuration manually into `openspec/.config/openspec/` under
+  `~/.config/hull-toolchain-state/` on Linux and WSL or under
+  `.config/hull/shared/.config/hull-toolchain-state/` in your desktop home on
+  macOS and Windows. See [toolchain state](docs/toolchains.md#toolchain-state).
+
+### Fixed
+
+- `--hull-netlog --follow` emits the selected session's final complete records
+  once, in order, even when retention moves the log between reads.
+- Release archives include the [OpenCode guide](docs/opencode.md) and validate
+  local document paths and headings in both formats. The setup reference links
+  to the [Desktop Podman Machine setup](docs/setup.md#desktop-podman-machine-setup)
+  section for macOS and Windows.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added
