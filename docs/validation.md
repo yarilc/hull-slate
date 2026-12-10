@@ -1,5 +1,33 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-15` (2026-12-10)
+
+Adopted `hull-core` commit `c16ab0d4b013739314ed63e83b72dedc8f7f7211` from `hull-ref-14`.
+The copied files are `.github/scripts/package_release.py`, `setup/netlog.py`,
+`tests/test_netlog.py` and `tests/test_release_packaging.py`. The manifest checks
+all shared files against the reference. The
+[reference validation](https://github.com/yarilc/hull-core/blob/c16ab0d4b013739314ed63e83b72dedc8f7f7211/docs/validation.md#release-hull-ref-15-2026-12-10)
+holds the results for shared tests and both fixes. The adoption checklist used
+map SHA-256 `1eb6b04bd0d60a1f72a7dbbddc6e905662c040f3b5a92f2ec66002c7365dbbd4`.
+
+The working session used Python 3.11.2 and executable workspace-mounted test
+storage. The runtime modes ran serially through the session's Podman setup.
+The setup guide now links to its Desktop Podman Machine setup heading.
+
+| Check | Result |
+| --- | --- |
+| `python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed, 61 cases with one skip. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed. |
+| Reference renderer with `--check --target ../hull-slate --tag hull-ref-15` | Passed. |
+| `bash tests/run-runtime.sh --setup-runtime` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+| `bash tests/run-runtime.sh --qualification` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+| `bash tests/run-runtime.sh --wrapper` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+| `bash tests/run-runtime.sh --network` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+
+Follow-up after closure:
+
+- Run `bash tools/adoption-run.sh ../hull-slate hull-ref-14 hull-ref-15` from the reference checkout on native Linux or WSL with the prepared images and supported rootless Podman service.
+
 ## Stale host-unit-test assertions (2026-12-10)
 
 Change `fix-opal-slate-host-unit-tests` corrected two wrapper-owned assertions

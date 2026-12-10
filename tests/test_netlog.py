@@ -65,7 +65,15 @@ class NetlogTests(unittest.TestCase):
         self.assertEqual(pointer.read_text(), str(session) + '\n')
         self.assertEqual(pointer.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.logs.stat().st_mode & 0o777, 0o700)
-        self.launch('retain', session)
+        rename = os.rename
+
+        def move_log(source, target):
+            self.assertTrue(pointer.is_file())
+            rename(source, target)
+            self.assertTrue(pointer.is_file())
+
+        with patch.object(netlog.os, 'rename', side_effect=move_log):
+            self.launch('retain', session)
         self.assertFalse(pointer.exists())
         [retained] = netlog.retained(self.logs)
         self.assertRegex(retained.name, r'^\d{8}T\d{6}Z-session\.Ab12Cd34Ef56\.jsonl$')
@@ -78,6 +86,15 @@ class NetlogTests(unittest.TestCase):
         self.launch('retain', session)
         self.assertEqual(netlog.retained(self.logs), [])
         self.assertEqual(list((self.logs / 'active').iterdir()), [])
+
+    def test_retention_failure_clears_the_pointer(self):
+        session = self.session()
+        self.launch('activate', session)
+        with patch.object(netlog.os, 'rename', side_effect=PermissionError('cannot retain log')):
+            with self.assertRaisesRegex(PermissionError, 'cannot retain log'):
+                self.launch('retain', session)
+        self.assertFalse((self.logs / 'active' / session.name).exists())
+        self.assertTrue((session / 'logs' / 'traffic.jsonl').is_file())
 
     def test_the_eleventh_session_removes_the_oldest_log(self):
         self.logs.mkdir(parents=True, mode=0o700)
@@ -168,6 +185,88 @@ class NetlogTests(unittest.TestCase):
             output, error = self.show('--follow')
         worker.join()
         self.assertEqual([line.split(' ')[3] for line in output.splitlines()], ['allowed', 'denied'])
+        self.assertIn('session ended', error)
+
+    def test_follow_drains_the_retained_tail_once(self):
+        closed = {'kind': 'connect', 'outcome': 'closed', 'host': 'docs.test', 'port': 443}
+        partial = json.dumps(DENIED)
+        for raw in (False, True):
+            with self.subTest(raw=raw):
+                session = self.session(f'session.mode{int(raw)}', [ALLOWED])
+                self.launch('activate', session)
+                log = session / 'logs' / 'traffic.jsonl'
+                with log.open('a') as handle:
+                    handle.write(partial[:20])
+                records = [json.dumps(record) for record in (ALLOWED, DENIED, closed)]
+                expected = records if raw else [netlog.readable(record) for record in records]
+                output = io.StringIO()
+
+                def finish_session(_interval):
+                    self.assertEqual(output.getvalue().splitlines()[-1], expected[0])
+                    with log.open('a') as handle:
+                        handle.write(partial[20:] + '\n' + records[-1] + '\n')
+                    self.launch('retain', session)
+
+                args = ['show', '--follow'] + (['--json'] if raw else [])
+                with patch.object(netlog.time, 'sleep', side_effect=finish_session), \
+                        redirect_stdout(output), redirect_stderr(output):
+                    self.assertEqual(netlog.main(args, self.env), 0)
+                self.assertEqual(output.getvalue().splitlines(), [
+                    netlog.PROFILE.message_prefix + f'running session {session.name}',
+                    *expected,
+                    netlog.PROFILE.message_prefix + 'session ended',
+                ])
+
+    def test_follow_closes_the_log_on_completion_and_interrupt(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                session = self.session(f'session.stop{int(interrupted)}')
+                self.launch('activate', session)
+                log = session / 'logs' / 'traffic.jsonl'
+                pointer = self.logs / 'active' / session.name
+
+                with log.open('rb') as handle:
+                    def stop_following(_interval):
+                        self.assertFalse(handle.closed)
+                        if interrupted:
+                            raise KeyboardInterrupt
+                        pointer.unlink()
+
+                    with patch.object(netlog, 'regular', return_value=handle.fileno()) as open_log, \
+                            patch.object(netlog.os, 'fdopen', return_value=handle), \
+                            patch.object(netlog.time, 'sleep', side_effect=stop_following):
+                        _, error = self.show('--follow', status=130 if interrupted else 0)
+                    open_log.assert_called_once_with(log)
+                    self.assertTrue(handle.closed)
+                self.assertEqual('session ended' in error, not interrupted)
+
+    def test_follow_opens_the_selected_retained_log_if_it_missed_the_live_file(self):
+        session = self.session('session.selected', records=None)
+        self.launch('activate', session)
+        record = json.dumps(ALLOWED) + '\n'
+
+        def finish_sessions(_interval):
+            (session / 'logs' / 'traffic.jsonl').write_text(record)
+            with patch.object(netlog.time, 'strftime', return_value='20261201T000000Z'):
+                self.launch('retain', session)
+            with patch.object(netlog.time, 'strftime', return_value='20261202T000000Z'):
+                self.launch('retain', self.session('session.newer', [DENIED]))
+
+        with patch.object(netlog.time, 'sleep', side_effect=finish_sessions):
+            output, error = self.show('--follow', '--json')
+        self.assertEqual(output, record)
+        self.assertIn('running session session.selected', error)
+        self.assertIn('session ended', error)
+        self.assertEqual(self.show('--json')[0], json.dumps(DENIED) + '\n')
+        self.assertEqual(self.show('--session', '2', '--json')[0], record)
+
+    def test_follow_ends_without_records_when_the_selected_session_has_no_log(self):
+        self.launch('retain', self.session('session.other'))
+        session = self.session(records=None)
+        self.launch('activate', session)
+        with patch.object(netlog.time, 'sleep', side_effect=lambda _: self.launch('retain', session)):
+            output, error = self.show('--follow', '--json')
+        self.assertEqual(output, '')
         self.assertIn('session ended', error)
 
     def test_readable_lines_cover_tunnels_markers_and_hostile_values(self):
