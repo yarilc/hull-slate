@@ -18,6 +18,7 @@ hull-slate --hull-mirror remove npm               # remove a profile
 
 - **File paths only:** `add` takes a profile JSON file path outside writable workspaces, worktree parents, and state directories (Windows drive paths `C:\...` are translated on Windows). Reviewed companion profiles for `npm`, `pypi`, `maven-central`, `crates-io`, `go`, `rocky9`, and `al2023` live in the standalone toolchain repositories (see [docs/toolchains.md](toolchains.md#standalone-toolchain-repositories)).
 - **Live checks:** `verify` probes each configured upstream index (and Go `sumdb` `latest` tree head when declared) using the mirror's outbound address and TLS policy, reporting failures clearly on Python 3.9+.
+- **Upgrading Hull:** shared mirror storage (`hull-mirrors`) is not guaranteed backward-compatible across Hull upgrades. Before upgrading Hull, list and remove installed mirror profiles (`hull-slate --hull-mirror list`, then `hull-slate --hull-mirror remove <name>`). After upgrading, reload each profile with `hull-slate --hull-mirror add <profile.json>`.
 
 ### Selecting profiles per session
 
@@ -59,6 +60,7 @@ hull-slate --hull-acl remove <id>                             # remove one ACL b
 - **GitHub preset:** `github.com/<owner>/<repo>` grants exactly `https://raw.githubusercontent.com/<owner>/<repo>/`, `https://github.com/<owner>/<repo>/archive/` and `https://codeload.github.com/<owner>/<repo>/`. No other GitHub page, API, release asset or write operation is granted. `add` prints the routes before storing the rule.
 - **Activation:** ACLs are active only in `mirror` mode and, on agent wrappers, next to provider access in `provider` mode. Each launch snapshots them and lists them after the mirror profiles; a change applies to the next launch. An `offline` launch prints how many ACLs are inactive and opens no channel.
 - **Moved projects:** ACLs stay with the old path; `list` reports such files as orphaned and never moves them.
+- **Upgrading Hull:** shared project ACL storage (`hull-acl`) is not guaranteed backward-compatible across Hull upgrades. Before upgrading Hull, list and remove each project's ACLs from its project directory (`hull-slate --hull-acl list`, then `hull-slate --hull-acl remove <id>`). After upgrading, reload them with `hull-slate --hull-acl add <rule>`.
 
 ### Reading through an ACL in a session
 

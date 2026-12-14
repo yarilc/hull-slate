@@ -132,6 +132,8 @@ elif args[:2]==['image','exists']:
 elif args[:2]==['image','inspect']:
     if '{{.Os}} {{.Architecture}}' in args:
         print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + 'amd64'))
+    elif '{{json .Labels}}' in args:
+        print(os.environ.get('SETUP_TEST_IMAGE_LABELS', 'null'))
     else:
         print(os.environ.get('SETUP_TEST_TAG_COUNT','1') if 'RepoTags' in args[-2] else 'sha256:'+'a'*64)
 elif args[0] in ('build','pull','tag','untag'):
@@ -1265,6 +1267,125 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         with patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64):
             with self.assertRaises(common.SetupError):
                 setup.build_image(release, 'Containerfile', 'localhost/test:failure', env | {'SETUP_TEST_FAIL': 'build'})
+
+    def test_build_image_labels_shared_recipes_with_product_name(self):
+        # container-setup: Per-wrapper setup image identity / Two wrappers on the same engine get distinct image IDs.
+        _, release = self.release()
+        env = self.env | {name('MAINTENANCE'): '1'}
+        for recipe in ('launcher/engine/Containerfile', 'network/Containerfile', 'network/guard-build.Containerfile'):
+            with self.subTest(recipe=recipe):
+                self.log.unlink(missing_ok=True)
+                with patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64), \
+                        patch.object(setup, 'require_native_image', new=lambda *_: None):
+                    setup.build_image(release, recipe, 'localhost/test:labeled', env)
+                build = next(c for c in self.calls() if c['args'][0] == 'build')
+                index = build['args'].index('--label')
+                self.assertEqual(build['args'][index + 1], f'{setup.PRODUCT_LABEL}={PROFILE.name}')
+        # Two distinct profiles produce different product labels on the same shared recipe.
+        labels = []
+        for product in ('wrapper-alpha', 'wrapper-beta'):
+            self.log.unlink(missing_ok=True)
+            with patch.object(setup.PROFILE, 'name', product), \
+                    patch.object(setup, 'image_identity', return_value='sha256:' + 'b' * 64), \
+                    patch.object(setup, 'require_native_image', new=lambda *_: None):
+                setup.build_image(release, 'launcher/engine/Containerfile', f'localhost/{product}-engine:setup-1', env)
+            build = next(c for c in self.calls() if c['args'][0] == 'build')
+            index = build['args'].index('--label')
+            labels.append(build['args'][index + 1])
+        self.assertEqual(labels, [f'{setup.PRODUCT_LABEL}=wrapper-alpha', f'{setup.PRODUCT_LABEL}=wrapper-beta'])
+        self.assertNotEqual(labels[0], labels[1])
+
+    def test_image_product_label_parses_present_missing_null_and_invalid_responses(self):
+        self.assertEqual(
+            setup.image_product_label('img', self.env | {'SETUP_TEST_IMAGE_LABELS': json.dumps({
+                setup.PRODUCT_LABEL: PROFILE.name,
+                'io.containers.capabilities': 'SETUID,SETGID,SYS_CHROOT,CHOWN',
+            })}),
+            PROFILE.name,
+        )
+        self.assertEqual(setup.image_product_label('img', self.env | {'SETUP_TEST_IMAGE_LABELS': '{}'}), '')
+        self.assertEqual(setup.image_product_label('img', self.env | {'SETUP_TEST_IMAGE_LABELS': 'null'}), '')
+        self.assertEqual(
+            setup.image_product_label('img', self.env | {'SETUP_TEST_IMAGE_LABELS': json.dumps({
+                setup.PRODUCT_LABEL: 'other-wrapper',
+            })}),
+            'other-wrapper',
+        )
+        for bad in ('not-json', '["not-a-dict"]'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(common.SetupError, 'image labels'):
+                setup.image_product_label('img', self.env | {'SETUP_TEST_IMAGE_LABELS': bad})
+
+    def test_advanced_setup_reuses_shared_recipe_images_only_with_matching_product_label(self):
+        # container-setup: Per-wrapper setup image identity / Reuse migrates off unlabeled and accepts matching labeled.
+        root, old = self.release('old-labeled')
+        previous_value = self.egress_value('provider') | {
+            'image': PROFILE.image('agent', 'setup-old-labeled'),
+            'image_id': 'a' * 64,
+            'engine_image': 'e' * 64,
+            'engine_sources_sha256': engine.inputs_identity(old),
+            'engine_seccomp_sha256': '1' * 64,
+            'proxy_image': 'c' * 64,
+            'toolchain_image': 'b' * 64,
+            'guard_sources_sha256': '0' * 64,  # force guard compile so toolchain image is exercised
+        }
+        (old / 'setup.json').unlink()
+        common.save(old / 'setup.json', previous_value)
+        setup.activate(root, old, Path(previous_value['command']))
+        identities = {
+            previous_value['image']: 'a' * 64,
+            previous_value['engine_image']: 'e' * 64,
+            previous_value['toolchain_image']: 'b' * 64,
+            previous_value['proxy_image']: 'c' * 64,
+        }
+        for case, label_value, expect_reuse in (
+            ('unlabeled', '', False),
+            ('foreign', 'other-wrapper', False),
+            ('matching', PROFILE.name, True),
+        ):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                # Reset current symlink to old before each subtest.
+                pointer = root / 'current'
+                if pointer.is_symlink():
+                    pointer.unlink()
+                os.symlink('releases/old-labeled', pointer)
+                value = previous_value.copy()
+                stack.enter_context(patch.object(setup.sys.stdin, 'isatty', return_value=True))
+                stack.enter_context(patch.object(setup.sys.stdout, 'isatty', return_value=True))
+                stack.enter_context(patch.object(setup, 'check_prerequisites', return_value=None))
+                stack.enter_context(patch.object(setup, 'questionnaire', return_value=(value, old)))
+                stack.enter_context(patch.object(setup, 'planned_paths', return_value=root))
+                stack.enter_context(patch.object(setup, 'owned_command', return_value=None))
+                stack.enter_context(patch.object(setup, 'prepare_service', return_value=self.env))
+                stack.enter_context(patch.object(setup, 'image_identity',
+                                                 side_effect=lambda name_, _env: identities.get(name_, '')))
+                stack.enter_context(patch.object(setup, 'image_product_label', return_value=label_value))
+                stack.enter_context(patch.object(setup, 'engine_delegation', return_value=([], 'systemd', '6.6')))
+                stack.enter_context(patch.object(setup, 'selinux_enabled', return_value=False))
+                stack.enter_context(patch.object(setup, 'yes', side_effect=[False, True]))
+                stack.enter_context(patch.object(setup, 'prepare_state', return_value=[]))
+                stack.enter_context(patch.object(setup, 'require_native_image', new=lambda *_: None))
+                stack.enter_context(patch.object(setup, 'smoke', return_value=None))
+                stack.enter_context(patch.object(setup, 'activate', return_value=None))
+                stack.enter_context(patch.object(setup, 'reverify_toolchains', return_value=None))
+                stack.enter_context(patch.object(setup, 'offer_toolchain_restore', return_value=None))
+                stack.enter_context(patch.object(setup, 'authenticate', return_value='pending'))
+                stack.enter_context(patch.object(setup, 'save_host_preferences', return_value=None))
+                run_mock = stack.enter_context(patch.object(setup, 'run', return_value=''))
+                build_mock = stack.enter_context(patch.object(setup, 'build_image', return_value='f' * 64))
+                stack.enter_context(patch('builtins.print'))
+                setup.main(advanced=True)
+                built_recipes = [c.args[1] for c in build_mock.call_args_list]
+                if expect_reuse:
+                    self.assertEqual(built_recipes, [])
+                    tagged_ids = [c.args[0][2] for c in run_mock.call_args_list if c.args[0][:2] == ['podman', 'tag']]
+                    self.assertIn('e' * 64, tagged_ids)
+                    self.assertIn('b' * 64, tagged_ids)
+                    self.assertIn('c' * 64, tagged_ids)
+                else:
+                    self.assertEqual(
+                        sorted(built_recipes),
+                        ['launcher/engine/Containerfile', 'network/Containerfile', 'network/guard-build.Containerfile'],
+                    )
 
     def test_setup_refuses_pinned_base_from_another_architecture_before_build(self):
         _, release = self.release()
