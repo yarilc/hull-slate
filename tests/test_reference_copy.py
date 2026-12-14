@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-16'
-REFERENCE_COMMIT = '86ad198e8a977bd05f23b7e760fb37a5a2cbcad1'
+REFERENCE_TAG = 'hull-ref-17'
+REFERENCE_COMMIT = '6d60f4a00e3019c4aaf42402f7404573306268f3'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -85,7 +85,7 @@ MANIFEST = {
     'setup/launch.py': '5a909a85bba50409ddbd14b9727e67e3d068fb1da9255b2b41533e8c4ba99a91',
     'setup/mirrors.py': '187d82d2198e955402fb712d4a65e5c777c2320f09941ea735cbc205bc7c3cda',
     'setup/netlog.py': '0fdf9834770c019bbff919b5bd7bfbb51fa6852e0229b85c5ad705d11dce1e82',
-    'setup/setup.py': 'de3be343cec7b426b9356f75d5ebd8a2b341427cab9cc17bc720caafa9d8adf8',
+    'setup/setup.py': '11d70290b320fb89ac60aa94ba4ffe2069fc9c8bf69d333373893cd9b9a5b5a8',
     'setup/smoke.py': 'd6eaf1899877b8b3c4f8433d41e57afd557bd528629ddd0030941fe322e985ea',
     'setup/toolchains.py': '654bca86737fe35632bb44a798dee35a50a6de9ac3bb361873ae111536d4158f',
     'tests/fake_podman.py': '07b2326d60a4452d6fcb638b4702e140fca35ff461a22862b4c0ef43bdb08d70',
@@ -135,7 +135,7 @@ MANIFEST = {
     'tests/test_qualification.py': 'ff8296f591e2ab1b1cfc6836bca071e7d1cc8f31632515eb5fd46360f3e21b9a',
     'tests/test_release_packaging.py': '73f12c54562b431c0efaea635bab43f088754196b7639a2232a9f7ba4563efe5',
     'tests/test_session.py': '49161e9ecfd7a5d4d168f18a4dca2432de21b9f686a7c5b5360340a4632eee97',
-    'tests/test_setup.py': 'be79ac1e502bde015ba2ae5c377fe7f98e029370efe520f41d4f4c4e92ac28cf',
+    'tests/test_setup.py': '4b8d12b2efc3e2083fbce270ef1bfdd369ec24708132b2f958584685b23b967e',
     'tests/test_tls_client_hello.py': '7d8f889af0c4a8f6d40038bdbda915f3afa3adc08c47b5506a02180b595b7ccc',
     'tests/test_tls_proxy.py': '5e3c3a3b629b7a0813035f0a82c071d7db12318ffb07ba19a2b7b77fb6c88ecc',
     'tests/test_toolchains.py': '193bb22d3850922bee272f5a651447f6f9ef3886219a101b274c07bc3b5be4bb',

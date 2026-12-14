@@ -37,6 +37,7 @@ TOOLCHAIN_IMAGE = PROFILE.image('toolchain', 'development')
 PREFIX = PROFILE.message_prefix
 NAME = PROFILE.display_name
 GUARD = 'hull-egress-guard'
+PRODUCT_LABEL = 'io.hull.product'
 import agent_budgets  # noqa: E402  (protected network code beside common.py's path entry)
 from proxy_hardening import PIDS_LIMIT as PROXY_PIDS_LIMIT  # noqa: E402
 import engine  # noqa: E402
@@ -688,6 +689,32 @@ def image_identity(name, env):
     return identity
 
 
+def image_product_label(name, env):
+    """Return the io.hull.product label of an existing image, or '' when absent."""
+    output = run(['podman', 'image', 'inspect', '--format', '{{json .Labels}}', name], env, capture=True)
+    line = output[:-1] if output.endswith('\n') else output
+    if not line or '\n' in line or '\r' in line:
+        raise SetupError('Invalid Podman response: expected a single image labels record.')
+    try:
+        labels = json.loads(line)
+    except ValueError:
+        raise SetupError('Invalid Podman image labels response.') from None
+    if labels is None:
+        return ''
+    if not isinstance(labels, dict):
+        raise SetupError('Invalid Podman image labels response.')
+    value = labels.get(PRODUCT_LABEL, '')
+    return value if isinstance(value, str) else ''
+
+
+def reusable_product_image(name, env):
+    """Return an existing image ID only when its io.hull.product label matches this profile."""
+    identity = image_identity(name, env)
+    if not identity or image_product_label(identity, env) != PROFILE.name:
+        return ''
+    return identity
+
+
 def require_native_image(name, env):
     reported = record(['podman', 'image', 'inspect', '--format', '{{.Os}} {{.Architecture}}', name], env)
     operating_system, _, image_arch = reported.partition(' ')
@@ -728,8 +755,11 @@ def build_image(release, recipe, tag, env, ca_bundle='', *, selinux=False):
             staged.write_bytes(data)
             staged.chmod(0o400)
             secret = ['--secret', 'id=build-ca,src=' + str(staged)]
-        run(['podman', 'build', '--pull=never', *secret, '--tag', tag, '--file', recipe_path,
-             recipe_path.parent], env, timeout=None)
+        # Label every shared-recipe setup image with this product's name so each
+        # wrapper gets its own image ID while sharing filesystem layers on disk
+        # (isolate-wrapper-setup-images, design D1).
+        run(['podman', 'build', '--pull=never', *secret, '--label', PRODUCT_LABEL + '=' + PROFILE.name,
+             '--tag', tag, '--file', recipe_path, recipe_path.parent], env, timeout=None)
     identity = image_identity(tag, env)
     if not identity:
         raise SetupError('Built image is unavailable after preparation.')
@@ -1330,13 +1360,14 @@ def main(*, advanced=True):
         env = prepare_service(value, changes, advanced=advanced)
         images = {'runtime': image_identity(previous['image'] if previous else RUNTIME_IMAGE, env), 'engine': ''}
         if previous and previous['engine_image']:
-            images['engine'] = image_identity(previous['engine_image'], env)
+            images['engine'] = reusable_product_image(previous['engine_image'], env)
         if value['network'] != 'unrestricted':
-            images['toolchain'] = image_identity(previous['toolchain_image'] if previous and previous['toolchain_image'] else TOOLCHAIN_IMAGE, env)
+            images['toolchain'] = reusable_product_image(
+                previous['toolchain_image'] if previous and previous['toolchain_image'] else TOOLCHAIN_IMAGE, env)
             images['guard_release'] = str(old_release) if old_release else ''
         if value['network'] in ('mirror', 'provider'):
             reusable = proxy_reusable(previous, old_release)
-            images['proxy'] = image_identity(previous['proxy_image'], env) if reusable else ''
+            images['proxy'] = reusable_product_image(previous['proxy_image'], env) if reusable else ''
         print('\nSetup plan:')
         for key in ('network', 'auth', 'installation', 'command', 'state_dir', 'config_dir', 'endpoint',
                     'yolo', 'worktree', 'memory_limit', 'cpu_limit', 'pids_limit',
