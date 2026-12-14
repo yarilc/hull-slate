@@ -29,6 +29,7 @@ jobs:
           set -Eeuo pipefail
           git diff --check
           python3 -I -B .github/scripts/package_release.py --check-version
+          python3 -I -B .github/scripts/package_release.py --report-smoke
           if [ -f tools/render_docs.py ]; then
             python3 -I tools/render_docs.py --check
           fi
@@ -44,8 +45,8 @@ jobs:
       - name: PSScriptAnalyzer and PowerShell shim tests
         run: |
           set -Eeuo pipefail
-          pssa_version=1.24.0
-          pssa_sha256=e86c97d44bb1bc8a1de35e753b85ea1d938f6f9f881639a181507e079bca4556
+          pssa_version=1.25.0
+          pssa_sha256=14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60
           pssa_url="https://www.powershellgallery.com/api/v2/package/PSScriptAnalyzer/$pssa_version"
           mkdir -p "$RUNNER_TEMP/pssa"
           curl -fsSL --proto '=https' -o "$RUNNER_TEMP/pssa/pssa.nupkg" "$pssa_url"
@@ -111,3 +112,4 @@ jobs:
           rm -rf "$RUNNER_TEMP/dist-dry"
           python3 -I -B .github/scripts/package_release.py --output-dir "$RUNNER_TEMP/dist-dry"
           (cd "$RUNNER_TEMP/dist-dry" && sha256sum -c SHA256SUMS)
+          python3 -I -B .github/scripts/package_release.py --verify-archives "$RUNNER_TEMP/dist-dry"

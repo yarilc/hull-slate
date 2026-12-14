@@ -1439,6 +1439,174 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
                 if note:
                     self.assertTrue(any(note in change for change in changes), changes)
 
+    def candidate_release(self, name):
+        """A further release directory with the checkout's inputs, as setup stages a candidate."""
+        release = Path(self.value['installation']) / 'releases' / name
+        release.mkdir(mode=0o700)
+        setup.copy_inputs(release)
+        return release
+
+    def egress_value(self, mode):
+        return self.value | {'network': mode, 'endpoint': 'default', 'runtime_dir': str(self.base / 'egress')}
+
+    def test_reused_proxy_image_gets_the_candidate_tag(self):
+        # container-setup: Release tags on reused images / Reused proxy image.
+        self.release()
+        images = {'runtime': 'a' * 64, 'toolchain': 'b' * 64, 'proxy': 'c' * 64, 'engine': 'e' * 64}
+        for mode in ('mirror', 'provider'):
+            with self.subTest(mode=mode), patch.object(setup, 'run') as run, \
+                    patch.object(setup, 'require_native_image') as native, \
+                    patch.object(setup, 'build_image') as build:
+                release = self.candidate_release('reuse-' + mode)
+                tag = PROFILE.image('proxy', 'setup-' + release.name)
+                previous = self.value | {'engine_sources_sha256': engine.inputs_identity(release)}
+                value, owned, changes = self.egress_value(mode), [], []
+                setup.prepare_artifacts(value, previous, release, self.env, images, False, changes, owned)
+                build.assert_not_called()
+                tagged = [c for c in run.call_args_list if c.args[0] == ['podman', 'tag', 'c' * 64, tag]]
+                self.assertEqual(len(tagged), 1)
+                self.assertEqual(tagged[0].args[1][MAINTENANCE], '1')
+                native.assert_any_call('c' * 64, self.env)
+                self.assertIn(tag, owned)
+                self.assertIn('Prepared proxy image tag: ' + tag, changes)
+                self.assertNotIn('Proxy build requested: ' + tag, changes)
+                self.assertEqual(value['proxy_image'], 'c' * 64)
+        # A build, because nothing is reusable or a refresh was requested, tags only
+        # the new image and reports the same line.
+        for proxy, refresh in (('', False), ('c' * 64, True)):
+            with self.subTest(proxy=proxy, refresh=refresh), patch.object(setup, 'run') as run, \
+                    patch.object(setup, 'require_native_image'), \
+                    patch.object(setup, 'build_runtime', return_value='a' * 64), \
+                    patch.object(setup, 'build_image', return_value='d' * 64) as build:
+                release = self.candidate_release('build-' + str(refresh))
+                tag = PROFILE.image('proxy', 'setup-' + release.name)
+                value, owned, changes = self.egress_value('provider'), [], []
+                setup.prepare_artifacts(value, None, release, self.env, images | {'proxy': proxy}, refresh,
+                                        changes, owned)
+                self.assertIn(call(release, 'network/Containerfile', tag, self.env | {MAINTENANCE: '1'}),
+                              build.call_args_list)
+                self.assertFalse(any(c.args[0][:2] == ['podman', 'tag'] and 'c' * 64 in c.args[0]
+                                     for c in run.call_args_list))
+                self.assertIn(tag, owned)
+                self.assertIn('Proxy build requested: ' + tag, changes)
+                self.assertIn('Prepared proxy image tag: ' + tag, changes)
+                self.assertEqual(value['proxy_image'], 'd' * 64)
+        # A reused proxy without a native variant stops preparation before it is tagged.
+        release = self.candidate_release('foreign')
+
+        def native(image, env):
+            if image == 'c' * 64:
+                raise common.SetupError('Image has no verified native Linux variant')
+
+        with patch.object(setup, 'run') as run, patch.object(setup, 'require_native_image', side_effect=native), \
+                patch.object(setup, 'build_image', return_value='d' * 64):
+            with self.assertRaisesRegex(common.SetupError, 'native'):
+                setup.prepare_artifacts(self.egress_value('mirror'), None, release, self.env, images, False, [], [])
+        self.assertFalse(any('c' * 64 in c.args[0] for c in run.call_args_list))
+        # Offline and unrestricted candidates have no proxy to tag.
+        for mode in ('offline', 'unrestricted'):
+            with self.subTest(mode=mode), patch.object(setup, 'run') as run, \
+                    patch.object(setup, 'require_native_image'), \
+                    patch.object(setup, 'build_image', return_value='d' * 64):
+                release = self.candidate_release('no-proxy-' + mode)
+                tag = PROFILE.image('proxy', 'setup-' + release.name)
+                value, owned, changes = self.value | {'network': mode, 'endpoint': 'default'}, [], []
+                setup.prepare_artifacts(value, None, release, self.env, images, False, changes, owned)
+                self.assertFalse(any(tag in c.args[0] for c in run.call_args_list))
+                self.assertNotIn(tag, owned)
+                self.assertFalse(any(change.startswith('Prepared proxy image tag') for change in changes))
+                self.assertEqual(value['proxy_image'], '')
+
+    def test_existing_toolchain_image_that_compiles_the_guard_gets_the_candidate_tag(self):
+        # container-setup: Release tags on reused images / Existing toolchain image compiles the guard.
+        self.release()
+        # main() resolves the existing toolchain to an ID: the previous release's
+        # toolchain image or the :development image.
+        images = {'runtime': 'a' * 64, 'toolchain': 'b' * 64, 'engine': 'e' * 64}
+        release = self.candidate_release('existing-toolchain')
+        tag = PROFILE.image('toolchain', 'setup-' + release.name)
+        previous = self.value | {'engine_sources_sha256': engine.inputs_identity(release)}
+        value, owned, changes = self.value | {'network': 'offline', 'endpoint': 'default'}, [], []
+        with patch.object(setup, 'run') as run, patch.object(setup, 'require_native_image') as native, \
+                patch.object(setup, 'build_image') as build:
+            setup.prepare_artifacts(value, previous, release, self.env, images, False, changes, owned)
+        build.assert_not_called()
+        commands = [c.args[0] for c in run.call_args_list]
+        compile_index = next(i for i, command in enumerate(commands) if command[0] == 'bash')
+        self.assertEqual(commands.index(['podman', 'tag', 'b' * 64, tag]), compile_index - 1)
+        self.assertEqual(run.call_args_list[compile_index - 1].args[1][MAINTENANCE], '1')
+        native.assert_any_call('b' * 64, self.env)
+        self.assertEqual(run.call_args_list[compile_index].args[1]['HULL_GUARD_TOOLCHAIN'], 'b' * 64)
+        self.assertIn(tag, owned)
+        self.assertIn('Prepared toolchain image tag: ' + tag, changes)
+        self.assertNotIn('Toolchain build requested: ' + tag, changes)
+        self.assertEqual(value['toolchain_image'], 'b' * 64)
+        # A built toolchain reports the build and the same line, and tags nothing else.
+        release = self.candidate_release('built-toolchain')
+        tag = PROFILE.image('toolchain', 'setup-' + release.name)
+        value, owned, changes = self.value | {'network': 'offline', 'endpoint': 'default'}, [], []
+        with patch.object(setup, 'run') as run, patch.object(setup, 'require_native_image'), \
+                patch.object(setup, 'build_runtime', return_value='a' * 64), \
+                patch.object(setup, 'build_image', return_value='f' * 64):
+            setup.prepare_artifacts(value, None, release, self.env, images, True, changes, owned)
+        self.assertFalse(any(c.args[0][:2] == ['podman', 'tag'] and 'b' * 64 in c.args[0]
+                             for c in run.call_args_list))
+        self.assertIn(tag, owned)
+        self.assertEqual([change for change in changes if change.endswith(tag)],
+                         ['Toolchain build requested: ' + tag, 'Prepared toolchain image tag: ' + tag])
+        self.assertEqual(value['toolchain_image'], 'f' * 64)
+
+    def test_reused_guard_binary_runs_and_tags_no_toolchain_image(self):
+        # container-setup: Release tags on reused images / Guard binary reused.
+        _, old = self.release()
+        (old / 'network/bin').mkdir(mode=0o700)
+        for name_ in (GUARD, GUARD + '.sha256'):
+            (old / 'network/bin' / name_).write_text('fixture')
+        release = self.candidate_release('reused-guard')
+        tag = PROFILE.image('toolchain', 'setup-' + release.name)
+        previous = self.value | {'guard_sources_sha256': common.source_identity(old), 'toolchain_image': 'b' * 64,
+                                 'engine_sources_sha256': engine.inputs_identity(release)}
+        value, owned, changes = previous | {'network': 'offline', 'endpoint': 'default'}, [], []
+        images = {'runtime': 'a' * 64, 'toolchain': 'b' * 64, 'engine': 'e' * 64, 'guard_release': str(old)}
+        with patch.object(setup, 'run') as run, patch.object(setup, 'require_native_image'), \
+                patch.object(setup, 'build_image') as build:
+            setup.prepare_artifacts(value, previous, release, self.env, images, False, changes, owned)
+        build.assert_not_called()
+        self.assertEqual((release / 'network/bin' / GUARD).read_text(), 'fixture')
+        self.assertFalse(any('b' * 64 in c.args[0] or tag in c.args[0] for c in run.call_args_list))
+        self.assertNotIn(tag, owned)
+        self.assertFalse(any('toolchain' in change.lower() for change in changes))
+        # The inherited record names the toolchain that compiled the copied guard.
+        self.assertEqual(value['toolchain_image'], 'b' * 64)
+
+    def test_candidate_with_reused_images_that_is_not_activated_loses_only_its_tags(self):
+        # container-setup: Release tags on reused images / Candidate with reused images is not activated.
+        self.release()
+        release = self.candidate_release('abandoned')
+        previous = self.value | {'engine_sources_sha256': engine.inputs_identity(release)}
+        images = {'runtime': 'a' * 64, 'toolchain': 'b' * 64, 'proxy': 'c' * 64, 'engine': 'e' * 64}
+        owned, changes = [], ['Prepared or reused shared state directory: x']
+        with patch.object(setup, 'run'), patch.object(setup, 'require_native_image'), \
+                patch.object(setup, 'build_image') as build:
+            setup.prepare_artifacts(self.egress_value('provider'), previous, release, self.env, images, False,
+                                    changes, owned)
+        build.assert_not_called()
+        expected = [PROFILE.image(kind, 'setup-' + release.name) for kind in ('agent', 'engine', 'toolchain', 'proxy')]
+        self.assertEqual(sorted(owned), sorted(expected))
+        self.assertEqual(sorted(change.rsplit(': ', 1)[0] for change in changes if change.startswith('Prepared ')
+                                and not change.startswith('Prepared or reused')),
+                         ['Prepared engine image tag', 'Prepared proxy image tag', 'Prepared runtime image tag',
+                          'Prepared toolchain image tag'])
+        # The fake engine reports one remaining name for each image: its earlier tag.
+        setup.release_owned_tags(owned, self.env, changes)
+        calls = [c['args'] for c in self.calls()]
+        self.assertEqual([c for c in calls if c[0] in ('untag', 'rm', 'rmi')], [['untag', tag, tag] for tag in owned])
+        self.assertFalse(any(c[:2] == ['image', 'rm'] for c in calls))
+        self.assertFalse(any(change.startswith('Prepared ') and not change.startswith('Prepared or reused')
+                             for change in changes))
+        self.assertFalse(any('has no name left' in change for change in changes))
+        self.assertIn('Prepared or reused shared state directory: x', changes)
+
     def test_main_removes_only_the_tags_of_a_candidate_it_did_not_activate(self):
         root = Path(self.value['installation'])
         value = self.value.copy()

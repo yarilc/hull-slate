@@ -29,21 +29,20 @@ hull-slate --hull-toolchain restore [java21]       # rebuild missing toolchains 
 
 ## Standalone Toolchain Repositories
 
-Ready-to-use, versioned, dual-architecture (`x86_64` and `aarch64`) toolchain recipes, image build scripts, and companion dependency mirror profiles live in eleven dedicated repositories:
+Ready-to-use, versioned, dual-architecture (`x86_64` and `aarch64`) toolchain recipes, image build scripts, and companion dependency mirror profiles live in dedicated toolchain kit repositories. Each kit publishes its versions as GitHub Releases with `.tar.gz` and `.zip` source archives, `SHA256SUMS` and build provenance attestations; download a release, verify it as the kit's README describes, and build from the extracted archive:
 
-| Repository | Toolchains / images | Companion mirror profiles |
-| --- | --- | --- |
-| [`go-toolchain`](https://github.com/yarilc/go-toolchain) | Go toolchain (`go`) | Go proxy / `sumdb` template |
-| [`jvm-toolchain`](https://github.com/yarilc/jvm-toolchain) | Eclipse Temurin JDK 21 (`java21`) and Apache Maven 3.9 (`maven3.9`) | `maven-central` |
-| [`python-toolchain`](https://github.com/yarilc/python-toolchain) | Standalone Python 3.13 (`python3.13`) | `pypi` |
-| [`rust-toolchain`](https://github.com/yarilc/rust-toolchain) | Rust toolchain with musl target + `rust-lld` (`rust`) | `crates-io` |
-| [`node-toolchain`](https://github.com/yarilc/node-toolchain) | Node.js 24 (`node24`) | `npm` |
-| [`rocky9-systemd-toolchain`](https://github.com/yarilc/rocky9-systemd-toolchain) | Rocky Linux 9 systemd target image | `rocky9` (`x86_64`, `aarch64`) |
-| [`al2023-systemd-toolchain`](https://github.com/yarilc/al2023-systemd-toolchain) | Amazon Linux 2023 systemd target image | `al2023` (`x86_64`, `aarch64`) |
-| [`ubuntu-24.04-systemd-toolchain`](https://github.com/yarilc/ubuntu-24.04-systemd-toolchain) | Ubuntu 24.04 systemd target image | — |
-| [`docgen-toolchain`](https://github.com/yarilc/docgen-toolchain) | Document generation container image (`docgen`) | — |
-| [`openspec-toolchain`](https://github.com/yarilc/openspec-toolchain) | OpenSpec CLI (`openspec`) with its own pinned Node.js, outside `PATH`; a default toolchain with [state](#toolchain-state) for `.config/openspec` and `.local/share/openspec`, and `OPENSPEC_NO_UPDATE_CHECK=1`, `OPENSPEC_TELEMETRY=0`, `OPENSPEC_SKILLS_SCOPE=project` and `OPENSPEC_NO_COMPLETIONS=1`; skills go into the project because the session home does not persist. The kit builds the OpenSpec bundle locally. | — |
-| [`powershell-toolchain`](https://github.com/yarilc/powershell-toolchain) | PowerShell 7.6 LTS + `PSScriptAnalyzer` 1.24.0 container image (`powershell`) | — |
+| Repository | Toolchains / images | Companion mirror profiles | Releases |
+| --- | --- | --- | --- |
+| [`go-toolchain`](https://github.com/yarilc/go-toolchain) | Go toolchain (`go`) | Go proxy / `sumdb` template | [Releases](https://github.com/yarilc/go-toolchain/releases) |
+| [`jvm-toolchain`](https://github.com/yarilc/jvm-toolchain) | Eclipse Temurin JDK 21 (`java21`) and Apache Maven 3.9 (`maven3.9`) | `maven-central` | [Releases](https://github.com/yarilc/jvm-toolchain/releases) |
+| [`python-toolchain`](https://github.com/yarilc/python-toolchain) | Standalone Python 3.13 (`python3.13`) | `pypi` | [Releases](https://github.com/yarilc/python-toolchain/releases) |
+| [`rust-toolchain`](https://github.com/yarilc/rust-toolchain) | Rust toolchain with musl target + `rust-lld` (`rust`) | `crates-io` | [Releases](https://github.com/yarilc/rust-toolchain/releases) |
+| [`node-toolchain`](https://github.com/yarilc/node-toolchain) | Node.js 24 (`node24`) | `npm` | [Releases](https://github.com/yarilc/node-toolchain/releases) |
+| [`rocky9-systemd-toolchain`](https://github.com/yarilc/rocky9-systemd-toolchain) | Rocky Linux 9 systemd target image | `rocky9` (`x86_64`, `aarch64`) | [Releases](https://github.com/yarilc/rocky9-systemd-toolchain/releases) |
+| [`al2023-systemd-toolchain`](https://github.com/yarilc/al2023-systemd-toolchain) | Amazon Linux 2023 systemd target image | `al2023` (`x86_64`, `aarch64`) | [Releases](https://github.com/yarilc/al2023-systemd-toolchain/releases) |
+| [`docgen-toolchain`](https://github.com/yarilc/docgen-toolchain) | Document generation container image (`docgen`) | — | [Releases](https://github.com/yarilc/docgen-toolchain/releases) |
+| [`openspec-toolchain`](https://github.com/yarilc/openspec-toolchain) | OpenSpec CLI (`openspec`) with its own pinned Node.js, outside `PATH`; a default toolchain with [state](#toolchain-state) for `.config/openspec` and `.local/share/openspec`, and `OPENSPEC_NO_UPDATE_CHECK=1`, `OPENSPEC_TELEMETRY=0`, `OPENSPEC_SKILLS_SCOPE=project` and `OPENSPEC_NO_COMPLETIONS=1`; skills go into the project because the session home does not persist. The kit builds the OpenSpec bundle locally. | — | [Releases](https://github.com/yarilc/openspec-toolchain/releases) |
+| [`powershell-toolchain`](https://github.com/yarilc/powershell-toolchain) | PowerShell 7.6 LTS + `PSScriptAnalyzer` container image (`powershell`) | — | [Releases](https://github.com/yarilc/powershell-toolchain/releases) |
 
 ## Using Toolchains in a Session
 

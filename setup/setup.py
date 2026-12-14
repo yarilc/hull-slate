@@ -943,28 +943,39 @@ def prepare_artifacts(value, previous, release, env, images, refresh, changes, o
             shutil.copyfile(old / 'network/bin' / name, release / 'network/bin' / name)
         (release / 'network/bin' / GUARD).chmod(0o500)
     else:
+        # Like the runtime and engine, an existing toolchain image that compiles the
+        # guard gets the candidate's tag, so the release's tags name every image it
+        # used (design D1 of protect-shared-setup-images).
+        toolchain_tag = PROFILE.image('toolchain', 'setup-' + release.name)
         toolchain = '' if refresh else images['toolchain']
-        if not toolchain:
-            changes.append('Toolchain build requested: ' + PROFILE.image('toolchain', 'setup-' + release.name))
-            owned.append(PROFILE.image('toolchain', 'setup-' + release.name))
-            toolchain = build_image(release, 'network/guard-build.Containerfile',
-                                    PROFILE.image('toolchain', 'setup-' + release.name), maintenance,
+        owned.append(toolchain_tag)
+        if toolchain:
+            require_native_image(toolchain, env)
+            run(['podman', 'tag', toolchain, toolchain_tag], maintenance)
+        else:
+            changes.append('Toolchain build requested: ' + toolchain_tag)
+            toolchain = build_image(release, 'network/guard-build.Containerfile', toolchain_tag, maintenance,
                                     value['ca_bundle'] if value['trust_ca'] else '', selinux=selinux)
+        changes.append('Prepared toolchain image tag: ' + toolchain_tag)
         value['toolchain_image'] = toolchain
-        require_native_image(toolchain, env)
         run(['bash', release / 'network/build-guard.sh', release / 'network/bin'],
             maintenance | {'HULL_GUARD_TOOLCHAIN': toolchain,
                            'HULL_GUARD_SETUP_CIDFILE': str(release / 'network/bin' / ('.setup-guard.' + uuid.uuid4().hex))}, timeout=None)
     value['guard_sources_sha256'] = identity
     if value['network'] in ('mirror', 'provider'):
+        # A reused proxy image gets the candidate's tag too: other wrappers' setups
+        # may name the same image, and its older tags look stale.
+        proxy_tag = PROFILE.image('proxy', 'setup-' + release.name)
         proxy = '' if refresh else images['proxy']
-        if not proxy:
-            changes.append('Proxy build requested: ' + PROFILE.image('proxy', 'setup-' + release.name))
-            owned.append(PROFILE.image('proxy', 'setup-' + release.name))
-            proxy = build_image(release, 'network/Containerfile',
-                                PROFILE.image('proxy', 'setup-' + release.name), maintenance)
+        owned.append(proxy_tag)
+        if proxy:
+            require_native_image(proxy, env)
+            run(['podman', 'tag', proxy, proxy_tag], maintenance)
+        else:
+            changes.append('Proxy build requested: ' + proxy_tag)
+            proxy = build_image(release, 'network/Containerfile', proxy_tag, maintenance)
+        changes.append('Prepared proxy image tag: ' + proxy_tag)
         value['proxy_image'] = proxy
-        require_native_image(proxy, env)
     else:
         value['proxy_image'] = ''
 

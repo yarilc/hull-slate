@@ -15,16 +15,16 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-15'
-REFERENCE_COMMIT = 'c16ab0d4b013739314ed63e83b72dedc8f7f7211'
+REFERENCE_TAG = 'hull-ref-16'
+REFERENCE_COMMIT = '86ad198e8a977bd05f23b7e760fb37a5a2cbcad1'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
 SKIPPED_PARTS = ('__pycache__', 'bin')
 MANIFEST = {
-    '.github/scripts/package_release.py': '06be1a0639672667336c001112be5e710aef72b626daaba341889cc19f209291',
-    '.github/workflows/ci.yml': '5159cf8871a111942176a100b0affb4e4e8fde919457bd549523a51f851c8da0',
-    '.github/workflows/release.yml': '0696d15d536e44c27f4aeecb28dea1d57b906ae84c6de363bbdbdc21ea124444',
+    '.github/scripts/package_release.py': 'd1406cdddedfa5463d44f587f77b87bbee3cc2f0ed3172cf57117f780a00507d',
+    '.github/workflows/ci.yml': '492781037bc1e54845e37988a02d8d6eb53f9b5946cf374e2d457ac3da47abf2',
+    '.github/workflows/release.yml': 'c71ed1a885c65e3dfeb9b4daa900aef0344cc39fd7fae8b9e105114d7b550f47',
     'launcher/core.sh': '0631ae6b51470c0af42e4af130a8c747b4294239d6ca5263cbcec642ff588df1',
     'launcher/engine/.containerignore': '41145317329e25d97b965c86958e771887bf4501b604b1491920ba3e220010f1',
     'launcher/engine/Containerfile': '87d0977942cb68a8cab5384321a6270a4ec8b61dbca2fc49a82b9ab537b597bf',
@@ -85,7 +85,7 @@ MANIFEST = {
     'setup/launch.py': '5a909a85bba50409ddbd14b9727e67e3d068fb1da9255b2b41533e8c4ba99a91',
     'setup/mirrors.py': '187d82d2198e955402fb712d4a65e5c777c2320f09941ea735cbc205bc7c3cda',
     'setup/netlog.py': '0fdf9834770c019bbff919b5bd7bfbb51fa6852e0229b85c5ad705d11dce1e82',
-    'setup/setup.py': 'bc97ebd9b650860afe10888278edcce56cf14c8589ab3678bbad882ca84da98c',
+    'setup/setup.py': 'de3be343cec7b426b9356f75d5ebd8a2b341427cab9cc17bc720caafa9d8adf8',
     'setup/smoke.py': 'd6eaf1899877b8b3c4f8433d41e57afd557bd528629ddd0030941fe322e985ea',
     'setup/toolchains.py': '654bca86737fe35632bb44a798dee35a50a6de9ac3bb361873ae111536d4158f',
     'tests/fake_podman.py': '07b2326d60a4452d6fcb638b4702e140fca35ff461a22862b4c0ef43bdb08d70',
@@ -133,9 +133,9 @@ MANIFEST = {
     'tests/test_network_policy.py': 'e61d45a0ea019d4e397c00f3a492e849ea36d1ed545ba6a32c2ce2db077eea4d',
     'tests/test_platform.py': '76206a3039d7e668c0fd55323e26997fd58ad9092f9ec015ae0aff9ccd53ad82',
     'tests/test_qualification.py': 'ff8296f591e2ab1b1cfc6836bca071e7d1cc8f31632515eb5fd46360f3e21b9a',
-    'tests/test_release_packaging.py': 'dc6cbdca412defba72bea9ebdabde56231cd1ba9ca216d96863a60a3c8cd601d',
+    'tests/test_release_packaging.py': '73f12c54562b431c0efaea635bab43f088754196b7639a2232a9f7ba4563efe5',
     'tests/test_session.py': '49161e9ecfd7a5d4d168f18a4dca2432de21b9f686a7c5b5360340a4632eee97',
-    'tests/test_setup.py': 'f3d97f02a38d701efd367f5e464cad1a268b9fe6aafbef4985f2b6682f4d8d53',
+    'tests/test_setup.py': 'be79ac1e502bde015ba2ae5c377fe7f98e029370efe520f41d4f4c4e92ac28cf',
     'tests/test_tls_client_hello.py': '7d8f889af0c4a8f6d40038bdbda915f3afa3adc08c47b5506a02180b595b7ccc',
     'tests/test_tls_proxy.py': '5e3c3a3b629b7a0813035f0a82c071d7db12318ffb07ba19a2b7b77fb6c88ecc',
     'tests/test_toolchains.py': '193bb22d3850922bee272f5a651447f6f9ef3886219a101b274c07bc3b5be4bb',
