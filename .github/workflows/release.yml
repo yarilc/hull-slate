@@ -32,17 +32,19 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Validate tag, VERSION, and CHANGELOG.md and package release
+      - name: Validate tag, CHANGELOG.md and operator smoke record, then package and self-check
         run: |
           set -Eeuo pipefail
           tag=${GITHUB_REF_NAME}
           version=${tag#v}
           python3 -I -B .github/scripts/package_release.py --check-tag "$tag"
+          python3 -I -B .github/scripts/package_release.py --check-smoke "$tag"
           export SOURCE_DATE_EPOCH
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           rm -rf dist
           python3 -I -B .github/scripts/package_release.py --tag "$tag" --output-dir dist
           (cd dist && sha256sum -c SHA256SUMS)
+          python3 -I -B .github/scripts/package_release.py --verify-archives dist
           python3 -I -B .github/scripts/package_release.py --extract-notes "$version" > "$RUNNER_TEMP/RELEASE_NOTES.md"
 
       - name: Generate build provenance attestations

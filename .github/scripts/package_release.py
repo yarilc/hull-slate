@@ -6,6 +6,7 @@ all product names and file lists dynamically from agent/profile.json and
 setup/common.py --manifest.
 """
 import argparse
+import ast
 import gzip
 import hashlib
 import html
@@ -64,6 +65,16 @@ MARKDOWN_TOKEN = re.compile(
     re.DOTALL,
 )
 DEFAULT_EPOCH = 1700000000
+# Tracked Python files under these prefixes never count as modules the payload needs.
+IMPORT_EXCLUDED_PREFIXES = ('tests/', 'tools/', '.github/')
+CHECKSUM_LINE = re.compile(r'([0-9a-f]{64})  ([A-Za-z0-9._+-]+)')
+ARCHIVE_STEM = re.compile(r'([a-z][a-z0-9-]*)-v([0-9]+\.[0-9]+\.[0-9]+(?:[+-][A-Za-z0-9.-]+)?)')
+ARCHIVE_MODES = (0o644, 0o755)
+VERIFY_TIMEOUT = 60
+SMOKE_RECORD = 'release-smoke.json'
+SMOKE_ARCHITECTURES = ('x86_64', 'aarch64')
+# Operator checks on a real host with the extracted candidate archive (docs/propagation.md).
+SMOKE_CHECKS = ('setup', 'version', 'session')
 
 
 class PackagingError(Exception):
@@ -366,7 +377,57 @@ def collect_release_files(root):
         raw = full.read_bytes()
         if b'\0' not in raw and b'\r' in raw:
             raise PackagingError(f'CRLF line endings found in release file: {rel}')
+    check_imported_modules(root, ordered)
     return name, ordered
+
+
+def source_python_files(root):
+    """Return the checkout's Python files: tracked ones in a Git checkout, else a walk of the tree."""
+    toplevel = git_output(root, 'rev-parse', '--show-toplevel')
+    if toplevel and Path(toplevel).resolve() == root:
+        listing = git_output(root, 'ls-files', '-z')
+        if listing is not None:
+            return [rel for rel in listing.split('\0') if rel.endswith('.py')]
+    found = []
+    for path in root.rglob('*.py'):
+        parts = path.relative_to(root).parts
+        if '__pycache__' not in parts and '.git' not in parts and path.is_file():
+            found.append(path.relative_to(root).as_posix())
+    return sorted(found)
+
+
+def imported_names(source, rel):
+    """Return the top-level module names that a Python file imports anywhere in its body."""
+    try:
+        tree = ast.parse(source, filename=rel)
+    except SyntaxError as error:
+        raise PackagingError(f'cannot parse {rel}: {error.msg} (line {error.lineno})') from None
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split('.')[0])
+    return names
+
+
+def check_imported_modules(root, files):
+    """Refuse a payload whose Python files import a checkout module that the payload leaves out."""
+    modules = {}
+    for rel in source_python_files(root):
+        if not rel.startswith(IMPORT_EXCLUDED_PREFIXES):
+            modules.setdefault(posixpath.basename(rel)[:-3], []).append(rel)
+    payload = set(files)
+    missing = []
+    for rel in files:
+        if not rel.endswith('.py'):
+            continue
+        for name in sorted(imported_names(read_text_lf(root / rel), rel)):
+            paths = sorted(modules.get(name, ()))
+            if paths and not payload.intersection(paths):
+                missing.append(f'{rel} imports {name} from {", ".join(paths)}')
+    if missing:
+        raise PackagingError('release payload leaves out imported modules: ' + '; '.join(missing))
 
 
 def _file_mode(path, rel):
@@ -492,6 +553,257 @@ def package_release(root, output_dir, *, tag=None, source_date_epoch=None, sourc
     }
 
 
+def read_release_assets(directory):
+    """Check SHA256SUMS in directory and return (stem, tar path, zip path)."""
+    entries = {}
+    for line in read_text_lf(directory / 'SHA256SUMS').splitlines():
+        match = CHECKSUM_LINE.fullmatch(line)
+        if not match or match[2] in entries:
+            raise PackagingError(f'SHA256SUMS: malformed or repeated line {line!r}')
+        entries[match[2]] = match[1]
+    tars = [name for name in entries if name.endswith('.tar.gz')]
+    zips = [name for name in entries if name.endswith('.zip')]
+    if len(entries) != 2 or len(tars) != 1 or len(zips) != 1 or tars[0][:-7] != zips[0][:-4]:
+        raise PackagingError('SHA256SUMS must list one <name>-vX.Y.Z.tar.gz and the matching .zip')
+    stem = tars[0][:-7]
+    if not ARCHIVE_STEM.fullmatch(stem):
+        raise PackagingError(f'SHA256SUMS: archive name {tars[0]} is not <name>-vX.Y.Z')
+    for name, digest in entries.items():
+        path = directory / name
+        if not path.is_file():
+            raise PackagingError(f'{name}: listed in SHA256SUMS but missing')
+        if _sha256_file(path) != digest:
+            raise PackagingError(f'{name}: checksum does not match SHA256SUMS')
+    return stem, directory / tars[0], directory / zips[0]
+
+
+def member_path(archive, name, stem, directory):
+    """Return the member's path below stem, refusing absolute, parent and foreign paths."""
+    text = name[:-1] if directory and name.endswith('/') else name
+    parts = text.split('/')
+    if ('\\' in name or '\0' in name or name.startswith('/') or parts[0] != stem
+            or any(part in ('', '.', '..') for part in parts)):
+        raise PackagingError(f'{archive}: unsafe member {name!r}')
+    if len(parts) == 1 and not directory:
+        raise PackagingError(f'{archive}: member {name!r} is not inside {stem}/')
+    return '/'.join(parts[1:])
+
+
+def checked_mode(archive, name, mode):
+    if mode not in ARCHIVE_MODES:
+        raise PackagingError(f'{archive}: member {name!r} has mode {mode:o}, expected 644 or 755')
+    return mode
+
+
+def tar_members(path, stem):
+    """Validate every tar member, then return {relative path: (mode, bytes)}."""
+    files = {}
+    with tarfile.open(path, 'r:gz') as tar:
+        members = tar.getmembers()
+        for member in members:
+            if not (member.isreg() or member.isdir()):
+                raise PackagingError(f'{path.name}: unsafe member {member.name!r} (not a regular file or directory)')
+            rel = member_path(path.name, member.name, stem, member.isdir())
+            if member.isreg():
+                if rel in files:
+                    raise PackagingError(f'{path.name}: repeated member {member.name!r}')
+                files[rel] = checked_mode(path.name, member.name, member.mode & 0o7777)
+        for member in members:
+            if member.isreg():
+                rel = member_path(path.name, member.name, stem, False)
+                with tar.extractfile(member) as item:
+                    files[rel] = (files[rel], item.read())
+    return files
+
+
+def zip_members(path, stem):
+    """Validate every ZIP member, then return {relative path: (mode, bytes)}."""
+    files = {}
+    with zipfile.ZipFile(path) as zf:
+        infos = zf.infolist()
+        for info in infos:
+            unix = info.external_attr >> 16
+            kind = stat.S_IFMT(unix)
+            directory = info.is_dir()
+            if info.create_system != 3 or kind not in ((stat.S_IFDIR,) if directory else (stat.S_IFREG,)):
+                raise PackagingError(f'{path.name}: unsafe member {info.filename!r} (not a regular file or directory)')
+            rel = member_path(path.name, info.filename, stem, directory)
+            if not directory:
+                if rel in files:
+                    raise PackagingError(f'{path.name}: repeated member {info.filename!r}')
+                files[rel] = checked_mode(path.name, info.filename, stat.S_IMODE(unix))
+        for info in infos:
+            if not info.is_dir():
+                rel = member_path(path.name, info.filename, stem, False)
+                files[rel] = (files[rel], zf.read(info))
+    return files
+
+
+def write_tree(target, files):
+    for rel, (mode, data) in sorted(files.items()):
+        path = target / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(mode)
+
+
+def read_tree(target):
+    found = {}
+    for path in sorted(target.rglob('*')):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise PackagingError(f'extracted tree holds an unexpected entry: {path}')
+        if path.is_file():
+            found[path.relative_to(target).as_posix()] = (stat.S_IMODE(path.stat().st_mode), path.read_bytes())
+    return found
+
+
+def extract_archive_pair(directory, staging):
+    """Verify checksums, extract both formats safely and require identical trees; return (stem, tree)."""
+    stem, tar_path, zip_path = read_release_assets(directory)
+    trees = {}
+    for label, path, reader in (('tar', tar_path, tar_members), ('zip', zip_path, zip_members)):
+        files = reader(path, stem)
+        if not files:
+            raise PackagingError(f'{path.name}: archive holds no files')
+        target = staging / label / stem
+        target.mkdir(parents=True)
+        write_tree(target, files)
+        trees[label] = (path.name, read_tree(target))
+    (tar_name, tar_tree), (zip_name, zip_tree) = trees['tar'], trees['zip']
+    for rel in sorted(set(tar_tree) | set(zip_tree)):
+        if rel not in tar_tree or rel not in zip_tree:
+            raise PackagingError(f'{stem}/{rel} is only in {tar_name if rel in tar_tree else zip_name}')
+        if tar_tree[rel][1] != zip_tree[rel][1]:
+            raise PackagingError(f'{stem}/{rel} differs in bytes between {tar_name} and {zip_name}')
+        if tar_tree[rel][0] != zip_tree[rel][0]:
+            raise PackagingError(f'{stem}/{rel} differs in mode between {tar_name} and {zip_name}')
+    return stem, staging / 'tar' / stem
+
+
+def run_extracted(tree, home, command):
+    """Run command from the extracted tree with a minimal environment and a timeout."""
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C', 'HOME': str(home)}
+    try:
+        return subprocess.run(command, cwd=tree, env=env, capture_output=True, timeout=VERIFY_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise PackagingError(f'{" ".join(command)}: no exit within {VERIFY_TIMEOUT} seconds') from None
+
+
+def describe(result):
+    output = (result.stdout + result.stderr).decode('utf-8', errors='replace').strip()
+    return f'exit {result.returncode}: {output[-2000:]!r}'
+
+
+def verify_product_tree(tree, stem, home):
+    """Check that the extracted product is complete and starts offline; return its file count."""
+    name, version = ARCHIVE_STEM.fullmatch(stem).groups()
+    if read_profile_name(tree) != name or read_version(tree) != version:
+        raise PackagingError(f'{stem}: VERSION or agent/profile.json does not match the archive name')
+    manifest = run_extracted(tree, home, [sys.executable, '-I', '-B', 'setup/common.py', '--manifest'])
+    if manifest.returncode != 0:
+        raise PackagingError(f'{stem}: setup/common.py --manifest failed, {describe(manifest)}')
+    listed = [item.decode('utf-8') for item in manifest.stdout.split(b'\0') if item]
+    missing = [rel for rel in listed if not (tree / rel).is_file()]
+    if not listed or missing:
+        raise PackagingError(f'{stem}: manifest paths missing from the archive: {", ".join(missing) or "(empty manifest)"}')
+    version_run = run_extracted(tree, home, ['bash', f'./{name}.sh', '--hull-version'])
+    if version_run.returncode != 0 or version_run.stdout != f'{name} {version}\n'.encode():
+        raise PackagingError(f'{stem}: --hull-version did not print "{name} {version}", {describe(version_run)}')
+    help_run = run_extracted(tree, home, ['bash', f'./{name}.sh', '--hull-help'])
+    if help_run.returncode != 0 or help_run.stdout != (tree / 'help/main.txt').read_bytes():
+        raise PackagingError(f'{stem}: --hull-help did not print help/main.txt, {describe(help_run)}')
+    return len(listed)
+
+
+def verify_archives(directory, *, product=True):
+    """Verify a directory holding both archives and SHA256SUMS; run the product checks unless product is False."""
+    directory = Path(directory).resolve()
+    if not directory.is_dir():
+        raise PackagingError(f'no release asset directory at {directory}')
+    with tempfile.TemporaryDirectory(prefix='.verify-', dir=directory) as temporary:
+        staging = Path(temporary)
+        stem, tree = extract_archive_pair(directory, staging)
+        files = len(read_tree(tree))
+        if product:
+            home = staging / 'home'
+            home.mkdir()
+            verify_product_tree(tree, stem, home)
+    return {'stem': stem, 'files': files}
+
+
+def check_tag(root, tag):
+    """Return the version when tag is v<VERSION> and CHANGELOG.md has its section."""
+    version = read_version(root)
+    match = TAG_RE.fullmatch(tag)
+    if not match or match.group(1) != version:
+        raise PackagingError(f'tag {tag!r} does not match VERSION {version!r}')
+    extract_changelog_section(root, version)
+    return version
+
+
+def git_required(root, *args):
+    output = git_output(root, *args)
+    if output is None:
+        raise PackagingError(f'git {" ".join(args)} failed in {root}')
+    return output
+
+
+def check_smoke(root, tag):
+    """Validate release-smoke.json for tag against HEAD; return the accepted run per architecture."""
+    version = check_tag(root, tag)
+    path = root / SMOKE_RECORD
+    try:
+        data = json.loads(read_text_lf(path))
+    except json.JSONDecodeError as error:
+        raise PackagingError(f'invalid JSON in {SMOKE_RECORD}: {error}') from None
+    if not isinstance(data, dict) or data.get('version') != version:
+        raise PackagingError(f'{SMOKE_RECORD} does not record version {version}')
+    runs = data.get('runs')
+    if not isinstance(runs, list):
+        raise PackagingError(f'{SMOKE_RECORD}: runs must be a list')
+    head = git_required(root, 'rev-parse', 'HEAD')
+    accepted = {}
+    problems = []
+    for arch in SMOKE_ARCHITECTURES:
+        reasons = []
+        for run in runs:
+            if not isinstance(run, dict) or run.get('arch') != arch:
+                continue
+            commit = run.get('commit')
+            checks = run.get('tests')
+            missing = [key for key in ('date', 'operator') if not isinstance(run.get(key), str) or not run[key].strip()]
+            if missing:
+                reasons.append(f'run without {", ".join(missing)}')
+                continue
+            if not isinstance(commit, str) or not GIT_COMMIT.fullmatch(commit):
+                reasons.append('run without a full commit ID')
+                continue
+            if not isinstance(checks, dict):
+                reasons.append(f'run at {commit[:12]} without a tests object')
+                continue
+            failed = [check for check in SMOKE_CHECKS if checks.get(check) != 'pass']
+            if failed:
+                reasons.append(f'run at {commit[:12]} lacks a pass for {", ".join(failed)}')
+                continue
+            if subprocess.run(['git', 'merge-base', '--is-ancestor', commit, head], cwd=root,
+                              capture_output=True).returncode != 0:
+                reasons.append(f'run at {commit[:12]} is not an ancestor of HEAD')
+                continue
+            changed = [item for item in git_required(root, 'diff', '--name-only', '-z', commit, head).split('\0')
+                       if item]
+            others = [item for item in changed if item != SMOKE_RECORD]
+            if others:
+                reasons.append(f'run at {commit[:12]} predates changes to {", ".join(others[:5])}')
+                continue
+            accepted[arch] = run
+            break
+        if arch not in accepted:
+            problems.append(f'{arch}: ' + ('; '.join(reasons) if reasons else 'no run recorded'))
+    if problems:
+        raise PackagingError(f'{SMOKE_RECORD} does not confirm {tag}: ' + ' | '.join(problems))
+    return accepted
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Validate and package Hull release archives.')
     parser.add_argument('--root', default=str(Path(__file__).resolve().parents[2]),
@@ -500,6 +812,10 @@ def main(argv=None):
                         help='validate VERSION and product profile name')
     parser.add_argument('--check-tag', metavar='TAG',
                         help='validate that TAG equals v<VERSION> and CHANGELOG.md has a section for it')
+    parser.add_argument('--check-smoke', metavar='TAG',
+                        help='validate that release-smoke.json confirms the operator smoke checks for TAG')
+    parser.add_argument('--report-smoke', action='store_true',
+                        help='report whether release-smoke.json confirms v<VERSION>; never fails on a missing record')
     parser.add_argument('--extract-notes', metavar='VERSION',
                         help='print release notes for VERSION extracted from CHANGELOG.md')
     parser.add_argument('--output-dir', metavar='DIR',
@@ -510,6 +826,8 @@ def main(argv=None):
                         help='GitHub source repository for documentation links')
     parser.add_argument('--source-revision', metavar='COMMIT',
                         help='full source commit for documentation links in an exported checkout')
+    parser.add_argument('--verify-archives', metavar='DIR',
+                        help='verify both archives and SHA256SUMS in DIR, then start the extracted product offline')
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
 
@@ -520,15 +838,28 @@ def main(argv=None):
             print(f'{name} {version}')
             return 0
         if args.check_tag:
-            version = read_version(root)
-            match = TAG_RE.fullmatch(args.check_tag)
-            if not match or match.group(1) != version:
-                raise PackagingError(f'tag {args.check_tag!r} does not match VERSION {version!r}')
-            extract_changelog_section(root, version)
+            check_tag(root, args.check_tag)
             print(f'{read_profile_name(root)} {args.check_tag}')
+            return 0
+        if args.check_smoke:
+            for arch, run in check_smoke(root, args.check_smoke).items():
+                print(f'{arch}: confirmed at {run["commit"]} by {run["operator"]} on {run["date"]}')
+            return 0
+        if args.report_smoke:
+            tag = f'v{read_version(root)}'
+            try:
+                check_smoke(root, tag)
+                print(f'{SMOKE_RECORD} confirms {tag}')
+            except PackagingError as error:
+                print(f'note: {error}')
             return 0
         if args.extract_notes:
             sys.stdout.write(build_release_notes(root, args.extract_notes))
+            return 0
+        if args.verify_archives:
+            result = verify_archives(args.verify_archives)
+            print(f"Verified {result['stem']}.tar.gz and {result['stem']}.zip ({result['files']} files): "
+                  'identical trees, manifest complete, --hull-version and --hull-help passed')
             return 0
         if args.output_dir:
             result = package_release(root, args.output_dir, tag=args.tag, source_repository=args.source_repository,

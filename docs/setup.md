@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `hull-core` at tag `hull-ref-15`
+It is copied unchanged from `hull-core` at tag `hull-ref-16`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -299,7 +299,7 @@ The shared profile library is
 explicit profile JSON path from a protected location. Reviewed profiles live
 in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `hull-ref-15` with
+Refresh installations adopting `hull-ref-16` with
 `hull-slate --hull-advanced-setup` on Linux, WSL or macOS, or
 `hull-slate.ps1 --hull-advanced-setup` on Windows. To refresh the managed
 Windows command from a checkout, run `.\hull-slate.ps1 --hull-install`.
@@ -497,9 +497,9 @@ checkout and a different installation root.
 Rerunning from the installed command reconfigures that installed source version.
 To install updated source, run setup from the reviewed updated checkout and
 select the same installation root. Runtime images use distinct candidate tags;
-proxy references are immutable IDs. An explicitly authorized ordinary
-`--hull-build` still operates on the selected named runtime image and is
-separate from setup's release transaction.
+proxy, engine and toolchain references are immutable IDs. An explicitly
+authorized ordinary `--hull-build` still operates on the selected named runtime
+image and is separate from setup's release transaction.
 
 The previous release is retained. For rollback, stop setup updates, take the
 same installation lock, inspect the previous release and its `setup.json`, then
@@ -507,21 +507,58 @@ atomically replace `current` with a symlink to that release. Alternatively run
 the prior manual wrapper with its explicit environment. Never delete state to
 roll back. Automatic pruning is not provided. A setup that does not activate
 its candidate, because it failed, was cancelled or was interrupted, removes the
-`setup-<release>` tags it created for that candidate (runtime, engine, toolchain,
-proxy). It keeps every other name of those images, and reports an image left
-without a name with `podman image rm <id>`. Enabled user sockets and other
+`setup-<release>` tags it created for that candidate (runtime, engine, proxy,
+toolchain), including the tags it added to images it reused. It keeps every
+other name of those images, and reports an image left without a name with
+`podman image rm <id>`. Enabled user sockets and other
 persistent effects remain and are reported; setup does not remove shared
 engine resources or undo service enablement automatically.
 
-Tags of earlier runs that ended before this rule, or that were killed, can
-remain. Several installation roots share one image repository, so setup does
-not remove them on its own. To remove them by hand:
+Wrappers share images. The proxy, engine and toolchain images are built from
+inputs that are identical in every wrapper, so the setups of several wrappers,
+and several releases of one wrapper, produce one image that carries all their
+tags. Setup records these images by immutable ID, so a launch always uses the
+image its release recorded. `podman ps` lists a container started from an ID
+under one of the image's tags, usually the one added last, so the egress and
+engine containers of a session can appear under another wrapper's tag. To see
+the image ID of each container and every name of an image:
 
 ```bash
-podman images --format '{{.Repository}}:{{.Tag}}' | grep ':setup-'
-cat <installation>/releases/*/setup.json | grep '"image"'   # for every installation root
-podman untag <tag> <tag>   # only for a tag that no setup.json names
+podman ps --format '{{.Names}}  {{.ImageID}}'
+podman image inspect --format '{{.RepoTags}}' <id>
 ```
+
+Tags of older releases, of earlier runs that ended before the cleanup rule
+above, or of killed runs can remain. Setup does not remove them on its own,
+because an image may be in use by any installation root of any wrapper on the
+same Podman engine. A `setup-*` tag can be removed by hand only when no release
+names it and no release records its image ID, in every installation root of
+every wrapper that uses that engine. Run the commands below where the
+installations and their images are: on Linux and WSL as the user who ran setup,
+and on macOS and Windows inside the machine (`podman machine ssh hull`). The
+glob covers the default installation roots, `~/.local/lib/<wrapper>`; add
+`<root>/releases/*/setup.json` for every other root, which the `installation=`
+line of its managed command names. The commands change nothing: they print the
+tags that can be removed, and stop when they find no release.
+
+```bash
+(
+  files=(~/.local/lib/hull-*/releases/*/setup.json)   # add the other roots here
+  [[ -f ${files[0]} ]] || { echo 'No setup.json found: run this where setup installed the wrappers.' >&2; exit 1; }
+  keep=$(grep -hoE '"(image|image_id|proxy_image|engine_image|toolchain_image)": "[^"]+"' "${files[@]}" \
+      | cut -d'"' -f4 | sed 's/^sha256://')
+  podman images --format '{{.Repository}}:{{.Tag}}' | grep ':setup-' | while read -r tag; do
+      id=$(podman image inspect --format '{{.Id}}' "$tag") && [[ -n $id ]] || continue
+      grep -qxF -e "$tag" -e "${id#sha256:}" <<<"$keep" || printf '%s\n' "$tag"
+  done
+)
+```
+
+Remove each printed tag with `podman untag <tag> <tag>`. Untagging removes only
+that name: an image left without names stays until `podman image rm <id>` or a
+prune deletes it. Do not remove an image by ID with `podman image rm --force`,
+which deletes it for every wrapper that records it.
+
 If rolling back across a command-path or dispatcher-protocol change, restore
 the matching command/configuration as well; changing only `current` does not
 recreate a retired command or adapt an older launch helper's interface.

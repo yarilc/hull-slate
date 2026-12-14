@@ -1,5 +1,46 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-16`: 2026-12-14
+
+**Adopted.** `hull-core` tag `hull-ref-16`, commit `86ad198e8a977bd05f23b7e760fb37a5a2cbcad1`, from `hull-ref-15`. The copied files are `.github/scripts/package_release.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `setup/setup.py`, `tests/test_release_packaging.py`, `tests/test_setup.py`. The `tests/test_reference_copy.py` manifest moved to the tag.
+
+**Evidence.** The [reference validation](https://github.com/yarilc/hull-core/blob/86ad198e8a977bd05f23b7e760fb37a5a2cbcad1/docs/validation.md#release-hull-ref-16-2026-12-14) holds the results of the shared tests that use the fixture profiles. The adoption checklist used map SHA-256 `0ef556f5255e45fa60e794d8efad6eff0e90dae73c8b413eccfaff527ed5096e`.
+
+**Guide edits** in `docs/setup.md`:
+
+- The "Tags of earlier runs" paragraph and its code block are replaced with the reference text, from "Wrappers share images." through the untag warning.
+- The abandoned-candidate sentence now lists the runtime, engine, proxy and toolchain tags, including those added to reused images.
+- "proxy references are immutable IDs" now reads "proxy, engine and toolchain references are immutable IDs", as in the reference, so that it agrees with the copied text.
+
+The plan's `migration:` line for `docs/setup.md` is gone.
+
+**Specs.** The archived change `2026-12-14-adopt-hull-ref-16` synced into the main specs the two `container-setup` requirements of `protect-shared-setup-images` and the `shared-launcher` analyzer-pin requirement of `align-toolchain-docs-and-pssa-pin`.
+
+**Session.** Linux `aarch64`, Python 3.11.2, workspace-mounted test storage. Two Haiku sub-agents ran prepared scripts, and each report was checked against its log:
+
+- one ran the unit triad, `legacy-names.py`, the render check and `git diff --check`;
+- the other ran the runner modes and the PowerShell check serially, on the shared session engine.
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 61 tests, one skipped. The skipped test is `test_protected_path_and_writable_overlap`, which needs `HULL_TEST_STATE_ROOT`. The sibling check at `hull-ref-16` passed. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed. |
+| `bash tests/run-runtime.sh --setup-runtime` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+| `bash tests/run-runtime.sh --wrapper` | Unavailable (exit `125`) because the session refused access to the runner's local Podman Unix socket. |
+| Reference renderer, `--check --target ../hull-slate --tag hull-ref-16` | Passed. |
+| `git diff --check` | Passed. |
+| `bash ../hull-core/tools/powershell.sh .` | Passed. PSScriptAnalyzer 1.25.0, from the registered `powershell` toolchain image, reported nothing, and the 78 shim cases passed. |
+| Strict spec validation of `container-setup` and `shared-launcher` | Valid, with no errors. `container-setup` keeps the 2 long-requirement warnings that were already on `main`; `shared-launcher` has no warning. |
+| `openspec validate --specs` | Passed, 15 items. |
+| CI-equivalent packaging dry-run at the adoption commit `cfeba9607e002500ffda68aa82eff8ddf576aa92` | Passed. Both archives were built with `--source-repository yarilc/hull-slate` and `--source-revision` set to the adoption commit, and `sha256sum -c SHA256SUMS` passed. `--verify-archives` found 89 files in identical trees with a complete manifest, and `--hull-version` and `--hull-help` passed. |
+
+Follow-up after closure:
+
+- On WSL or the native Linux host, from hull-core: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-15 hull-ref-16` (pending).
+- After setup runs again from this checkout (pending):
+  - check that the recorded proxy and toolchain images carry the new release's `setup-<release>` tag;
+  - check that the guide's listing prints no tag that a `setup.json` names or records.
+
 ## Node.js 22.24.0 runtime base (2026-12-10)
 
 The root `Containerfile` pins the multi-platform index `sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070`. The Docker Registry configs for `linux/amd64` and `linux/arm64` both report Node.js 22.24.0.

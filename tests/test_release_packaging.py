@@ -1,9 +1,12 @@
 """Shared unit tests for deterministic GitHub release packaging."""
 import hashlib
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -81,6 +84,42 @@ def commit_source(repo):
     subprocess.run(['git', '-c', 'user.email=packaging@example.invalid', '-c', 'user.name=Packaging Test',
                     '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture'], cwd=repo, check=True)
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+
+
+def write_archive_pair(directory, stem, files, *, tar_extra=(), zip_extra=(), zip_files=None):
+    """Write <stem>.tar.gz, <stem>.zip and SHA256SUMS from {relative path: (mode, bytes)}.
+
+    tar_extra and zip_extra add raw members (TarInfo with data, or ZipInfo with data).
+    zip_files replaces the ZIP's file set, to make the two formats differ.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    tar_path = directory / f'{stem}.tar.gz'
+    zip_path = directory / f'{stem}.zip'
+    with tarfile.open(tar_path, 'w:gz') as tar:
+        for rel, (mode, data) in sorted(files.items()):
+            info = tarfile.TarInfo(f'{stem}/{rel}')
+            info.size, info.mode = len(data), mode
+            tar.addfile(info, io.BytesIO(data))
+        for info, data in tar_extra:
+            tar.addfile(info, io.BytesIO(data) if data is not None else None)
+    with zipfile.ZipFile(zip_path, 'w') as zf:
+        for rel, (mode, data) in sorted((files if zip_files is None else zip_files).items()):
+            info = zipfile.ZipInfo(f'{stem}/{rel}')
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            zf.writestr(info, data)
+        for info, data in zip_extra:
+            zf.writestr(info, data)
+    lines = [f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n' for path in (tar_path, zip_path)]
+    (directory / 'SHA256SUMS').write_text(''.join(lines), encoding='utf-8')
+    return tar_path, zip_path
+
+
+def archive_files(tarball):
+    """Return {relative path: (mode, bytes)} of a packaged tarball."""
+    with tarfile.open(tarball, 'r:gz') as tar:
+        return {member.name.split('/', 1)[1]: (member.mode, tar.extractfile(member).read())
+                for member in tar.getmembers() if member.isreg()}
 
 
 class ReleasePackagingTests(unittest.TestCase):
@@ -251,6 +290,36 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertIn('README.md', run.stderr)
                 self.assertIn(destination, run.stderr)
 
+    def test_payload_that_leaves_out_an_imported_module_fails(self):
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                root = self.base / f'imports-{committed}'
+                root.mkdir()
+                repo = build_synthetic_repo(root, extra_files={'setup/helper.py': 'VALUE = 1\n'})
+                setup_py = repo / 'setup/setup.py'
+                setup_py.write_text(setup_py.read_text() + '\n\ndef _probe():\n    import helper\n')
+                if committed:
+                    commit_source(repo)
+                out = root / 'out'
+                with self.assertRaises(packager.PackagingError) as raised:
+                    packager.package_release(repo, out, tag='v1.0.0', source_date_epoch=1700000123)
+                self.assertIn('setup/setup.py imports helper from setup/helper.py', str(raised.exception))
+                self.assertEqual(list(out.glob('*.tar.gz')) + list(out.glob('*.zip')), [])
+
+    def test_standard_library_and_test_only_imports_package(self):
+        repo = build_synthetic_repo(self.base, extra_files={
+            'tests/only_for_tests.py': 'VALUE = 1\n',
+            'tests/uses_helper.py': 'import only_for_tests\nimport tool_helper\n',
+            'tools/tool_helper.py': 'VALUE = 2\n',
+        })
+        setup_py = repo / 'setup/setup.py'
+        setup_py.write_text(setup_py.read_text() + (
+            '\n\ndef _probe():\n    try:\n        import json\n        from os import path\n'
+            '    except ImportError:\n        pass\n'))
+        commit_source(repo)
+        result = packager.package_release(repo, self.base / 'out', tag='v1.0.0', source_date_epoch=1700000123)
+        self.assertTrue(result['tarball'].is_file())
+
     def test_extract_notes_and_pinned_components(self):
         repo = build_synthetic_repo(self.base, extra_files={'.version': '9.9.9\n'})
         notes = packager.build_release_notes(repo, '1.0.0')
@@ -288,6 +357,203 @@ class ReleasePackagingTests(unittest.TestCase):
         (repo / 'VERSION').write_bytes(b'1.0.0\r\n')
         with self.assertRaisesRegex(packager.PackagingError, 'CRLF'):
             packager.package_release(repo, self.base / 'out-crlf')
+
+
+class ArchiveSelfCheckTests(unittest.TestCase):
+    """The extracted-archive self-check (--verify-archives)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='hull-verify-', dir=test_setting('TEST_TMPDIR'))
+        base = Path(cls.tmp.name)
+        repo = build_synthetic_repo(base)
+        result = packager.package_release(repo, base / 'valid', tag='v1.0.0', source_date_epoch=1700000123)
+        cls.valid = base / 'valid'
+        cls.stem = f'{PROFILE.name}-v1.0.0'
+        cls.files = archive_files(result['tarball'])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.case = Path(tempfile.mkdtemp(prefix='case-', dir=self.tmp.name))
+
+    def assert_refused(self, directory, *fragments):
+        with patch.object(packager, 'write_tree', wraps=packager.write_tree) as writes:
+            with self.assertRaises(packager.PackagingError) as raised:
+                packager.verify_archives(directory)
+        for fragment in fragments:
+            self.assertIn(fragment, str(raised.exception))
+        self.assertEqual([p.name for p in directory.iterdir() if p.name.startswith('.verify-')], [])
+        return writes, str(raised.exception)
+
+    def test_packaged_archives_pass_through_the_cli(self):
+        run = subprocess.run([sys.executable, '-I', '-B', str(PACKAGER_PATH), '--verify-archives', str(self.valid)],
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f'Verified {self.stem}.tar.gz and {self.stem}.zip', run.stdout)
+        self.assertEqual(sorted(p.name for p in self.valid.iterdir()),
+                         ['SHA256SUMS', f'{self.stem}.tar.gz', f'{self.stem}.zip'])
+
+    def test_unsafe_tar_members_are_refused_before_extraction(self):
+        link = tarfile.TarInfo(f'{self.stem}/link')
+        link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'
+        cases = {'symlink': link}
+        for label, name in (('absolute', '/tmp/hull-escape'), ('parent', f'{self.stem}/../escape'),
+                            ('outside', 'other-v1.0.0/file')):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            cases[label] = info
+        for label, info in cases.items():
+            with self.subTest(label=label):
+                directory = self.case / label
+                data = None if info.issym() else b'x'
+                write_archive_pair(directory, self.stem, self.files, tar_extra=[(info, data)])
+                writes, message = self.assert_refused(directory, f'{self.stem}.tar.gz', 'unsafe member')
+                self.assertEqual(writes.call_count, 0)
+
+    def test_unsafe_zip_member_is_refused(self):
+        info = zipfile.ZipInfo(f'{self.stem}/link')
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        write_archive_pair(self.case, self.stem, self.files, zip_extra=[(info, b'/etc/passwd')])
+        self.assert_refused(self.case, f'{self.stem}.zip', 'unsafe member')
+
+    def test_formats_that_differ_are_refused(self):
+        changed = dict(self.files)
+        mode, data = changed['VERSION']
+        cases = {
+            'bytes': ({**changed, 'VERSION': (mode, data + b'\n')}, 'differs in bytes'),
+            'mode': ({**changed, 'VERSION': (0o755, data)}, 'differs in mode'),
+            'paths': ({k: v for k, v in changed.items() if k != 'LICENSE'}, 'LICENSE is only in'),
+        }
+        for label, (zip_files, message) in cases.items():
+            with self.subTest(label=label):
+                directory = self.case / label
+                write_archive_pair(directory, self.stem, self.files, zip_files=zip_files)
+                self.assert_refused(directory, f'{self.stem}/', message)
+
+    def test_wrong_checksum_is_refused(self):
+        write_archive_pair(self.case, self.stem, self.files)
+        with (self.case / f'{self.stem}.zip').open('ab') as handle:
+            handle.write(b'tampered')
+        self.assert_refused(self.case, f'{self.stem}.zip', 'checksum does not match')
+
+    def test_unexpected_mode_is_refused(self):
+        files = {**self.files, 'VERSION': (0o4755, self.files['VERSION'][1])}
+        write_archive_pair(self.case, self.stem, files)
+        self.assert_refused(self.case, 'VERSION', 'mode 4755')
+
+    def test_extracted_product_failures_are_named(self):
+        entry = PROFILE.wrapper
+        cases = {
+            'manifest': ({k: v for k, v in self.files.items() if k != 'setup/smoke.py'},
+                         ['manifest paths missing', 'setup/smoke.py']),
+            'version': ({**self.files, entry: (0o755, b'#!/bin/bash\necho "wrong 0.0.0"\n')},
+                        ['--hull-version did not print', 'wrong 0.0.0']),
+            'help': ({**self.files, entry: (0o755, (
+                '#!/bin/bash\nif [ "$1" = --hull-version ]; then echo "%s 1.0.0"; else echo "Other help"; fi\n'
+                % PROFILE.name).encode())}, ['--hull-help did not print help/main.txt', 'Other help']),
+            'metadata': ({**self.files, 'VERSION': (0o644, b'1.0.1\n')}, ['does not match the archive name']),
+        }
+        for label, (files, fragments) in cases.items():
+            with self.subTest(label=label):
+                directory = self.case / label
+                write_archive_pair(directory, self.stem, files)
+                self.assert_refused(directory, self.stem, *fragments)
+
+    def test_kit_mode_runs_nothing(self):
+        files = {f'{key}': value for key, value in self.files.items() if key != PROFILE.wrapper}
+        write_archive_pair(self.case, 'sample-toolchain-v1.0.0', files)
+        with patch.object(packager, 'run_extracted') as runs:
+            result = packager.verify_archives(self.case, product=False)
+        self.assertEqual(result['stem'], 'sample-toolchain-v1.0.0')
+        runs.assert_not_called()
+
+
+class SmokeRecordTests(unittest.TestCase):
+    """The operator smoke record (--check-smoke, --report-smoke)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='hull-smoke-', dir=test_setting('TEST_TMPDIR'))
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = build_synthetic_repo(Path(self.tmp.name))
+        self.candidate = commit_source(self.repo)
+
+    def git(self, *args):
+        subprocess.run(['git', '-c', 'user.email=packaging@example.invalid', '-c', 'user.name=Packaging Test',
+                        '-c', 'commit.gpgsign=false', *args], cwd=self.repo, check=True, capture_output=True)
+
+    def run_entry(self, **changes):
+        entry = {'arch': 'x86_64', 'commit': self.candidate, 'date': '2026-12-13', 'operator': 'operator',
+                 'host': 'synthetic host', 'tests': {'setup': 'pass', 'version': 'pass', 'session': 'pass'}}
+        entry.update(changes)
+        return entry
+
+    def record(self, runs, version='1.0.0'):
+        (self.repo / 'release-smoke.json').write_text(json.dumps({'version': version, 'runs': runs}) + '\n')
+        self.git('add', 'release-smoke.json')
+        self.git('commit', '-qm', 'Record smoke')
+
+    def valid_runs(self):
+        return [self.run_entry(), self.run_entry(arch='aarch64')]
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, '-I', '-B', str(PACKAGER_PATH), '--root', str(self.repo), *args],
+                              capture_output=True, text=True, check=False)
+
+    def test_valid_record_is_accepted(self):
+        self.record(self.valid_runs())
+        run = self.cli('--check-smoke', 'v1.0.0')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f'x86_64: confirmed at {self.candidate} by operator on 2026-12-13', run.stdout)
+        self.assertIn('aarch64: confirmed at', run.stdout)
+        report = self.cli('--report-smoke')
+        self.assertEqual((report.returncode, report.stdout), (0, 'release-smoke.json confirms v1.0.0\n'))
+
+    def test_invalid_records_are_rejected_with_reasons(self):
+        cases = {
+            'version': (self.valid_runs(), '1.0.1', 'does not record version 1.0.0'),
+            'architecture': ([self.run_entry()], '1.0.0', 'aarch64: no run recorded'),
+            'check': ([self.run_entry(), self.run_entry(arch='aarch64', tests={'setup': 'pass', 'version': 'pass',
+                                                                                'session': 'fail'})],
+                      '1.0.0', 'lacks a pass for session'),
+            'operator': ([self.run_entry(operator=' '), self.run_entry(arch='aarch64')], '1.0.0',
+                         'x86_64: run without operator'),
+            'date': ([self.run_entry(), self.run_entry(arch='aarch64', date=None)], '1.0.0', 'run without date'),
+            'short commit': ([self.run_entry(commit=self.candidate[:12]), self.run_entry(arch='aarch64')], '1.0.0',
+                             'run without a full commit ID'),
+            'not ancestor': ([self.run_entry(commit='0' * 40), self.run_entry(arch='aarch64')], '1.0.0',
+                             'is not an ancestor of HEAD'),
+        }
+        for label, (runs, version, message) in cases.items():
+            with self.subTest(label=label):
+                self.git('reset', '-q', '--hard', self.candidate)
+                self.record(runs, version)
+                run = self.cli('--check-smoke', 'v1.0.0')
+                self.assertEqual(run.returncode, 1, run.stdout)
+                self.assertIn(message, run.stderr)
+                report = self.cli('--report-smoke')
+                self.assertEqual(report.returncode, 0, report.stderr)
+                self.assertIn('note: ', report.stdout)
+                self.assertIn(message, report.stdout)
+
+    def test_change_after_the_candidate_is_rejected(self):
+        self.record(self.valid_runs())
+        (self.repo / 'LICENSE').write_text('MIT License, changed\n')
+        self.git('commit', '-qam', 'Change after smoke')
+        run = self.cli('--check-smoke', 'v1.0.0')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('predates changes to LICENSE', run.stderr)
+
+    def test_missing_record_is_only_reported(self):
+        report = self.cli('--report-smoke')
+        self.assertEqual(report.returncode, 0, report.stderr)
+        self.assertIn('note: missing required file', report.stdout)
+        run = self.cli('--check-smoke', 'v1.0.0')
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('release-smoke.json', run.stderr)
 
 
 if __name__ == '__main__':
