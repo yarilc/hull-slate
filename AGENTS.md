@@ -1,5 +1,30 @@
 # Repository Guidelines
 
+## Family workspace
+
+<!-- family-workspace:start -->
+The Hull repositories are developed as sibling checkouts in one workspace:
+`hull-core` (the reference), the six wrappers and the ten toolchain kits. The
+workspace root is not a Git repository: nothing kept there is versioned or
+safe from cleanup.
+
+- Family-wide OpenSpec changes and specs live in `hull-core/openspec/`, even
+  when a change touches every wrapper or kit. The root `openspec/` only points
+  there.
+- Artifacts with historical or shared value that cannot be a spec or change of
+  `hull-core` go to `hull-core/openspec/workspace-history/`, through a
+  `hull-core` commit.
+- Session scratch (logs, check scripts, test temporary directories, disposable
+  clones) goes under `.scratch/<topic>/` in the workspace root, never in a
+  repository or in a new directory at the root, and is removed once its
+  results are recorded.
+- An agent that delegates checks to subagents gives each one a prepared script
+  with its own scratch directory and log, and checks every report against its
+  log.
+- Write documentation in English, and talk with the user in Italian.
+- Commit and merge locally; push only when the user asks.
+<!-- family-workspace:end -->
+
 ## Project Structure & Module Organization
 
 - `hull-slate.sh` is the thin entry script shared by every wrapper: it only sources `launcher/core.sh` with `agent/launcher.sh`. The shared launcher core owns runtime policy: network mode admission, mounts, hardening, environment forwarding, legacy delegation refusal, private session container engine wiring (`launcher/engine/` and `setup/engine.py`), naming, labels and cleanup; restricted preparation, proxy lifecycle and restricted container arguments come from `network/session.py`. `agent/launcher.sh` holds OpenCode's profile data for the core (checked against `agent/profile.json` by `tests/test_alignment.py`), the fixed XDG bases, the restricted `OPENCODE_DISABLE_*` switches (`OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`) and six hooks: `agent_validate` (`HULL_SLATE_PROVIDER`, the `HULL_SLATE_SYSTEM_CONFIG` opt-in, YOLO with a host `OPENCODE_CONFIG_CONTENT`), `agent_mounts` (the read-only `/etc/opencode`; the shared core owns the read-only `HULL_SLATE_AGENTS_DIR` skills mount), `agent_environment` (v2 native variables, optional-traffic switches and the provider set in unrestricted mode), `agent_command_args` (`--standalone` on server-backed invocations), `agent_approval_bypass` (`OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`). The old `agent_help` hook is gone: its verbatim text lives in `agent/help.txt` and is rendered into `help/` by `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-18`. Launcher behavior belongs in the core: change it in `hull-core` and adopt the new tag, never here.
