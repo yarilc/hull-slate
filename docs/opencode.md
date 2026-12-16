@@ -8,11 +8,25 @@ daemon or sharing `service.json` across concurrent containers (explicit
 explicitly if you invoke `opencode` multiple times with different environment
 variables.
 
-`~/.claude` is never mounted. OpenCode can use `~/.agents` and `/etc/opencode`
-as optional read-only integrations. Set `HULL_SLATE_AGENTS_DIR=1` or
-`HULL_SLATE_SYSTEM_CONFIG=1` to enable the corresponding mount.
-With a desktop Podman Machine, the guest supplies these paths. A missing
-opted-in directory stops the launch.
+`~/.claude` is never mounted. OpenCode can use global skills and
+`/etc/opencode` as optional read-only integrations. Exact
+`HULL_SLATE_AGENTS_DIR=1` makes the shared core mount `~/.agents` (with a
+desktop Podman Machine, `shared/.agents` under the host sandbox root) read-only
+at `/hull-home/.agents`. Exact `HULL_SLATE_SYSTEM_CONFIG=1` mounts
+`/etc/opencode` read-only; with a desktop Podman Machine, the guest supplies
+that path. A missing opted-in directory stops the launch.
+
+OpenCode's configuration (`~/.config/opencode` or `HULL_SLATE_CONFIG_DIR`),
+data (`~/.local/share/opencode`) and state (`~/.local/state/opencode`) stay in
+private host directories. `~/.cache/opencode`, where OpenCode extracts its
+bundled `opencode-pty` helper, is an executable guest cache directory: the
+shared core backs it with the project's native Linux guest cache for the
+current state scope, so OpenCode extracts the helper again on the first `shell`
+tool run in each project. The host `~/.cache/opencode` is no longer mounted
+and stays on disk until you remove it. `~/.local/share/opencode/log` is
+per-session guest scratch, so OpenCode's log files end with the session. The
+rest of the shared-state `/hull-home` is an executable per-session guest scratch
+directory.
 
 Provider and unrestricted sessions can forward one provider's API-key variables
 by name with `HULL_SLATE_PROVIDER` (default `none`; `OPENAI_BASE_URL` is
@@ -42,16 +56,19 @@ HTTPS providers; see [docs/providers.md](providers.md)). Credentials saved
 by `hull-slate auth login` live in the selected OpenCode data directory.
 
 When running OpenSpec inside a shared-state session, install skills with
-`openspec init --scope project` (global `~/.agents/skills/` lives on the
-ephemeral `/hull-home` tmpfs).
+`openspec init --scope project` (global `~/.agents/skills/` is read-only with
+`HULL_SLATE_AGENTS_DIR=1` and otherwise lands in the ephemeral guest-scratch
+`/hull-home`).
 
-With `HULL_SLATE_READONLY_STATE=1`, all four OpenCode XDG directories are
-mounted read-only: OpenCode 2.4.4 requires writable `~/.local/share/opencode`
-for `log/opencode.log` (even for `--version`) and writable `~/.cache/opencode`
-on the first `shell` tool execution to extract the bundled `opencode-pty`
-helper (`bin/opencode-pty/...`; once populated, a read-only cache succeeds). Use
-`HULL_SLATE_READONLY_STATE=1` for read-only `--hull-shell` inspection, or use an
-isolated writable `HULL_SLATE_STATE_DIR` for OpenCode runs.
+With `HULL_SLATE_READONLY_STATE=1`, the configuration, data and state
+directories are mounted read-only. `~/.cache/opencode` is then a fresh
+per-session scratch directory instead of the project's guest cache, and
+`~/.local/share/opencode/log` stays per-session scratch, so `log/opencode.log`
+and the `opencode-pty` extraction (`bin/opencode-pty/...`) need no writable
+host state. OpenCode also keeps sessions and saved credentials below
+`~/.local/share/opencode`, so use `HULL_SLATE_READONLY_STATE=1` for read-only
+`--hull-shell` inspection, or an isolated writable `HULL_SLATE_STATE_DIR` for
+OpenCode runs.
 
 Plugin downloads need unrestricted networking. If OpenCode hangs at startup
 in a restricted session, check for `plugin` entries in `opencode.json` or a

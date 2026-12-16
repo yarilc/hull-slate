@@ -256,7 +256,7 @@ function Build-Checkout([string]$Root, [string]$Fixture) {
     }
     # The rendered help files of the checkout, with a marker per topic.
     [void](New-Item -ItemType Directory -Force -Path (Join-Path $Root 'help'))
-    foreach ($topic in @('main', 'toolchain', 'mirror', 'acl', 'netlog')) {
+    foreach ($topic in @('main', 'toolchain', 'mirror', 'acl', 'netlog', 'cache')) {
         [IO.File]::WriteAllText((Join-Path $Root ('help/' + $topic + '.txt')), ('HELP-' + $topic.ToUpperInvariant() + "`nsecond line`n"))
     }
     return (Join-Path $Root ($fixtureProfile.name + '.ps1'))
@@ -428,7 +428,7 @@ function Initialize-Case {
 
 # Installer helpers: the payload of the synthetic checkout and the installed copy.
 $Payload = @($agentProfile.wrapper, 'VERSION', 'launcher/core.sh', 'agent/launcher.sh', 'launcher/windows/enter.sh', 'agent/profile.json',
-    'help/main.txt', 'help/toolchain.txt', 'help/mirror.txt', 'help/acl.txt', 'help/netlog.txt')
+    'help/main.txt', 'help/toolchain.txt', 'help/mirror.txt', 'help/acl.txt', 'help/netlog.txt', 'help/cache.txt')
 function Get-Target { return (Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $Name) }
 function Invoke-Install([string]$InputText = "`n") {
     $env:FAKE_WSL_MANIFEST = $Payload -join ' '
@@ -594,7 +594,8 @@ try {
     Test-Case 'Arguments reach Bash unchanged / Host data commands' {
         foreach ($arguments in @(@('--hull-mirror', 'list'), @('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
                 @('--hull-acl', 'remove', '4985b2a3'), @('--hull-netlog', '--follow'),
-                @('--hull-netlog', '--session', '2', '--json'))) {
+                @('--hull-netlog', '--session', '2', '--json'), @('--hull-cache', 'list', '--json'),
+                @('--hull-cache', 'prune', '--project', '--dry-run'))) {
             Assert-Equal $arguments (Get-Argument (Invoke-Entry { & $Entry @arguments })) ('arguments ' + $arguments[0])
         }
     }
@@ -779,7 +780,7 @@ try {
     }
     Test-Case 'Windows entry help / Management command help is local' {
         Write-FakeMachineState 'hull' '' 'podman-hull' ''
-        foreach ($topic in @('toolchain', 'mirror', 'acl', 'netlog')) {
+        foreach ($topic in @('toolchain', 'mirror', 'acl', 'netlog', 'cache')) {
             foreach ($form in @('help', '--help')) {
                 $r = Invoke-Entry { & $Core -EntryDirectory $WinEntry -Arguments @(('--hull-' + $topic), $form) }
                 Assert-Equal 0 $r.Code ($topic + ' ' + $form + ' status')
@@ -1387,15 +1388,23 @@ try {
             }
             $env:PODMAN_CONNECTIONS_CONF = '/tmp/evil.conf'
             $env:FIXTURE_AGENT_ENV_VARS = 'PODMAN_CONNECTIONS_CONF'
+            $env:FIXTURE_AGENT_AGENTS_DIR = '1'
             $r = Invoke-Entry { & $Entry -c true }
-            Assert-Equal 0 $r.Code ('launch with blocked PODMAN_*: ' + $r.Err)
+            Assert-Equal 0 $r.Code ('launch with blocked PODMAN_* and AGENTS_DIR=1: ' + $r.Err)
             $call = Get-LaunchCall $r
             Assert-True (-not (($call.WslEnv -split ':') -contains 'PODMAN_CONNECTIONS_CONF/u')) 'PODMAN_* not forwarded'
+            Assert-Equal '1' $call.Env['FIXTURE_AGENT_AGENTS_DIR'] 'AGENTS_DIR=1 forwarded'
+            $env:FIXTURE_AGENT_AGENTS_DIR = ''
+            $rEmpty = Invoke-Entry { & $Entry -c true }
+            Assert-Equal 0 $rEmpty.Code ('launch with empty AGENTS_DIR: ' + $rEmpty.Err)
+            $callEmpty = Get-LaunchCall $rEmpty
+            Assert-True (-not $callEmpty.Env.ContainsKey('FIXTURE_AGENT_AGENTS_DIR')) 'empty AGENTS_DIR treated as unset'
         } finally {
             Clear-Setting 'FIXTURE_AGENT_WINDOWS_MACHINE'
             Clear-Setting 'FIXTURE_AGENT_WSL_INSTALLATION'
             Clear-Setting 'PODMAN_CONNECTIONS_CONF'
             Clear-Setting 'FIXTURE_AGENT_ENV_VARS'
+            Clear-Setting 'FIXTURE_AGENT_AGENTS_DIR'
         }
     }
 } finally {

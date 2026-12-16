@@ -163,7 +163,8 @@ if command in os.environ.get('FAKE_FAIL', '').split(','):
     sys.exit(17)
 if args[0] == 'info':
     if args[-1] == '{{json .Host}}':
-        print(os.environ.get('FAKE_PLATFORM',dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':'amd64',
+        print(os.environ.get('FAKE_PLATFORM',dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2',
+            'arch':{'x86_64':'amd64','aarch64':'arm64'}.get(os.uname().machine, os.uname().machine),
             'security':{'seccompEnabled':True,'selinuxEnabled':False,'apparmorEnabled':False}})))
         sys.exit(0)
     if args[-1] == '{{.Host.NetworkBackend}}':

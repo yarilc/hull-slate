@@ -21,7 +21,9 @@
     "config_dir_env": "HULL_SLATE_CONFIG_DIR",
     "approval_bypass_env": "HULL_SLATE_YOLO",
     "config_home": ".config/opencode",
-    "shared_dirs": [".local/share/opencode", ".cache/opencode", ".local/state/opencode"],
+    "shared_dirs": [".local/share/opencode", ".local/state/opencode"],
+    "cache_dirs": [{"path": ".cache/opencode", "exec": true}],
+    "scratch_dirs": [".local/share/opencode/log"],
     "private_shared_dirs": true,
     "exec_tmp": true,
     "protected_env": [

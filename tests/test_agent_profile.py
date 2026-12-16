@@ -28,6 +28,7 @@ class ProfileSchemaTests(unittest.TestCase):
         profile = agent_profile.load()
         self.assertEqual(profile.wrapper, profile.name + '.sh')
         self.assertEqual(profile.env('NETWORK'), profile.env_prefix + '_NETWORK')
+        self.assertEqual(profile.env('AGENTS_DIR'), profile.env_prefix + '_AGENTS_DIR')
         self.assertEqual(profile.label('egress'), profile.label_namespace + '.egress')
         self.assertTrue(profile.image('agent', 'latest').startswith('localhost/'))
         self.assertEqual(profile.message_prefix, profile.name + ': ')
@@ -102,6 +103,27 @@ class ProfileSchemaTests(unittest.TestCase):
             lambda v: v['native'].update(protected_env=['XDG_']),
             lambda v: v['native'].update(protected_env=['HULL_AGENT']),
             lambda v: v['native'].update(protected_env=[1]),
+            lambda v: v['native'].update(cache_dirs='bad'),
+            lambda v: v['native'].update(cache_dirs=[{'path': '/abs/path'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '../escape'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.cache/a/../b'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.cache/tool', 'exec': 'true'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.cache/tool', 'exec': 1}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.cache/tool', 'extra': True}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.cache/tool'}, {'path': '.cache/tool'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.agents'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.agents/skills'}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': v['native']['config_home']}]),
+            lambda v: v['native'].update(cache_dirs=[{'path': v['native']['shared_dirs'][0]}]),
+            lambda v: v['native'].update(scratch_dirs='bad'),
+            lambda v: v['native'].update(scratch_dirs=['/abs/log']),
+            lambda v: v['native'].update(scratch_dirs=['.local/../log']),
+            lambda v: v['native'].update(scratch_dirs=['.local/log', '.local/log']),
+            lambda v: v['native'].update(scratch_dirs=['.agents']),
+            lambda v: v['native'].update(scratch_dirs=[v['native']['config_home']]),
+            lambda v: v['native'].update(scratch_dirs=[v['native']['shared_dirs'][0]]),
+            lambda v: v['native'].update(cache_dirs=[{'path': '.local/share/dup'}],
+                                         scratch_dirs=['.local/share/dup']),
             lambda v: v['native'].update(unknown=True),
         ):
             value = copy.deepcopy(self.value)
@@ -146,6 +168,34 @@ class ProfileSchemaTests(unittest.TestCase):
         profile = agent_profile.validate(value)
         self.assertEqual(profile.exec, '/usr/local/bin/agent-entrypoint')
         self.assertIs(profile.exec_tmp, True)
+
+    def test_optional_guest_cache_and_scratch_dirs(self):
+        value = copy.deepcopy(self.value)
+        value['native'].pop('cache_dirs', None)
+        value['native'].pop('scratch_dirs', None)
+        profile = agent_profile.validate(value)
+        self.assertEqual(profile.cache_dirs, ())
+        self.assertEqual(profile.cache_dir_paths, ())
+        self.assertEqual(profile.scratch_dirs, ())
+        # Nested child scratch under a shared_dir is allowed; omitted exec defaults to False.
+        value['native']['cache_dirs'] = [
+            {'path': '.local/share/tool', 'exec': True},
+            {'path': '.cache/tool-data'},
+        ]
+        value['native']['scratch_dirs'] = [
+            value['native']['shared_dirs'][0] + '/log',
+            '.local/state/tool-tmp',
+        ]
+        profile = agent_profile.validate(value)
+        self.assertEqual(profile.cache_dirs, (
+            {'path': '.local/share/tool', 'exec': True},
+            {'path': '.cache/tool-data', 'exec': False},
+        ))
+        self.assertEqual(profile.cache_dir_paths, ('.local/share/tool', '.cache/tool-data'))
+        self.assertEqual(profile.scratch_dirs, (
+            value['native']['shared_dirs'][0] + '/log',
+            '.local/state/tool-tmp',
+        ))
 
     def test_optional_basic_provider_prompt(self):
         value = copy.deepcopy(self.value)

@@ -73,7 +73,12 @@ RECIPE_OPTIONAL_V2 = {'images', 'registries'}
 # Schema 3 recipes may declare toolchain state: home-relative directories that
 # persist between sessions (toolchain-state).
 RECIPE_OPTIONAL_V3 = {'state'}
-STATE_PREFIXES = ('.config/', '.local/share/', '.local/state/', '.cache/')
+STATE_PREFIXES = ('.config/', '.local/share/', '.local/state/')
+FIXED_RESERVED_STATE = (
+    ('.agents', 'the reserved global skills mount (.agents)'),
+    ('.cache', 'the reserved guest cache overlay (.cache)'),
+    ('.npm', 'the reserved guest cache overlay (.npm)'),
+)
 MAX_STATE = 16
 STATE_PATH = re.compile(r'[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)+')
 # Required and optional keys of each source kind in schema 2; schema 1 has no
@@ -585,10 +590,20 @@ def validate_recipe(value):
 
 def state_path_problem(path):
     """Why one declared state path is not acceptable, or '' when it is."""
-    if isinstance(path, str) and len(path) <= 255 and STATE_PATH.fullmatch(path) and \
-            not any(part in ('.', '..') for part in path.split('/')) and \
-            any(path.startswith(prefix) and len(path) > len(prefix) for prefix in STATE_PREFIXES):
-        return ''
+    if isinstance(path, str):
+        if path == '.cache' or path.startswith('.cache/'):
+            return ('state path ' + json.dumps(path) + ' cannot lie below .cache/; .cache/ is excluded from host '
+                    'persistent state — place caches under HULL_CACHE_DIR (/hull-cache) instead')
+        if path == '.agents' or path.startswith('.agents/'):
+            return ('state path ' + json.dumps(path) + ' overlaps reserved path .agents '
+                    '(reserved for the centralized read-only global skills opt-in)')
+        if path == '.npm' or path.startswith('.npm/'):
+            return ('state path ' + json.dumps(path) + ' overlaps reserved path .npm '
+                    '(reserved for guest cache overlays)')
+        if (len(path) <= 255 and STATE_PATH.fullmatch(path)
+                and not any(part in ('.', '..') for part in path.split('/'))
+                and any(path.startswith(prefix) and len(path) > len(prefix) for prefix in STATE_PREFIXES)):
+            return ''
     return ('state path ' + json.dumps(path) + ' must be a normalized home-relative directory strictly below ' +
             ', '.join(STATE_PREFIXES) + " (no leading /, no empty, '.' or '..' segment, no colon or control "
             'character)')
@@ -631,30 +646,35 @@ def family_paths():
     for product, item in sorted(products.items()):
         reserved.append((item['config'], 'the configuration directory of ' + product))
         reserved += [(path, 'a shared directory of ' + product) for path in item['shared_dirs']]
+        reserved += [(path, 'a guest cache directory of ' + product) for path in item.get('cache_dirs', ())]
+        reserved += [(path, 'a guest scratch directory of ' + product) for path in item.get('scratch_dirs', ())]
         reserved += [(path, 'a mount of ' + product) for path in item['agent_mounts']]
     return reserved
 
 
 def profile_paths(profile=PROFILE):
-    """(home path, owner) pairs of the running wrapper's configuration and shared directories."""
+    """(home path, owner) pairs of the running wrapper's configuration, shared, cache, and scratch directories."""
     return [(profile.config_home, 'the configuration directory of ' + profile.name),
-            *((path, 'a shared directory of ' + profile.name) for path in profile.shared_dirs)]
+            *((path, 'a shared directory of ' + profile.name) for path in profile.shared_dirs),
+            *((path, 'a guest cache directory of ' + profile.name) for path in profile.cache_dir_paths),
+            *((path, 'a guest scratch directory of ' + profile.name) for path in profile.scratch_dirs)]
 
 
 def state_conflicts(recipe, toolchains=None, reserved=None):
     """Every conflict of the recipe's declared state, as (declared, reserved path, owner).
 
-    The reserved paths are .config/hull-*, the family table and the running
-    wrapper's paths, and the state of every other installed toolchain; the
-    toolchain the recipe replaces is not another one.
+    The reserved paths are .config/hull-*, fixed storage reservations
+    (.agents, .cache, .npm), the family table and the running wrapper's paths,
+    and the state of every other installed toolchain; the toolchain the recipe
+    replaces is not another one.
     """
     reserved = [*family_paths(), *profile_paths()] if reserved is None else reserved
     conflicts = []
     for path in recipe.get('state', ()):
         parts = path.split('/')
-        if parts[0] == '.config' and parts[1].startswith('hull-'):
+        if len(parts) > 1 and parts[0] == '.config' and parts[1].startswith('hull-'):
             conflicts.append((path, '/'.join(parts[:2]), 'the hull family (.config/hull-*)'))
-        for other, owner in reserved:
+        for other, owner in (*FIXED_RESERVED_STATE, *reserved):
             if overlaps(path, other) and (path, other, owner) not in conflicts:
                 conflicts.append((path, other, owner))
         for name, value in sorted((toolchains or {}).items()):

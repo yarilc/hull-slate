@@ -17,7 +17,8 @@ from sandbox_profile import (GUARD, HOST, NARROW_PROFILE, NETWORK, POLICY_FILE, 
                              WIDE_METHOD, WIDE_PROFILE, test_setting)
 import policy
 import proxy
-from revisions import GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
+from revisions import (ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL,
+                       TLS_ENFORCEMENT, linux_architecture)
 import mux
 
 
@@ -146,7 +147,7 @@ class PolicyTests(unittest.TestCase):
             # Synthetic ELF metadata fixture; preflight never executes it.
             elf = bytearray(64)
             elf[:6] = b'\x7fELF\x02\x01'
-            struct.pack_into('<H', elf, 18, 62)
+            struct.pack_into('<H', elf, 18, ELF_MACHINES[linux_architecture(os.uname().machine)])
             struct.pack_into('<Q', elf, 32, 64)
             struct.pack_into('<HH', elf, 54, 56, 0)
             guard = binary_dir / GUARD
@@ -198,7 +199,60 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual((acl_session / 'config/acl.json').stat().st_mode & 0o777, 0o400)
             acl_manifest = json.loads((acl_session / 'config/manifest.json').read_text())
             self.assertEqual(acl_manifest['acl'], hashlib.sha256(copied).hexdigest())
+            self.assertEqual(acl_manifest['mirror_cache'], '')
             self.assertTrue(result.stdout.rstrip().endswith(' acl=' + acl_manifest['acl']), result.stdout)
+            # Trusted mirror cache: rw/ro manifest binding and strict overlap/permission checks.
+            mirror_cache = root / 'mirror-cache'
+            mirror_cache.mkdir(mode=0o700)
+            for label, extra_flags, expected_mode in (
+                ('session-cache-rw', ['--mirror-cache', str(mirror_cache)], 'rw'),
+                ('session-cache-ro', ['--mirror-cache', str(mirror_cache), '--mirror-cache-readonly'], 'ro'),
+            ):
+                cache_session = runtime / label
+                cache_session.mkdir(mode=0o700)
+                (cache_session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+                cache_cmd = [sys.executable, '-I', str(install / 'network/control.py'), 'snapshot',
+                             '--installation', str(install), '--writable', str(workspace), '--mode', 'mirror',
+                             '--proxy-image', 'sha256:' + 'a' * 64, '--runtime', str(runtime),
+                             '--session', str(cache_session), '--mirror-config', str(cache_session / 'mirror.json'),
+                             *extra_flags]
+                res_cache = subprocess.run(cache_cmd, capture_output=True, text=True)
+                self.assertEqual(res_cache.returncode, 0, res_cache.stderr)
+                self.assertEqual(json.loads((cache_session / 'config/manifest.json').read_text())['mirror_cache'],
+                                 expected_mode)
+            loose_cache = root / 'loose-cache'
+            loose_cache.mkdir(mode=0o755)
+            loose_cache.chmod(0o755)
+            link_cache = root / 'link-cache'
+            link_cache.symlink_to(mirror_cache)
+            ws_cache = workspace / 'cache'
+            ws_cache.mkdir(mode=0o700)
+            rt_cache = runtime / 'cache'
+            rt_cache.mkdir(mode=0o700)
+            mirror_preflight = [sys.executable, '-I', str(install / 'network/control.py'), 'preflight',
+                                '--installation', str(install), '--writable', str(workspace), '--mode', 'mirror',
+                                '--proxy-image', 'sha256:' + 'a' * 64, '--runtime', str(runtime)]
+            for bad_args in (
+                ['--mirror-cache', str(loose_cache)],
+                ['--mirror-cache', str(link_cache)],
+                ['--mirror-cache', str(ws_cache)],
+                ['--mirror-cache', str(rt_cache)],
+                ['--mirror-cache', str(install)],
+                ['--mirror-cache-readonly'],
+            ):
+                rej = subprocess.run([*mirror_preflight, *bad_args], capture_output=True, text=True)
+                self.assertNotEqual(rej.returncode, 0, f'expected failure for {bad_args}')
+            offline_bad = subprocess.run([sys.executable, '-I', str(install / 'network/control.py'), 'preflight',
+                                          '--installation', str(install), '--writable', str(workspace),
+                                          '--mode', 'offline', '--mirror-cache', str(mirror_cache)],
+                                         capture_output=True, text=True)
+            self.assertNotEqual(offline_bad.returncode, 0)
+            no_mirror_snap = runtime / 'session-cache-no-mirror'
+            no_mirror_snap.mkdir(mode=0o700)
+            rej_nomirror = subprocess.run([*command[:10], '--session', str(no_mirror_snap),
+                                           '--mirror-cache', str(mirror_cache)],
+                                          capture_output=True, text=True)
+            self.assertNotEqual(rej_nomirror.returncode, 0)
             widened = {'schema': 1, 'acls': [dict(acls['acls'][0], routes=[
                 {'host': 'docs.test', 'port': 443, 'prefix': '/'}])]}
             for name, content, extra in (('session-widened', widened, ()),
@@ -382,3 +436,57 @@ class TLSManifestTests(unittest.TestCase):
         for address in ('fec0::1', 'fec0:0:0:ffff::1', 'feff::1'):
             with self.subTest(address=address):
                 self.assertFalse(policy.public_address(address))
+
+    def test_open_mirror_cache_manifest_and_env_binding(self):
+        import mirror_cache
+        with tempfile.TemporaryDirectory() as raw:
+            base = Path(raw)
+            logs_dir = base / 'logs'
+            logs_dir.mkdir(mode=0o700)
+            cache_dir = base / 'cache'
+            cache_dir.mkdir(mode=0o700)
+            # Persistent rw mode.
+            rw = proxy.open_mirror_cache({'mirror_cache': 'rw'},
+                                         {'EGRESS_MIRROR_CACHE': str(cache_dir)},
+                                         logs_dir=logs_dir, cache_dir=cache_dir)
+            self.assertEqual(rw.directory, cache_dir)
+            self.assertFalse(rw.read_only)
+            self.assertEqual((rw.capacity, rw.object_limit, rw.entry_limit, rw.ttl),
+                             (mirror_cache.PERSISTENT_CAPACITY, mirror_cache.PERSISTENT_OBJECT_LIMIT,
+                              mirror_cache.PERSISTENT_ENTRIES, mirror_cache.PERSISTENT_TTL))
+            # Persistent ro mode.
+            ro = proxy.open_mirror_cache({'mirror_cache': 'ro'},
+                                         {'EGRESS_MIRROR_CACHE': str(cache_dir), 'EGRESS_MIRROR_CACHE_RO': '1'},
+                                         logs_dir=logs_dir, cache_dir=cache_dir)
+            self.assertTrue(ro.read_only)
+            # Ephemeral fallback when unset or empty.
+            ephemeral = proxy.open_mirror_cache({}, {}, logs_dir=logs_dir, cache_dir=cache_dir)
+            self.assertEqual(ephemeral.directory, logs_dir / 'cache')
+            self.assertFalse(ephemeral.read_only)
+            self.assertEqual((ephemeral.capacity, ephemeral.object_limit, ephemeral.entry_limit, ephemeral.ttl),
+                             (mirror_cache.EPHEMERAL_CAPACITY, mirror_cache.EPHEMERAL_OBJECT_LIMIT,
+                              mirror_cache.EPHEMERAL_ENTRIES, mirror_cache.EPHEMERAL_TTL))
+            # Mismatches fail closed.
+            for manifest, env in (
+                ({'mirror_cache': 'rw'}, {}),
+                ({'mirror_cache': 'rw'}, {'EGRESS_MIRROR_CACHE': str(cache_dir), 'EGRESS_MIRROR_CACHE_RO': '1'}),
+                ({'mirror_cache': 'ro'}, {'EGRESS_MIRROR_CACHE': str(cache_dir)}),
+                ({'mirror_cache': ''}, {'EGRESS_MIRROR_CACHE': str(cache_dir)}),
+                ({}, {'EGRESS_MIRROR_CACHE_RO': '1'}),
+                ({'mirror_cache': 'invalid'}, {'EGRESS_MIRROR_CACHE': str(cache_dir)}),
+                ({'mirror_cache': 'rw'}, {'EGRESS_MIRROR_CACHE': '/wrong'}),
+            ):
+                with self.subTest(manifest=manifest, env=env), self.assertRaises(ValueError):
+                    proxy.open_mirror_cache(manifest, env, logs_dir=logs_dir, cache_dir=cache_dir)
+            # Symlink or missing cache directory fails closed.
+            missing = base / 'missing'
+            with self.assertRaises(ValueError):
+                proxy.open_mirror_cache({'mirror_cache': 'rw'},
+                                        {'EGRESS_MIRROR_CACHE': str(missing)},
+                                        logs_dir=logs_dir, cache_dir=missing)
+            link = base / 'link'
+            link.symlink_to(cache_dir)
+            with self.assertRaises(ValueError):
+                proxy.open_mirror_cache({'mirror_cache': 'rw'},
+                                        {'EGRESS_MIRROR_CACHE': str(link)},
+                                        logs_dir=logs_dir, cache_dir=link)

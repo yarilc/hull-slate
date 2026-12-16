@@ -41,6 +41,9 @@ module.loader.exec_module(platform)
 module = importlib.util.spec_from_file_location('sandbox_engine', ROOT / 'setup/engine.py')
 engine_module = importlib.util.module_from_spec(module)
 module.loader.exec_module(engine_module)
+module = importlib.util.spec_from_file_location('sandbox_common', ROOT / 'setup/common.py')
+common_module = importlib.util.module_from_spec(module)
+module.loader.exec_module(common_module)
 # Fixed probes of the session engine (design D10): its effective hardening, and a
 # nested container's views and network reach. They admit no application command.
 # PID 1 is the engine's init (catatonit) after the startup program's hand-over: the engine user,
@@ -508,12 +511,18 @@ def require_engine(argv, identity):
 
 
 def writable(env):
+    effective = {'HOME': str(Path.home()), **env}
     paths = [Path.cwd().resolve()]
-    if env.get(PROFILE.env('STATE_DIR')):
-        paths.append(Path(env[PROFILE.env('STATE_DIR')]).resolve())
+    if effective.get(PROFILE.env('STATE_DIR')):
+        paths.append(Path(effective[PROFILE.env('STATE_DIR')]).resolve())
     else:
-        paths.append(Path(env.get(PROFILE.config_dir_env) or str(Path.home() / PROFILE.config_home)).resolve())
-        paths.extend((Path.home() / shared).resolve() for shared in PROFILE.shared_dirs)
+        try:
+            config_default = common_module.default_config_dir(effective)
+            shared_base = common_module.shared_dirs_base(effective)
+        except common_module.SetupError as error:
+            raise GateError(str(error)) from None
+        paths.append(Path(effective.get(PROFILE.config_dir_env) or str(config_default)).resolve())
+        paths.extend((shared_base / shared).resolve() for shared in PROFILE.shared_dirs)
     return [str(path) for path in paths]
 
 

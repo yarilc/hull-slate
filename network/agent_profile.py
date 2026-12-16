@@ -21,7 +21,7 @@ SUFFIXES = (
     'NETWORK', 'NETWORK_PROFILE', 'NETWORK_POLICY', 'NETWORK_RUNTIME_DIR', 'EGRESS_IMAGE',
     'IMAGE', 'STATE_DIR', 'PODMAN', 'TRUST_HOST_CA', 'CA_BUNDLE',
     'MAINTENANCE', 'QUALIFICATION_INPUT', 'MEMORY_LIMIT', 'CPU_LIMIT', 'PIDS_LIMIT', 'RUN_TIMEOUT',
-    'TOOLCHAINS', 'TOOLCHAINS_DIR', 'ENV_VARS', 'READONLY_STATE', 'ENGINE_IMAGE',
+    'TOOLCHAINS', 'TOOLCHAINS_DIR', 'ENV_VARS', 'READONLY_STATE', 'AGENTS_DIR', 'ENGINE_IMAGE',
     'MACOS_MACHINE', 'MACOS_INSTALL_DIR',
 )
 LABELS = ('session', 'egress', 'qualification')
@@ -49,6 +49,7 @@ ENV = re.compile(r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*')
 AGENT_ENV = re.compile(r'[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_?')
 IMAGE = re.compile(r'localhost/[a-z0-9][a-z0-9.-]*[a-z0-9]')
 RELATIVE = re.compile(r'\.?[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*')
+HOME_RELATIVE = re.compile(r'[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*')
 ARGUMENT = re.compile(r'[A-Za-z0-9][A-Za-z0-9._=-]{0,63}|--?[a-z][a-z0-9-]{0,62}')
 TEXT = re.compile(r'[A-Za-z0-9 ,.()/-]{1,120}')
 
@@ -82,6 +83,14 @@ def strings(value, pattern, where, *, minimum=1, maximum=16):
     return [string(item, pattern, where) for item in value]
 
 
+def home_relative_path(value, where):
+    if not isinstance(value, str) or not HOME_RELATIVE.fullmatch(value):
+        fail(f'{where}: invalid home-relative path {value!r}')
+    if any(part in ('', '.', '..') for part in value.split('/')):
+        fail(f'{where}: path must stay inside the home ({value})')
+    return value
+
+
 class Profile:
     """Validated, read-only view of the profile and the names derived from it."""
 
@@ -112,6 +121,12 @@ class Profile:
         self.approval_bypass_env = native.get('approval_bypass_env')
         self.config_home = native['config_home']
         self.shared_dirs = tuple(native['shared_dirs'])
+        # Optional profile-declared guest cache and scratch directories (storage-classes).
+        self.cache_dirs = tuple(
+            {'path': item['path'], 'exec': item.get('exec', False)}
+            for item in native.get('cache_dirs', ())
+        )
+        self.scratch_dirs = tuple(native.get('scratch_dirs', ()))
         # Wrappers that refuse non-private shared directories declare it here.
         self.private_shared_dirs = native.get('private_shared_dirs', False)
         # Variables (and '_'-terminated prefixes) the agent itself reads; toolchains cannot set them.
@@ -139,6 +154,10 @@ class Profile:
     @property
     def credential_envs(self):
         return tuple(item['credential_env'] for item in self.auth.values() if 'credential_env' in item)
+
+    @property
+    def cache_dir_paths(self):
+        return tuple(item['path'] for item in self.cache_dirs)
 
     @property
     def forwarded_env_names(self):
@@ -200,7 +219,8 @@ def validate(value):
         fail('install.files must be distinct agent files outside network/, setup/ and agent/')
     native = value['native']
     fields(native, ('home', 'command', 'config_dir_env', 'config_home', 'shared_dirs'),
-           ('approval_bypass_env', 'private_shared_dirs', 'protected_env', 'forwarded_env', 'exec', 'exec_tmp'),
+           ('approval_bypass_env', 'private_shared_dirs', 'protected_env', 'forwarded_env', 'exec', 'exec_tmp',
+            'cache_dirs', 'scratch_dirs'),
            where='native')
     for key in ('private_shared_dirs', 'exec_tmp'):
         if type(native.get(key, False)) is not bool:
@@ -234,6 +254,38 @@ def validate(value):
             fail('native paths must stay inside the home')
     if native['config_home'] in native['shared_dirs']:
         fail('native.config_home is private and cannot also be shared')
+    raw_cache_dirs = native.get('cache_dirs', [])
+    if not isinstance(raw_cache_dirs, list) or len(raw_cache_dirs) > 16:
+        fail('native.cache_dirs must be a list of at most 16 entries')
+    cache_paths = []
+    for index, item in enumerate(raw_cache_dirs):
+        where = f'native.cache_dirs[{index}]'
+        fields(item, ('path',), ('exec',), where=where)
+        if type(item.get('exec', False)) is not bool:
+            fail(where + '.exec must be a boolean')
+        path = home_relative_path(item['path'], where + '.path')
+        if path in cache_paths:
+            fail(f'native.cache_dirs has duplicate path: {path}')
+        cache_paths.append(path)
+    raw_scratch_dirs = native.get('scratch_dirs', [])
+    if not isinstance(raw_scratch_dirs, list) or len(raw_scratch_dirs) > 16:
+        fail('native.scratch_dirs must be a list of at most 16 entries')
+    scratch_paths = []
+    for index, item in enumerate(raw_scratch_dirs):
+        path = home_relative_path(item, f'native.scratch_dirs[{index}]')
+        if path in scratch_paths:
+            fail(f'native.scratch_dirs has duplicate path: {path}')
+        scratch_paths.append(path)
+    state_paths = {native['config_home'], *native['shared_dirs']}
+    for field_name, paths in (('native.cache_dirs', cache_paths), ('native.scratch_dirs', scratch_paths)):
+        for path in paths:
+            if path == '.agents' or path.startswith('.agents/'):
+                fail(f'{field_name} cannot use reserved path: {path}')
+            if path in state_paths:
+                fail(f'{field_name} conflicts with config_home or shared_dirs: {path}')
+    overlap_guest = set(cache_paths) & set(scratch_paths)
+    if overlap_guest:
+        fail('native.cache_dirs and native.scratch_dirs must be distinct: ' + ', '.join(sorted(overlap_guest)))
     auth = value['auth']
     # No method means no provider mode: offline and unrestricted only.
     if type(auth) is not dict or len(auth) > 16:

@@ -59,10 +59,10 @@ MANIFEST = (
     PROFILE.wrapper, 'VERSION', 'launcher/core.sh', 'launcher/windows/bootstrap.sh', 'launcher/windows/enter.sh',
     'launcher/macos/entry.py', 'launcher/macos/guest.py', 'launcher/macos/machine.py',
     'agent/launcher.sh', 'agent/help.txt', 'help/main.txt', 'help/toolchain.txt', 'help/mirror.txt',
-    'help/acl.txt', 'help/netlog.txt', 'Containerfile', '.containerignore', agent_profile.PROFILE, agent_profile.POLICY,
+    'help/acl.txt', 'help/netlog.txt', 'help/cache.txt', 'Containerfile', '.containerignore', agent_profile.PROFILE, agent_profile.POLICY,
     'setup/common.py', 'setup/setup.py', 'setup/launch.py', 'setup/smoke.py', 'setup/diagnostics.py',
     'setup/toolchains.py', 'setup/family-paths.json', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py',
-    'setup/engine.py', 'network/Containerfile', 'network/.containerignore',
+    'setup/cache.py', 'setup/engine.py', 'network/Containerfile', 'network/.containerignore',
     'launcher/engine/Containerfile', 'launcher/engine/.containerignore', 'launcher/engine/cgroup.sh',
     'launcher/engine/containers.conf', 'launcher/engine/entrypoint.sh', 'launcher/engine/resolv.conf',
     'launcher/engine/start.sh', 'launcher/engine/storage.conf',
@@ -503,9 +503,9 @@ def runtime_environment(value, release, *, overrides=True):
             name('NETWORK_POLICY'): str(release / agent_profile.POLICY),
         })
     if not overrides:
-        # Setup and smoke never inherit the launch-only forwarding and read-only switches.
+        # Setup and smoke never inherit the launch-only forwarding, global skills and read-only switches.
         for name in (*selected, 'CONTAINER_CONNECTION', PROFILE.env('MAINTENANCE'), PROFILE.env('ENV_VARS'),
-                     PROFILE.env('READONLY_STATE'), *PROFILE.credential_envs):
+                     PROFILE.env('READONLY_STATE'), PROFILE.env('AGENTS_DIR'), *PROFILE.credential_envs):
             env.pop(name, None)
     for name, item in selected.items():
         # Podman treats a set CONTAINER_HOST as a remote context even when it
@@ -606,7 +606,8 @@ def allowed_host_sandbox_mount(mount, host_root, *, is_shared_dir=False, wrapper
         return (_strictly_inside(target, shared_root)
                 and not _overlaps_case_aware(target, shared_root / 'mirrors')
                 and not _overlaps_case_aware(target, shared_root / 'toolchains')
-                and not _overlaps_case_aware(target, shared_root / 'acl'))
+                and not _overlaps_case_aware(target, shared_root / 'acl')
+                and not _overlaps_case_aware(target, shared_root / '.agents'))
     wrapper_root = root / (wrapper or PROFILE.name)
     return (_strictly_inside(target, wrapper_root)
             and not _overlaps_case_aware(target, wrapper_root / 'preferences.json'))

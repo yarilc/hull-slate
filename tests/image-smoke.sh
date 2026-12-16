@@ -24,7 +24,8 @@ for path in /tmp /var/tmp; do
     [[ ,$options, == *,nosuid,* && ,$options, == *,nodev,* ]]
     [[ $(stat -c %a "$path") == 1777 ]]
     capacity=$(df -Pk "$path" | awk 'NR==2 {print $2}')
-    [[ $capacity == 524288 ]]
+    # /tmp is a 128 MiB executable tmpfs (exec_tmp), /var/tmp a 64 MiB noexec one.
+    if [[ $path == /tmp ]]; then [[ $capacity == 131072 ]]; else [[ $capacity == 65536 ]]; fi
     if [[ $path == /tmp ]]; then [[ ,$options, != *,noexec,* ]]; else [[ ,$options, == *,noexec,* ]]; fi
     printf '#!/bin/sh\nexit 0\n' > "$path/exec-probe"
     chmod +x "$path/exec-probe"
@@ -32,6 +33,7 @@ for path in /tmp /var/tmp; do
     printf temporary > "$path/opencode-ephemeral"
 done
 if touch /usr/opencode-write-probe 2>/dev/null; then exit 11; fi
+# The cache directory is the project's guest cache; the others are host state.
 for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
     base=${!name}
     [[ -d $base/opencode && -w $base/opencode ]]

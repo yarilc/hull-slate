@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 from mux import (Channel, CLOSE_TIMEOUT, IDLE_TIMEOUT as STREAM_IDLE, MAX_DATA, OPEN_OK, OPEN_ERR,
                  StreamClosed, ProtocolError, bridge, bounded)
 import mirror
-from mirror_cache import Cache
+from mirror_cache import (Cache, EPHEMERAL_CAPACITY, EPHEMERAL_ENTRIES, EPHEMERAL_OBJECT_LIMIT,
+                          EPHEMERAL_TTL)
 import mirror_policy
 from policy import PolicyError, hostname, load, resolved_addresses, revision, selected
 from revisions import (GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL,
@@ -436,6 +437,27 @@ def validate_manifest(manifest, policy_identity, profile, session):
         raise ValueError('invalid protected session manifest')
 
 
+def open_mirror_cache(manifest, env=None, *, logs_dir=Path('/logs'), cache_dir=Path('/cache')):
+    environ = os.environ if env is None else env
+    mode = manifest.get('mirror_cache', '')
+    env_cache = environ.get('EGRESS_MIRROR_CACHE', '')
+    env_ro = environ.get('EGRESS_MIRROR_CACHE_RO', '')
+    if mode not in ('', 'rw', 'ro') or env_ro not in ('', '1'):
+        raise ValueError('invalid protected mirror cache configuration')
+    if mode in ('rw', 'ro'):
+        if env_cache != str(cache_dir) or (env_ro == '1') != (mode == 'ro'):
+            raise ValueError('invalid protected mirror cache configuration')
+        if cache_dir.is_symlink() or not cache_dir.is_dir():
+            raise ValueError('invalid protected mirror cache directory')
+        return Cache(cache_dir, read_only=(mode == 'ro'))
+    if env_cache or env_ro:
+        raise ValueError('invalid protected mirror cache configuration')
+    directory = logs_dir / 'cache'
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return Cache(directory, capacity=EPHEMERAL_CAPACITY, object_limit=EPHEMERAL_OBJECT_LIMIT,
+                 entries=EPHEMERAL_ENTRIES, ttl=EPHEMERAL_TTL)
+
+
 async def main(*, mirror_resolver=None):
     manifest = json.loads(Path('/config/manifest.json').read_text())
     mode = manifest.get('mode', 'provider')
@@ -459,11 +481,9 @@ async def main(*, mirror_resolver=None):
         ca_identity = hashlib.sha256(ca.read_bytes()).hexdigest() if ca.is_file() else ''
         if ca_identity != manifest['ca']:
             raise ValueError('invalid protected mirror CA identity')
-        client = mirror.Client(ca if ca_identity else None,
+        client = mirror.Client(ca if ca_identity else None, ca_identity=ca_identity,
                                **({'resolver': mirror_resolver} if mirror_resolver else {}))
-        directory = Path('/logs/cache')
-        directory.mkdir(mode=0o700)
-        cache = Cache(directory)
+        cache = open_mirror_cache(manifest)
         policy_identity += f" mirror={manifest['mirror']} mode={mode} ca={ca_identity}"
         if 'acl' in manifest:
             content = Path('/config/acl.json').read_bytes()
@@ -473,6 +493,8 @@ async def main(*, mirror_resolver=None):
             policy_identity += f" acl={manifest['acl']}"
     elif mode == 'mirror':
         raise ValueError('missing protected mirror snapshot')
+    elif os.environ.get('EGRESS_MIRROR_CACHE') or os.environ.get('EGRESS_MIRROR_CACHE_RO'):
+        raise ValueError('invalid protected mirror cache configuration')
     proxy = Proxy(profile, Traffic('/logs', os.environ['EGRESS_SESSION']),
                   mirror_profiles=profiles, mirror_client=client, mirror_cache=cache, acls=acls)
     server = await asyncio.start_unix_server(proxy.handle, '/transport/proxy.sock', limit=MAX_HEADER)

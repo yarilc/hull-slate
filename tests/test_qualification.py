@@ -169,6 +169,7 @@ class QualificationContracts(unittest.TestCase):
                        if path not in GUARD_FILES and not (Path(directory)/path).is_file()]
         self.assertEqual(missing, [])
         self.assertIn('launcher/macos/guest.py', records.SHARED_CODE)
+        self.assertIn('setup/cache.py', records.SHARED_CODE)
 
     def test_mirror_reports_require_installed_mirror_controls(self):
         identity = self.identity() | {'mode': 'mirror', 'policy': ''}
@@ -261,6 +262,51 @@ class QualificationContracts(unittest.TestCase):
         qualify.require_engine(['check', '--engine'], dict(self.identity(), engine=dict(image='e' * 64, seccomp='f' * 64)))
         with self.assertRaisesRegex(qualify.GateError, 'session container engine is not qualified'):
             qualify.require_engine(['check', '--engine'], self.identity())
+
+    def test_writable_resolves_host_sandbox_root_without_agents_or_siblings(self):
+        with tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR')) as tmp:
+            base = Path(tmp).resolve()
+            home = base / 'guest-home'
+            host_root = base / 'host-hull'
+            custom_cfg = base / 'custom-cfg'
+            iso_state = base / 'iso-state'
+            cwd = str(Path.cwd().resolve())
+            # Native Linux: resolves under HOME.
+            native = qualify.writable({'HOME': str(home)})
+            self.assertEqual(native, [
+                cwd,
+                str((home / PROFILE.config_home).resolve()),
+                *[str((home / shared).resolve()) for shared in PROFILE.shared_dirs],
+            ])
+            # Podman Machine host sandbox root active: resolves under WRAPPER_HOST_SANDBOX_DIR.
+            sandboxed = qualify.writable({'HOME': str(home), 'WRAPPER_HOST_SANDBOX_DIR': str(host_root)})
+            self.assertEqual(sandboxed, [
+                cwd,
+                str((host_root / PROFILE.name / 'config').resolve()),
+                *[str((host_root / 'shared' / shared).resolve()) for shared in PROFILE.shared_dirs],
+            ])
+            self.assertFalse(any(p.endswith('/.agents') for p in sandboxed), sandboxed)
+            # Explicit config override still honors shared_dirs_base under host_root.
+            overridden = qualify.writable({
+                'HOME': str(home),
+                'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                PROFILE.config_dir_env: str(custom_cfg),
+            })
+            self.assertEqual(overridden, [
+                cwd,
+                str(custom_cfg.resolve()),
+                *[str((host_root / 'shared' / shared).resolve()) for shared in PROFILE.shared_dirs],
+            ])
+            # Isolated STATE_DIR overrides shared config/shared dirs.
+            isolated = qualify.writable({
+                'HOME': str(home),
+                'WRAPPER_HOST_SANDBOX_DIR': str(host_root),
+                PROFILE.env('STATE_DIR'): str(iso_state),
+            })
+            self.assertEqual(isolated, [cwd, str(iso_state.resolve())])
+            # Invalid WRAPPER_HOST_SANDBOX_DIR raises GateError.
+            with self.assertRaises(qualify.GateError):
+                qualify.writable({'HOME': str(home), 'WRAPPER_HOST_SANDBOX_DIR': 'relative/path'})
 
     # PID 1 after the engine's startup hand-over, with no root process (design D5).
     ENGINE_STATE = ('Uid: 1000 1000 1000 1000\nCapPrm: 00000000000400c0\nCapEff: 00000000000400c0\n'

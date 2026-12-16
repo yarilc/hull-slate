@@ -40,6 +40,9 @@ for extra in ('WRAPPER_WINDOWS_SANDBOX_CONFIG', 'WRAPPER_WINDOWS_SANDBOX_STATE',
               'WRAPPER_WINDOWS_SANDBOX_TRUSTED', 'WRAPPER_HOST_SANDBOX_DIR', 'WRAPPER_HOST_SANDBOX_DRVFS'):
     if extra in os.environ:
         env[extra] = os.environ[extra]
+for key, val in os.environ.items():
+    if key.endswith('_AGENTS_DIR'):
+        env[key] = val
 with open(os.environ['TEST_RECORD'], 'w') as output:
     json.dump({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': env}, output)
 sys.exit(int(os.environ.get('TEST_EXIT', '0')))
@@ -250,6 +253,7 @@ class WindowsBootstrapTests(unittest.TestCase):
             WRAPPER_WINDOWS_SANDBOX_CONFIG='C:\\Users\\me\\.config\\hull',
             WRAPPER_WINDOWS_SANDBOX_STATE='C:\\Users\\me\\AppData\\Local\\hull',
             WRAPPER_WINDOWS_SANDBOX_TRUSTED='1',
+            **{PROFILE.env('AGENTS_DIR'): '1'},
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         recorded = self.recorded()['env']
@@ -257,6 +261,7 @@ class WindowsBootstrapTests(unittest.TestCase):
         self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_CONFIG'], expected_cfg)
         self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DIR'], expected_cfg)
         self.assertEqual(recorded['WRAPPER_HOST_SANDBOX_DRVFS'], '1')
+        self.assertEqual(recorded[PROFILE.env('AGENTS_DIR')], '1')
         self.assertNotIn('WRAPPER_WINDOWS_SANDBOX_TRUSTED', recorded)
         self.assertEqual(recorded['WRAPPER_WINDOWS_SANDBOX_STATE'], str(self.drives / 'c/Users/me/AppData/Local/hull'))
         # Without WRAPPER_WINDOWS_SANDBOX_TRUSTED=1, ambient WRAPPER_HOST_SANDBOX_DRVFS is stripped.

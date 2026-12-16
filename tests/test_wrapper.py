@@ -3,8 +3,10 @@
 The launcher behavior is tested once, for every wrapper, by the shared
 tests/test_launcher.py against fixture agent parts. These cases cover what only
 OpenCode's own profile and agent part show: the hooks (help, provider variable
-sets, native variables, integrations, YOLO), the fixed XDG bases and restricted
-switches, and the provider key that follows the selected policy profile.
+sets, native variables, the system configuration opt-in, YOLO), the core's
+read-only skills opt-in, the guest cache and scratch directories, the fixed XDG
+bases and restricted switches, and the provider key that follows the selected
+policy profile.
 """
 import itertools
 import json
@@ -99,6 +101,17 @@ class WrapperTests(unittest.TestCase):
         self.env = {'PATH': str(self.bin) + ':' + os.environ['PATH'], 'HOME': str(self.home),
                     'HULL_SLATE_NETWORK': 'unrestricted', 'HULL_SLATE_MAINTENANCE': '1',
                     'FAKE_LABEL_HASH': LABEL_HASH, 'FAKE_LOG': str(self.log)}
+        fstype = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(self.base)],
+                                text=True, capture_output=True).stdout.strip()
+        if fstype in ('virtiofs', 'drvfs', '9p', 'vboxsf', 'fuse.osxfs'):
+            # The core keeps guest cache and scratch off host shares, as the reference's test_wrapper.py does.
+            native_tmp = tempfile.TemporaryDirectory(prefix='hull-slate-native-')
+            self.addCleanup(native_tmp.cleanup)
+            native_base = Path(native_tmp.name)
+            (native_base / 'cache').mkdir(mode=0o700)
+            (native_base / 'state').mkdir(mode=0o700)
+            self.env['XDG_CACHE_HOME'] = str(native_base / 'cache')
+            self.env['XDG_STATE_HOME'] = str(native_base / 'state')
 
     def run_wrapper(self, *args, wrapper=WRAPPER, **env):
         self.log.unlink(missing_ok=True)
@@ -125,7 +138,8 @@ class WrapperTests(unittest.TestCase):
     @staticmethod
     def stable(create):
         """The engine arguments without per-session values and without the bypass setting."""
-        out = [a for a in create if '.cid' not in a and '.session=' not in a]
+        # Per-session guest scratch paths (the home, /hull-scratch and the log directory) differ between launches.
+        out = [a for a in create if '.cid' not in a and '.session=' not in a and '/scratch/session.' not in a]
         while BYPASS in out:
             i = out.index(BYPASS)
             del out[i - 1:i + 1]
@@ -166,6 +180,9 @@ class WrapperTests(unittest.TestCase):
                      'OPENCODE_DISABLE_AUTOUPDATE', 'opencode: ', *SAMPLE_HOSTS):
             self.assertIn(text, result.stdout)
         self.assertLess(result.stdout.index('HULL_SLATE_NETWORK'), result.stdout.index('HULL_SLATE_YOLO'))
+        # The core lists the skills opt-in among the common variables; the agent lines no longer repeat it.
+        self.assertEqual(result.stdout.count('HULL_SLATE_AGENTS_DIR'), 1)
+        self.assertLess(result.stdout.index('HULL_SLATE_AGENTS_DIR'), result.stdout.index('HULL_SLATE_YOLO'))
         self.assertFalse(self.log.exists())
         self.assertEqual(list(self.home.iterdir()), [])
 
@@ -181,12 +198,15 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual([e for e in environment if e == name or e.startswith(name + '=')], [setting])
         self.assertIn('skipping XDG_DATA_HOME', result.stderr)
         volumes = self.options(create, '--volume')
-        for relative in ('.config/opencode', '.local/share/opencode', '.cache/opencode', '.local/state/opencode'):
+        for relative in ('.config/opencode', '.local/share/opencode', '.local/state/opencode'):
             self.assertIn(f'{self.home / relative}:/hull-home/{relative}:rw', volumes)
         self.assertFalse(any(v.startswith('/srv') or 'srv-data/opencode' in v for v in volumes))
-        self.assertIn('/hull-home:rw,nosuid,nodev,exec,notmpcopyup,size=512m,mode=1777',
-                      self.options(create, '--tmpfs'))
-        self.assertIn('/tmp:rw,nosuid,nodev,exec,size=512m,mode=1777', self.options(create, '--tmpfs'))
+        tmpfs = self.options(create, '--tmpfs')
+        self.assertFalse([t for t in tmpfs if t.startswith('/hull-home')], tmpfs)
+        self.assertIn('/tmp:rw,nosuid,nodev,exec,size=128m,mode=1777', tmpfs)
+        self.assertIn('/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777', tmpfs)
+        self.assert_guest_storage(volumes)
+        self.assertFalse((self.home / '.cache/opencode').exists())
         self.assertFalse(any('.claude' in a for a in create))
         self.assertEqual(self.command(create), ['--standalone', 'run', 'x'])
 
@@ -247,6 +267,40 @@ class WrapperTests(unittest.TestCase):
             self.assertNotIn(name, environment)
         self.assertFalse(any(value in ' '.join(create) for value in values.values()))
 
+    def guest_storage(self, volumes, target):
+        found = [v for v in volumes if v.split(':')[1:2] == [target]]
+        self.assertEqual(len(found), 1, (target, volumes))
+        source, _, options = found[0].split(':')
+        return Path(source), options.split(',')
+
+    def assert_guest_storage(self, volumes, home_scratch=True):
+        cache_root = Path(self.env.get('XDG_CACHE_HOME') or self.home / '.cache') / 'hull/projects'
+        scratch_root = Path(self.env.get('XDG_STATE_HOME') or self.home / '.local/state') / 'hull/scratch'
+        # The extracted opencode-pty helper: the project's executable guest cache.
+        source, options = self.guest_storage(volumes, '/hull-home/.cache/opencode')
+        self.assertTrue(source.is_relative_to(cache_root), source)
+        self.assertEqual(options[:3], ['rw', 'nosuid', 'nodev'])
+        self.assertNotIn('noexec', options)
+        # OpenCode's log directory: per-session guest scratch below the host data directory.
+        source, options = self.guest_storage(volumes, '/hull-home/.local/share/opencode/log')
+        self.assertTrue(source.is_relative_to(scratch_root), source)
+        self.assertFalse(any(v.startswith(f'{self.home}/.cache/opencode:') for v in volumes), volumes)
+        if home_scratch:
+            # exec_tmp keeps the guest-scratch home executable.
+            source, options = self.guest_storage(volumes, '/hull-home')
+            self.assertTrue(source.is_relative_to(scratch_root), source)
+            self.assertNotIn('noexec', options)
+
+    def test_isolated_state_keeps_the_guest_cache_and_scratch_directories(self):
+        state = self.base / 'isolated'
+        result = self.run_wrapper(HULL_SLATE_STATE_DIR=str(state))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        volumes = self.options(self.agent_create(), '--volume')
+        self.assertIn(f'{state}:/hull-home:rw', volumes)
+        self.assert_guest_storage(volumes, home_scratch=False)
+        cache = state / '.cache/opencode'
+        self.assertFalse(cache.is_dir() and any(cache.iterdir()), 'the state directory holds the guest cache')
+
     def test_integrations_require_exact_opt_in(self):
         (self.home / '.agents').mkdir()
         system = self.base / 'etc-opencode'
@@ -263,7 +317,7 @@ class WrapperTests(unittest.TestCase):
         (self.home / '.agents').symlink_to(link)
         result = self.run_wrapper(HULL_SLATE_AGENTS_DIR='1')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f'{self.base / "agents-real"}:/hull-home/.agents:ro',
+        self.assertIn(f'{(self.base / "agents-real").resolve()}:/hull-home/.agents:ro,nosuid,nodev',
                       self.options(self.agent_create(), '--volume'))
         result = self.run_wrapper(HULL_SLATE_SYSTEM_CONFIG='1')
         if Path('/etc/opencode').is_dir():
@@ -275,7 +329,7 @@ class WrapperTests(unittest.TestCase):
 
     def test_missing_integration_stops_before_engine(self):
         result = self.run_fresh(HULL_SLATE_AGENTS_DIR='1')
-        self.assert_refused_before_engine(result, 'HULL_SLATE_AGENTS_DIR=1', '/.agents')
+        self.assert_refused_before_engine(result, 'HULL_SLATE_AGENTS_DIR=1 requires an existing directory', '/.agents')
         (self.home / '.agents').write_text('not a directory')
         result = self.run_wrapper(HULL_SLATE_AGENTS_DIR='1')
         self.assert_refused_before_engine(result, 'HULL_SLATE_AGENTS_DIR=1')
@@ -452,7 +506,8 @@ class RestrictedTests(WrapperTests):
         request.write_text('{}')
         request.chmod(0o600)
         self.project = project
-        result = self.run_offline('--hull-qualify-probe', HULL_SLATE_YOLO='1',
+        # The probe's guest storage must stay below the fixture home, as in the reference's test_launcher.py.
+        result = self.run_offline('--hull-qualify-probe', HULL_SLATE_YOLO='1', XDG_CACHE_HOME='', XDG_STATE_HOME='',
                                   HULL_SLATE_STATE_DIR=str(phase / 'state'),
                                   HULL_SLATE_QUALIFICATION_INPUT=str(request), HOME=str(home))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -466,6 +521,7 @@ class RestrictedTests(WrapperTests):
     test_standalone_flag_injection_and_exclusions = None
     test_provider_variable_sets_in_unrestricted_mode = None
     test_native_variables_by_name = None
+    test_isolated_state_keeps_the_guest_cache_and_scratch_directories = None
     test_integrations_require_exact_opt_in = None
     test_missing_integration_stops_before_engine = None
     test_yolo_sets_the_permission_outside_shell_mode = None

@@ -214,6 +214,7 @@ $helpTopics = @{
     '--hull-mirror' = 'mirror'
     '--hull-acl' = 'acl'
     '--hull-netlog' = 'netlog'
+    '--hull-cache' = 'cache'
 }
 
 # Arguments. Help takes precedence over everything else, as in the core.

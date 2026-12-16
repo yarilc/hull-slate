@@ -1,5 +1,43 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-18`: 2026-12-16
+
+**Adopted.** `hull-core` tag `hull-ref-18`, commit `93259e4095c57536d51be6c6b385d43907f9dd48`, from `hull-ref-17`. `tools/propagate.py` copied 34 shared files and added `setup/cache.py`, `tests/test_cache.py`, `tests/fixtures/agent/help/cache.txt` and `tests/fixtures/shell-agent/help/cache.txt`. The `tests/test_reference_copy.py` manifest moved to the tag, and `README.md`, `docs/{linux,macos,windows,mirrors,security,toolchains}.md` and `help/{main,cache}.txt` were re-rendered from `hull-core`'s templates.
+
+**Evidence.** The [reference validation](https://github.com/yarilc/hull-core/blob/93259e4095c57536d51be6c6b385d43907f9dd48/docs/validation.md#release-hull-ref-18-2026-12-15) holds the shared fixture unit results, Python 3.9 compilation, PowerShell checks and the packaging dry-run. The adoption checklist used map SHA-256 `df93ba54c90bc8562e50f4a050d9ea60c9992c1de0c859f469f8743b954051a3`.
+
+**Wrapper edits:**
+
+- `agent/profile.json` moves `.cache/opencode` from `native.shared_dirs` to `native.cache_dirs` with `exec: true` (OpenCode extracts and runs its `opencode-pty` helper there) and adds `native.scratch_dirs` (`.local/share/opencode/log`); `.local/share/opencode` and `.local/state/opencode` stay private shared directories and `native.exec_tmp` stays true. `agent/launcher.sh` mirrors it with `AGENT_SHARED_DIRS=(.local/share/opencode .local/state/opencode)`, `AGENT_CACHE_DIRS=(.cache/opencode:exec)` and `AGENT_SCRATCH_DIRS=(.local/share/opencode/log)`. The values match the tag's `setup/family-paths.json`.
+- `agent/launcher.sh` drops `opencode_agents_dir` and its `.agents` entry in `agent_mounts`, which keeps only the read-only `/etc/opencode` for `HULL_SLATE_SYSTEM_CONFIG=1`; `agent/help.txt` drops the `HULL_SLATE_AGENTS_DIR` lines. The core mounts global skills `ro,nosuid,nodev` only for the exact `HULL_SLATE_AGENTS_DIR=1` and lists the variable among the common variables. `README.md` and `help/main.txt` were re-rendered after these edits.
+- `docs/opencode.md`, `AGENTS.md` and `docs/network-contract.md` describe the executable guest cache, the per-session log scratch, the executable guest-scratch home, the read-only skills opt-in and the 128, 64 and 32 MiB `tmpfs` sizes. `docs/setup.md` carries the reference's SELinux labeling paragraph and names `shared/.agents` as the optional read-only skills directory.
+- `tests/test_wrapper.py` expects three host binds without `.cache/opencode`, the executable `/hull-home/.cache/opencode` from the guest project cache, the log bind from per-session scratch, an executable guest-scratch `/hull-home` instead of the `tmpfs`, an executable 128 MiB `/tmp` and a `noexec` 64 MiB `/var/tmp`, an isolated-state case whose cache and log binds stay off the state directory, and the core's `ro,nosuid,nodev` `.agents` mount and missing-directory message. Like the reference's tests, it points `XDG_CACHE_HOME` and `XDG_STATE_HOME` at a native temporary directory when its base lies on a host share, ignores per-session scratch paths when it compares engine arguments, and clears both variables for the qualification probe. `tests/test_runtime.py` checks the three host directories, an executable cache that stays warm across sessions, a per-session log directory, a home that is not a `tmpfs`, an isolated cache outside the state directory, and read-only state with a fresh cache and a writable log; `tests/image-smoke.sh` expects the 128 and 64 MiB capacities.
+
+The plan's `migration:` lines are gone (`migration_notes()` returns `[]`), and `bash -n agent/launcher.sh` passes.
+
+**Specs.** The archived change `2026-12-16-adopt-hull-ref-18` synced `container-setup`, `dependency-mirror`, `macos-launcher` and `windows-launcher` with the reference's storage changes, updated `container-isolation`, `network-egress` and `shared-launcher` for OpenCode's storage (`OpenCode agent launcher part` now leaves `HULL_SLATE_AGENTS_DIR` to the core and lists `cache_dirs` and `scratch_dirs`, and `Guest storage in the shared core` is added), and added the `storage-classes` and `guest-cache-management` specs.
+
+**Session.** Linux `aarch64`, Python 3.11.2, private `0700` workspace-mounted `HULL_TEST_TMPDIR` (on `virtiofs`; `/tmp` is `noexec`). Parallel Claude Haiku sub-agents ran the unit modules, each report checked against its log. `tests.test_wrapper` also ran in `localhost/docgen:1.0.0` (Python 3.12.3, as root, `--network=none`, `HULL_TEST_TMPDIR` on the container's native root filesystem). The Docgen candidate and baseline runs shared the session's TCP-connected Podman 6.2.0 engine with each other and with the host runs; no failure came from that sharing. The baseline is the wrapper's `main` at `hull-ref-17`, extracted with `git archive`. Static checks, the tagged render check, the serial runner probes and the packaging dry-run ran in the main session.
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 63 tests, 1 skipped (`test_protected_path_and_writable_overlap`, needs `HULL_TEST_STATE_ROOT`). The sibling checks passed. |
+| `python3 -m unittest tests.test_wrapper`, session host | 16 tests; 13 failures in 6 `RestrictedTests` methods: 12 provider- and mirror-mode cases, where the synthetic installation's `network/control.py` cannot bind its `AF_UNIX` socket in this session (`Operation not permitted`), and the qualification probe part of `test_restricted_shell_and_probe_get_no_bypass`, which the core stops because the fixture home, and with it the probe's guest cache, lies on `virtiofs` (`guest cache directory must reside on native Linux guest storage`). On the `hull-ref-17` baseline 15 tests and the same 12 `AF_UNIX` cases fail. Only the probe part fails on the candidate alone, because `hull-ref-18` keeps guest storage off host shares; it passes in Docgen. |
+| `python3 -m unittest tests.test_wrapper`, Docgen | Passed: 16 tests. The baseline passed its 15 tests there too. |
+| `python3 -m unittest tests.test_setup_wrapper` | Passed: 11 tests. The `hull-ref-17` baseline also passed its 11 tests. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed. |
+| `bash tests/run-runtime.sh` modes `--setup-runtime`, `--qualification`, `--wrapper`, `default`, `--network` | Unavailable (exit `125`) because `tests/run-runtime.sh` needs a Unix Podman socket (`$XDG_RUNTIME_DIR/podman/podman.sock`) and this session denies `AF_UNIX` sockets (`socket: operation not permitted`). |
+| Reference renderer, `--check --target ../hull-slate --tag hull-ref-18` | Passed. |
+| `git diff --check`, `bash -n` on the entry, the core and the agent part | Passed. |
+| Strict validation of `adopt-hull-ref-18` | No errors and no warnings. Requirements whose text already exceeded 500 characters on `main` did not grow. |
+| `openspec validate --specs --strict` after the archive | No errors. 21 warnings in 10 of 17 specs, for the same requirements as on `main` (21 warnings in 10 of 15 specs), whose text already exceeded 500 characters there; the new `storage-classes` and `guest-cache-management` specs pass. |
+| CI-equivalent packaging dry-run at the adoption commit `a2f7558fc3e25052f69242f45e3e2759f7e496a8` | Passed. Both archives were built with `--source-repository yarilc/hull-slate` and `--source-revision` set to the adoption commit, and `sha256sum -c SHA256SUMS` passed. `--verify-archives` found 91 files in identical trees with a complete manifest, and `--hull-version` and `--hull-help` passed. |
+
+Follow-up after closure:
+
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-17 hull-ref-18` (pending). It covers the runner modes that need the wrapper's image.
+- On a real host (pending): open a shared-state, an isolated-state and a read-only-state OpenCode session, confirming the executable `.cache/opencode` warm per project, per-session logs, OpenTUI startup from the 128 MiB `/tmp` and `HULL_SLATE_AGENTS_DIR=1` read-only, and confirm `/hull-cache`, `/hull-scratch`, the guest-scratch `/hull-home` and `--hull-cache list`.
+
 ## Adoption of `hull-ref-17`: 2026-12-14
 
 **Adopted.** `hull-core` tag `hull-ref-17`, commit `6d60f4a00e3019c4aaf42402f7404573306268f3`, from `hull-ref-16`. The copied files are `setup/setup.py` and `tests/test_setup.py`. The `tests/test_reference_copy.py` manifest moved to the tag, and `README.md`, `docs/mirrors.md`, and `docs/toolchains.md` were re-rendered from `hull-core`'s templates.

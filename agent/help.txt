@@ -12,8 +12,6 @@
                           amazon-bedrock, azure or none (default; OPENAI_BASE_URL
                           is forwarded only in unrestricted mode; offline and
                           mirror modes forward no provider variable)
-  HULL_SLATE_AGENTS_DIR exactly 1 mounts ~/.agents read-only
-                          (default: not mounted)
   HULL_SLATE_SYSTEM_CONFIG exactly 1 mounts /etc/opencode read-only
                           (default: not mounted)
 

@@ -17,7 +17,7 @@ On Windows, `hull-slate.ps1` manages a shared, dedicated rootless Podman Machine
 - **WSL storage:** WSL manages the VM disk and the Windows drive mounts under `/mnt/<letter>`.
 - **Automatic start and stop across wrappers:** the first sandbox wrapper launched starts `hull` via `podman.exe`, concurrent sessions across any sandbox wrapper share it, and the last exiting wrapper stops it via `podman.exe`. Session tracking uses kernel-released exclusive file locks under `%LOCALAPPDATA%\hull`, so closing a console window abruptly releases its lock automatically.
 - **Restricted startup after a reboot:** the managed command qualifies the new Linux boot inside WSL before opening the session. If the WSL kernel stays running and the report still matches, the launcher reuses it.
-- **Help needs no machine:** `hull-slate --hull-help` prints the Windows part and then the common wrapper help of the checkout or installed copy, and `hull-slate --hull-toolchain help` (likewise `--hull-mirror`, `--hull-acl` and `--hull-netlog`, with `help` or `--help`) prints that command's detailed help. The output is the same whether the machine is running, stopped or missing and whether or not `podman.exe` is installed; help runs no `podman.exe` or `wsl.exe` command and reports no machine state.
+- **Help needs no machine:** `hull-slate --hull-help` prints the Windows part and then the common wrapper help of the checkout or installed copy, and `hull-slate --hull-toolchain help` (likewise `--hull-mirror`, `--hull-acl`, `--hull-netlog` and `--hull-cache`, with `help` or `--help`) prints that command's detailed help. The output is the same whether the machine is running, stopped or missing and whether or not `podman.exe` is installed; help runs no `podman.exe` or `wsl.exe` command and reports no machine state.
 - **Lost machine recovery:** if `hull` is deleted or reset, ordinary launches stop and ask you to rerun `--hull-setup`. Setup recreates the machine without running automatically on an ordinary launch, seeds wrapper defaults from `%USERPROFILE%\.config\hull\hull-slate\preferences.json`, reuses your host configuration/state and mirror profiles directly, and offers interactively to restore missing saved toolchains from `%USERPROFILE%\.config\hull\shared\toolchains\` (or run `hull-slate --hull-toolchain restore` anytime).
 
 ### Host persistence (`%USERPROFILE%\.config\hull\`) & Windows NTFS ACLs
@@ -31,7 +31,11 @@ User-owned data persists on the Windows host under `%USERPROFILE%\.config\hull\`
 - `%USERPROFILE%\.config\hull\shared\<relative>` — cross-wrapper shared directories that a wrapper profile declares.
 - `%USERPROFILE%\.config\hull\shared\.config\hull-toolchain-state\` — persistent [toolchain state](toolchains.md#toolchain-state), kept when a toolchain is removed.
 - `%USERPROFILE%\.config\hull\shared\mirrors\` — operator dependency mirror profiles shared across wrappers.
+- `%USERPROFILE%\.config\hull\shared\acl\` — read-only project egress ACLs shared across wrappers.
 - `%USERPROFILE%\.config\hull\shared\toolchains\` — normalized toolchain recipe snapshots (schema 2, or 3 with `state`) for recovery (`--hull-toolchain restore`).
+- `%USERPROFILE%\.config\hull\shared\.agents\` — optional operator-managed global skills directory, mounted strictly read-only at `/hull-home/.agents` only when exact `HULL_SLATE_AGENTS_DIR=1` is set (excluded from writable state mounts, never auto-created, and symlinks/reparse points are rejected).
+
+Guest-native project caches (`${XDG_CACHE_HOME:-~/.cache}/hull/projects/` -> `/hull-cache`, isolated `/hull-home/.cache`/`.npm`, profile `cache_dirs`), the proxy-only trusted dependency mirror cache (`${XDG_CACHE_HOME:-~/.cache}/hull/mirror/` -> proxy `/cache`, never mounted in the agent), and per-session scratch (`${XDG_STATE_HOME:-~/.local/state}/hull/scratch/` -> `/hull-scratch`, ephemeral `/hull-home`, profile `scratch_dirs`) always reside on native Linux ext4 storage inside the WSL Podman Machine (Windows `drvfs`/`9p` shares are refused for guest cache and scratch roots) and reset cleanly if the machine is recreated. Use `hull-slate --hull-cache list` and `hull-slate --hull-cache prune <targets...>` from a Windows project directory to inspect or manually prune guest storage inside WSL without touching container images.
 
 Because WSL `drvfs` does not expose Linux POSIX mode bits by default, the Windows entry verifies strict user-only Windows NTFS permissions and non-reparse-point safety on `%USERPROFILE%\.config\hull` **before** entering WSL:
 - When setup creates `%USERPROFILE%\.config\hull`, it disables inheritance and grants `FullControl` only to your Windows user SID, `SYSTEM`, and `Administrators`.
@@ -41,7 +45,7 @@ Because WSL `drvfs` does not expose Linux POSIX mode bits by default, the Window
 icacls "%USERPROFILE%\.config\hull" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
 ```
 
-Only paths strictly inside that host-verified root on a confirmed `drvfs`/`9p` mount are admitted without Linux POSIX mode bits; arbitrary `drvfs` paths and native Linux paths remain strictly `0700`. Workspaces still cannot overlap `%USERPROFILE%\.config\hull`, and each wrapper's state mounts stay isolated from `machine.json`, `preferences.json`, `shared\mirrors\`, `shared\toolchains\`, and sibling wrappers.
+Only paths strictly inside that host-verified root on a confirmed `drvfs`/`9p` mount are admitted without Linux POSIX mode bits; arbitrary `drvfs` paths and native Linux paths remain strictly `0700`. Workspaces still cannot overlap `%USERPROFILE%\.config\hull`, and each wrapper's state mounts stay isolated from `machine.json`, `preferences.json`, `shared\mirrors\`, `shared\acl\`, `shared\toolchains\`, `shared\.agents`, and sibling wrappers.
 
 ### Machine lease for host tools
 
@@ -138,7 +142,7 @@ Set variables with `$env:NAME = 'value'`:
 | `HULL_SLATE_WSL_USER` | User inside the distribution (default: resolved from the machine, typically `user`) |
 | `HULL_SLATE_WSL_INSTALLATION` | Absolute installation path in the distribution (if non-default) |
 
-The entry forwards valid `HULL_SLATE_*` variables (except `HULL_SLATE_WSL_*` and `HULL_SLATE_WINDOWS_*`), `HULL_SLATE_CONFIG_DIR` when it holds a Linux distribution path starting with `/` (Windows paths are skipped with a notice), and names listed in `HULL_SLATE_ENV_VARS`. This profile declares no provider credential variables. No other Windows environment variable is forwarded.
+The entry forwards valid `HULL_SLATE_*` variables (including `HULL_SLATE_AGENTS_DIR=1` and `HULL_SLATE_READONLY_STATE`, excluding `HULL_SLATE_WSL_*` and `HULL_SLATE_WINDOWS_*`), `HULL_SLATE_CONFIG_DIR` when it holds a Linux distribution path starting with `/` (Windows paths are skipped with a notice), and names listed in `HULL_SLATE_ENV_VARS`. This profile declares no provider credential variables. No other Windows environment variable is forwarded.
 
 ## Trusting a Host CA on Windows
 
