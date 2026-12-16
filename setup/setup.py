@@ -1021,12 +1021,29 @@ def selinux_enabled(env):
 def container_labels(value, root):
     """Wrapper-owned directories sessions mount that confined containers cannot use yet.
 
-    These are the planned state directories and the toolchain library (design D4
-    of support-enforcing-selinux-sessions); operator workspaces are never listed.
-    A missing directory is listed unless its filesystem has a fixed context.
+    These are the planned state directories, the toolchain library, existing
+    toolchain state subdirectories under ``<shared_dirs_base>/.config/hull-toolchain-state``,
+    and any existing guest cache roots ``${XDG_CACHE_HOME:-$HOME/.cache}/hull/projects``
+    and ``${XDG_CACHE_HOME:-$HOME/.cache}/hull/mirror``
+    (design D4 of support-enforcing-selinux-sessions, D6 of storage-classes-foundation,
+    D5 of trusted-mirror-cache);
+    operator workspaces are never listed. A missing planned directory is listed
+    unless its filesystem has a fixed context.
     """
     env = runtime_environment(value, root, overrides=False)
     paths = [*writable_mounts(env)[1:], toolchains.library_path(env)]
+    tc_state = toolchains.state_area(env)
+    if tc_state.is_dir() and not tc_state.is_symlink():
+        for child in sorted(tc_state.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                paths.append(child)
+    cache_base = Path(env.get('XDG_CACHE_HOME') or Path(env['HOME']) / '.cache')
+    hull_cache = cache_base / 'hull'
+    if not cache_base.is_symlink() and not hull_cache.is_symlink():
+        for name in ('projects', 'mirror'):
+            guest_cache = hull_cache / name
+            if guest_cache.is_dir() and not guest_cache.is_symlink():
+                paths.append(guest_cache)
     return [path for path in dict.fromkeys(paths) if not container_accessible(path)]
 
 

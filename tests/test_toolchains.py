@@ -482,10 +482,19 @@ class ToolchainTests(unittest.TestCase):
                 if values['sources'] is None:
                     del values['sources']
                 self.assert_rejected(message, **values)
-        # The allowed prefixes are named in the error.
-        error = self.assert_rejected('.config/, .local/share/, .local/state/, .cache/', schema=3, sources=[good],
+        # The allowed prefixes are named in the error, and .cache/ and .agents get targeted refusals.
+        error = self.assert_rejected('.config/, .local/share/, .local/state/', schema=3, sources=[good],
                                      state=['.ssh/keys'])
+        self.assertNotIn('.cache/', str(error))
         self.assertNotIn('Downloading', str(error))
+        cache_err = self.assert_rejected('HULL_CACHE_DIR', schema=3, sources=[good], state=['.cache/tool'])
+        self.assertIn('.cache/tool', str(cache_err))
+        self.assertIn('/hull-cache', str(cache_err))
+        for reserved in ('.agents', '.agents/skills'):
+            res_err = self.assert_rejected('.agents', schema=3, sources=[good], state=[reserved])
+            self.assertIn('reserved', str(res_err))
+        npm_err = self.assert_rejected('.npm', schema=3, sources=[good], state=['.npm/cache'])
+        self.assertIn('reserved', str(npm_err))
 
     def state_recipe(self, state, name='spec', **values):
         """A schema 3 recipe with one local archive source and the given state."""
@@ -499,17 +508,40 @@ class ToolchainTests(unittest.TestCase):
                     for path in item['shared_dirs'] if path.startswith(prefix))
 
     def test_state_conflicts_name_every_owner(self):
-        product, shared = self.family_shared('.local/share/')
+        table = json.loads(toolchains.FAMILY_PATHS.read_text())['products']
+        product, shared, scratch = next(
+            (product, shared, scratch) for product, item in table.items()
+            for shared in item['shared_dirs'] for scratch in item['scratch_dirs']
+            if scratch.startswith(shared + '/'))
         recipe = toolchains.validate_recipe({'schema': 3, 'name': 'b', 'version': '2', 'check': ['tool'],
                                              'default': False, 'sources': [self.archive_source(tool_archive())],
                                              'state': ['.config/hull-x/cache', shared, '.config/tool/sub',
-                                                       '.cache/free']})
-        installed = {'a': {'version': '1', 'state': ['.config/tool']}, 'b': {'version': '1', 'state': ['.cache/free']}}
+                                                       '.local/state/free']})
+        installed = {'a': {'version': '1', 'state': ['.config/tool']}, 'b': {'version': '1', 'state': ['.local/state/free']}}
         conflicts = toolchains.state_conflicts(recipe, installed)
         self.assertEqual(conflicts, [
             ('.config/hull-x/cache', '.config/hull-x', 'the hull family (.config/hull-*)'),
             (shared, shared, 'a shared directory of ' + product),
+            (shared, scratch, 'a guest scratch directory of ' + product),
             ('.config/tool/sub', '.config/tool', 'the state of toolchain a 1'),
+        ])
+        # Profile cache_dirs/scratch_dirs and family cache_dirs/scratch_dirs are reserved too.
+        fake_profile = type('P', (), {
+            'name': 'demo-hull', 'config_home': '.demo', 'shared_dirs': ('.config/demo-shared',),
+            'cache_dir_paths': ('.local/share/demo-cache',), 'scratch_dirs': ('.local/state/demo-log',),
+        })()
+        self.assertEqual(
+            toolchains.profile_paths(fake_profile),
+            [('.demo', 'the configuration directory of demo-hull'),
+             ('.config/demo-shared', 'a shared directory of demo-hull'),
+             ('.local/share/demo-cache', 'a guest cache directory of demo-hull'),
+             ('.local/state/demo-log', 'a guest scratch directory of demo-hull')],
+        )
+        guest_recipe = {'name': 'x', 'version': '1', 'state': ['.local/share/demo-cache/sub', '.local/state/demo-log']}
+        guest_conflicts = toolchains.state_conflicts(guest_recipe, reserved=toolchains.profile_paths(fake_profile))
+        self.assertEqual(guest_conflicts, [
+            ('.local/share/demo-cache/sub', '.local/share/demo-cache', 'a guest cache directory of demo-hull'),
+            ('.local/state/demo-log', '.local/state/demo-log', 'a guest scratch directory of demo-hull'),
         ])
         # The running wrapper's shared directories are reserved as well.
         for shared_dir in PROFILE.shared_dirs:
@@ -571,7 +603,7 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(self.engine.calls, [])
 
     def test_check_names_the_product_of_a_conflicting_path(self):
-        product, shared = self.family_shared('.cache/')
+        product, shared = self.family_shared('.local/share/')
         recipe = self.state_recipe([shared, '.config/hull-x/y'])
         status, output, errors = self.run_main('check', str(recipe))
         self.assertEqual(status, 1)
@@ -604,7 +636,7 @@ class ToolchainTests(unittest.TestCase):
             status, output, errors = self.run_main('check', str(clean))
             self.assertEqual((status, errors), (0, ''), output)
             self.assertNotIn('Downloading', output)
-            product, shared = self.family_shared('.cache/')
+            product, shared = self.family_shared('.local/share/')
             self.assert_rejected('a shared directory of ' + product, schema=3, name='remote', sources=[url],
                                  state=[shared], env={})
             fetched.assert_not_called()
@@ -1370,10 +1402,10 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(toolchains.launch_env(self.library, BASE), ([], []))
         self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
                  state=['.config/spec', '.local/state/spec'], env={})
-        self.add(schema=3, name='side', default=False, state=['.cache/side'], env={},
+        self.add(schema=3, name='side', default=False, state=['.local/share/side'], env={},
                  sources=[self.archive_source(tool_archive(command='side'), label='side', strip_components=1)])
         self.add(name='plain', env={}, archive_bytes=tool_archive(command='plain'), check=['plain'])
-        state = [('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.cache/side'),
+        state = [('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.local/share/side'),
                  ('state', 'spec', '1.0', str(self.library / 'spec/toolchain.json'), '.config/spec'),
                  ('state', 'spec', '1.0', str(self.library / 'spec/toolchain.json'), '.local/state/spec')]
         lines, _ = toolchains.launch_env(self.library, BASE)
@@ -1388,7 +1420,7 @@ class ToolchainTests(unittest.TestCase):
         (snapshots / 'spec.json').write_text('{}')
         lines, _ = toolchains.launch_env(self.library, BASE, snapshots)
         self.assertIn(('state', 'spec', '1.0', str(snapshots / 'spec.json'), '.config/spec'), lines)
-        self.assertIn(('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.cache/side'), lines)
+        self.assertIn(('state', 'side', '1.0', str(self.library / 'side/toolchain.json'), '.local/share/side'), lines)
 
     def test_launch_env_refuses_tampered_or_overlapping_state(self):
         self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
@@ -1570,28 +1602,29 @@ class ToolchainTests(unittest.TestCase):
         (tools / 'chcon').chmod(0o755)
         env = {'HOME': self.env['HOME'], 'PATH': f'{tools}:{os.environ["PATH"]}', 'CHCON_LOG': str(log)}
 
-        def launch(library, *options, **extra):
-            return subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
-                                   '--library', str(library), '--avoid', str(self.base / 'workspace'), *options],
-                                  capture_output=True, text=True, env=env | extra)
+        def launch(library, *options, accessible=False, **extra):
+            # A fixed-context workspace is already accessible. Control this one
+            # filesystem probe so both labeling paths run on every host.
+            with patch.object(toolchains, 'container_accessible', return_value=accessible):
+                return self.run_main('launch-env', '--library', str(library), '--avoid',
+                                     str(self.base / 'workspace'), *options, env=env | extra)
 
         def labeled():
             return log.read_text().splitlines() if log.exists() else []
 
-        result = launch(self.library, '--selinux')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        status, _, errors = launch(self.library, '--selinux')
+        self.assertEqual(status, 0, errors)
         self.assertEqual(labeled(), [f'-t container_file_t -l s0 -- {self.library} empty'])
         self.assertTrue((self.library / 'index.json').is_file())
-        self.assertEqual(launch(self.library, '--selinux').returncode, 0)
-        self.assertEqual(len(labeled()), 1)
-        unlabeled = self.base / 'unlabeled'
-        self.assertEqual(launch(unlabeled).returncode, 0)
+        self.assertEqual(launch(self.library, '--selinux')[0], 0)
+        self.assertEqual(launch(self.base / 'fixed-context', '--selinux', accessible=True)[0], 0)
+        self.assertEqual(launch(self.base / 'unlabeled')[0], 0)
         self.assertEqual(len(labeled()), 1)
         refused = self.base / 'refused'
-        result = launch(refused, '--selinux', CHCON_FAIL='1')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Operation not supported', result.stderr)
-        self.assertEqual(result.stdout, '')
+        status, output, errors = launch(refused, '--selinux', CHCON_FAIL='1')
+        self.assertNotEqual(status, 0)
+        self.assertIn('Operation not supported', errors)
+        self.assertEqual(output, '')
         self.assertFalse((refused / 'index.json').exists())
 
     def test_add_and_verify_respect_selinux_labels(self):

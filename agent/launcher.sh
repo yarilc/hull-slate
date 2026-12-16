@@ -17,7 +17,10 @@ AGENT_COMMAND=opencode
 AGENT_EXEC=/usr/local/bin/opencode
 AGENT_CONFIG_DIR_ENV=HULL_SLATE_CONFIG_DIR
 AGENT_CONFIG_HOME=.config/opencode
-AGENT_SHARED_DIRS=(.local/share/opencode .cache/opencode .local/state/opencode)
+AGENT_SHARED_DIRS=(.local/share/opencode .local/state/opencode)
+# The extracted opencode-pty runtime is re-creatable executable cache; logs are per-session scratch.
+AGENT_CACHE_DIRS=(.cache/opencode:exec)
+AGENT_SCRATCH_DIRS=(.local/share/opencode/log)
 AGENT_PRIVATE_SHARED_DIRS=1
 AGENT_APPROVAL_BYPASS_ENV=HULL_SLATE_YOLO
 # OpenTUI extracts and loads its native renderer from /tmp (contract U7).
@@ -36,8 +39,7 @@ AGENT_PROVIDER_ENV=()
 AGENT_UNSET_ENV=()
 AGENT_RESERVED_ENV=(XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME)
 
-# The physical opted-in integration directories, set by agent_validate.
-opencode_agents_dir=''
+# The physical opted-in system configuration directory, set by agent_validate.
 opencode_system_config=''
 
 # The variables one HULL_SLATE_PROVIDER value forwards (the provider
@@ -106,7 +108,6 @@ agent_validate() {
             return 1
         }
     fi
-    opencode_agents_dir=$(opencode_opt_in HULL_SLATE_AGENTS_DIR "${HOME:-}/.agents") || return 1
     opencode_system_config=$(opencode_opt_in HULL_SLATE_SYSTEM_CONFIG /etc/opencode) || return 1
     case "${yolo,,}" in
         1|true|yes)
@@ -119,10 +120,9 @@ agent_validate() {
     esac
 }
 
-# The opted-in integrations, read-only from their physical directories.
+# The opted-in system configuration, read-only from its physical directory. Global
+# skills are the shared core's read-only HULL_SLATE_AGENTS_DIR=1 opt-in.
 agent_mounts() {
-    local home=$2
-    [[ -z "$opencode_agents_dir" ]] || agent_mount_specs+=("ro:$opencode_agents_dir:$home/.agents")
     [[ -z "$opencode_system_config" ]] || agent_mount_specs+=("ro:$opencode_system_config:/etc/opencode")
 }
 

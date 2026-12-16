@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urljoin
@@ -486,7 +487,8 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.cache = Cache(directory.name, capacity=4 * CHUNK, object_limit=2 * CHUNK, entries=1)
+        self.directory = Path(directory.name)
+        self.cache = Cache(self.directory, capacity=4 * CHUNK, object_limit=2 * CHUNK, entries=1)
         self.client = Client()
         self.calls = []
         self.data = b'package'
@@ -497,11 +499,11 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
             reader = asyncio.StreamReader()
             reader.feed_data(self.data)
             reader.feed_eof()
-            yield reader, (200, {}, len(self.data), False)
+            yield reader, (200, {'content-type': 'application/octet-stream'}, len(self.data), False)
 
         self.client.fetch = upstream
 
-    async def transfer(self, suffix, *, profiles=PROFILES, fields=()):
+    async def transfer(self, suffix, *, profiles=PROFILES, fields=(), cache=None):
         target = '/mirror/rocky/os/' + suffix
         chunks = []
 
@@ -509,36 +511,37 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
             chunks.append(chunk)
 
         await self.client.transfer(parse_request(request(target=target, fields=fields)), route(target, profiles),
-                                   sink, self.cache)
+                                   sink, self.cache if cache is None else cache)
         return b''.join(chunks)
 
-    async def test_cached_download_is_complete_and_bound_to_policy(self):
+    async def test_cached_download_is_complete_cross_instance_and_bound_to_policy(self):
         one = await self.transfer('a.rpm')
-        self.assertEqual(await self.transfer('a.rpm'), one)
+        second_instance = Cache(self.directory, capacity=4 * CHUNK, object_limit=2 * CHUNK, entries=1)
+        self.assertEqual(await self.transfer('a.rpm', cache=second_instance), one)
         self.assertEqual(len(self.calls), 1)
         changed = {'rocky': PROFILES['rocky'] | {'revision': '2'}}
         self.data = b'other'
         self.assertTrue((await self.transfer('a.rpm', profiles=changed)).endswith(b'other'))
-        self.assertEqual(len(self.cache.entries), 1)
-        self.assertEqual(self.cache.used, len(self.data))
-        self.assertEqual(len(list(self.cache.directory.glob('object-*'))), 1)
+        self.assertEqual(self.cache.stats(), (1, len(self.data)))
+        self.assertEqual(len(list((self.directory / 'entries').rglob('*.obj'))), 1)
 
     async def test_indexes_and_ranges_always_reach_upstream(self):
         for _ in range(2):
             await self.transfer('repodata/repomd.xml')
             await self.transfer('a.rpm', fields=('Range: bytes=0-2',))
         self.assertEqual(len(self.calls), 4)
-        self.assertFalse(self.cache.entries)
+        self.assertEqual(self.cache.stats(), (0, 0))
 
     async def test_oversized_objects_still_stream_and_expired_objects_refetch(self):
         self.data = b'a' * (2 * CHUNK + 1)
         self.assertTrue((await self.transfer('large.rpm')).endswith(self.data))
-        self.assertFalse(self.cache.entries)
+        self.assertEqual(self.cache.stats(), (0, 0))
         self.data = b'ordinary'
         self.cache.ttl = 0
         await self.transfer('a.rpm')
         await self.transfer('a.rpm')
         self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.cache.stats(), (0, 0))
 
     async def test_cancelled_transfer_removes_partial_and_releases_reservation(self):
         self.data = b'a' * (CHUNK + 1)
@@ -554,12 +557,279 @@ class CacheTests(unittest.IsolatedAsyncioTestCase):
                                                         sink, self.cache))
         await asyncio.wait_for(started.wait(), 2)
         await self.transfer('a.rpm')
-        self.assertFalse(self.cache.entries)
+        self.assertEqual(self.cache.stats(), (0, 0))
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await task
-        self.assertEqual(self.cache.used, 0)
-        self.assertFalse(list(self.cache.directory.iterdir()))
+        self.assertEqual(self.cache.stats(), (0, 0))
+        self.assertFalse(list((self.directory / 'entries').rglob('.partial-*')))
+        self.assertFalse(list((self.directory / 'entries').rglob('*.obj')))
+
+    def test_lru_eviction_concurrent_reader_and_partial_reclamation(self):
+        import fcntl
+        cache_a = Cache(self.directory, capacity=1024, object_limit=512, entries=2, ttl=60)
+        cache_b = Cache(self.directory, capacity=1024, object_limit=512, entries=2, ttl=60)
+        k1 = ('p', 'r1', '', 'https://repo.test/1.rpm', '')
+        k2 = ('p', 'r1', '', 'https://repo.test/2.rpm', '')
+        k3 = ('p', 'r1', '', 'https://repo.test/3.rpm', '')
+        with cache_a.write(k1, (200, {'content-type': 'application/x-rpm'}, 4, False)) as w:
+            w.write(b'one!')
+        with cache_a.write(k2, (200, {'content-type': 'application/x-rpm'}, 4, False)) as w:
+            w.write(b'two!')
+        # Refresh k1 via a read so k2 becomes the LRU victim; hold k2 open while k3 evicts it.
+        with cache_b.read(k1) as hit:
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[1].read(), b'one!')
+        with cache_b.read(k2) as open_hit:
+            self.assertIsNotNone(open_hit)
+            # Re-touch k1 so k2 stays oldest before k3 triggers eviction.
+            with cache_a.read(k1) as refresh_hit:
+                self.assertIsNotNone(refresh_hit)
+            with cache_a.write(k3, (200, {'content-type': 'application/x-rpm'}, 6, False)) as w:
+                w.write(b'three!')
+            # Open reader on evicted k2 finishes reading intact bytes via POSIX open FD.
+            self.assertEqual(open_hit[1].read(), b'two!')
+        with cache_b.read(k2) as gone:
+            self.assertIsNone(gone)
+        with cache_b.read(k1) as kept:
+            self.assertIsNotNone(kept)
+            self.assertEqual(kept[1].read(), b'one!')
+        # Dead unlocked partial is reclaimed while flock-held live partial survives collect().
+        shard = next((self.directory / 'entries').iterdir())
+        dead = shard / '.partial-99999-dead'
+        dead.write_bytes(b'incomplete')
+        live = shard / '.partial-99999-live'
+        live_fd = os.open(live, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(live_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            cache_a.collect()
+            self.assertFalse(dead.exists())
+            self.assertTrue(live.exists())
+        finally:
+            os.close(live_fd)
+        cache_a.collect()
+        self.assertFalse(live.exists())
+
+    def test_corrupt_expired_and_readonly_cache_behavior(self):
+        cache_rw = Cache(self.directory, capacity=1024, object_limit=512, entries=4, ttl=60)
+        cache_ro = Cache(self.directory, capacity=1024, object_limit=512, entries=4, ttl=60, read_only=True)
+        key = ('p', 'r1', '', 'https://repo.test/a.rpm', '')
+        with cache_rw.write(key, (200, {'etag': '"1"'}, 5, False)) as w:
+            w.write(b'hello')
+        obj = next((self.directory / 'entries').rglob('*.obj'))
+        before_mtime = obj.stat().st_mtime_ns
+        # Read-only cache serves warm hits without updating mtime or writing new keys.
+        with cache_ro.read(key) as hit:
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit[0][1], {'etag': '"1"'})
+            self.assertEqual(hit[1].read(), b'hello')
+        self.assertEqual(obj.stat().st_mtime_ns, before_mtime)
+        other = ('p', 'r1', '', 'https://repo.test/b.rpm', '')
+        with cache_ro.write(other, (200, {}, 3, False)) as w:
+            self.assertIsNone(w)
+        self.assertEqual(cache_rw.stats(), (1, 5))
+        # Implausible far-future expires_at or truncated body fails closed and is unlinked by rw.
+        obj.write_bytes(b'not-json\nhello')
+        with cache_ro.read(key) as miss_ro:
+            self.assertIsNone(miss_ro)
+        self.assertTrue(obj.exists())
+        with cache_rw.read(key) as miss_rw:
+            self.assertIsNone(miss_rw)
+        self.assertFalse(obj.exists())
+        # Byte-capacity eviction trims oldest entries until total payload <= capacity.
+        tiny = Cache(self.directory, capacity=10, object_limit=8, entries=10, ttl=60)
+        for index in range(3):
+            k = ('p', 'r1', '', f'https://repo.test/{index}.rpm', '')
+            with tiny.write(k, (200, {}, 5, False)) as w:
+                w.write(b'12345')
+        self.assertEqual(tiny.stats(), (2, 10))
+
+    async def test_ca_identity_isolates_cached_entries(self):
+        client_a = Client(ca_identity='a' * 64)
+        client_b = Client(ca_identity='b' * 64)
+        calls = []
+        payloads = [b'from-ca-a', b'from-ca-b']
+
+        @asynccontextmanager
+        async def fetch(req, dest):
+            body = payloads[len(calls)]
+            calls.append((dest.url, body))
+            reader = asyncio.StreamReader()
+            reader.feed_data(body)
+            reader.feed_eof()
+            yield reader, (200, {'cache-control': 'public, max-age=3600'}, len(body), False)
+
+        client_a.fetch = fetch
+        client_b.fetch = fetch
+        shared = Cache(self.directory, capacity=1024, object_limit=512, entries=4, ttl=86400)
+        target = '/mirror/rocky/os/pkg.rpm'
+        req = parse_request(request(target=target))
+        dest = route(target, PROFILES)
+
+        async def run(client):
+            out = []
+            async def sink(chunk):
+                out.append(chunk)
+            await client.transfer(req, dest, sink, shared)
+            return b''.join(out)
+
+        self.assertTrue((await run(client_a)).endswith(b'from-ca-a'))
+        self.assertTrue((await run(client_a)).endswith(b'from-ca-a'))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((await run(client_b)).endswith(b'from-ca-b'))
+        self.assertEqual(len(calls), 2)
+        self.assertTrue((await run(client_b)).endswith(b'from-ca-b'))
+        self.assertEqual(len(calls), 2)
+
+    def test_http_cache_control_vary_maven_snapshot_and_go_keys(self):
+        # Cache-Control max-age / s-maxage clamping and rejection.
+        self.assertEqual(mirror.cache_ttl((200, {'cache-control': 'public, max-age=3600'}, 10, False), 86400), 3600)
+        self.assertEqual(mirror.cache_ttl((200, {'cache-control': 'public, max-age=999999'}, 10, False), 300), 300)
+        self.assertEqual(mirror.cache_ttl((200, {'cache-control': 's-maxage=600, max-age=3600'}, 10, False), 86400), 600)
+        self.assertEqual(mirror.cache_ttl((200, {'cache-control': 'public, max-age="120"'}, 10, False), 86400), 120)
+        for bad_cc in ('no-store', 'private, max-age=60', 'no-cache', 'must-revalidate, max-age=60',
+                       'max-age=0', 's-maxage=0', 'max-age=-5', 'max-age=abc', 'max-age=',
+                       'public, max-age="60', 'max-age=60, no-store'):
+            self.assertIsNone(mirror.cache_ttl((200, {'cache-control': bad_cc}, 10, False), 86400), bad_cc)
+            self.assertFalse(mirror.cacheable((200, {'cache-control': bad_cc}, 10, False)), bad_cc)
+        # Safe vs unsafe Vary headers, including combined duplicate Vary lines.
+        self.assertTrue(mirror.cacheable((200, {'vary': 'Accept-Encoding'}, 10, False)))
+        self.assertTrue(mirror.cacheable((200, {'vary': 'Accept, Accept-Encoding'}, 10, False)))
+        for bad_vary in ('*', 'Origin', 'Accept-Encoding, Cookie', 'Accept-Encoding, *', ''):
+            self.assertFalse(mirror.cacheable((200, {'vary': bad_vary}, 10, False)), bad_vary)
+        _, dup_vary = mirror.header_lines(
+            b'HTTP/1.1 200 OK\r\nVary: Accept-Encoding\r\nVary: Cookie\r\nContent-Length: 5\r\n\r\n'
+        )
+        self.assertEqual(dup_vary['vary'], 'Accept-Encoding, Cookie')
+        self.assertFalse(mirror.cacheable((200, dup_vary, 5, False)))
+        # Maven release artifacts cache; Maven -SNAPSHOT and maven-metadata.xml never cache.
+        mvn_profiles = {'mvn': profile(PROFILES['rocky'] | {'name': 'mvn', 'upstreams': [
+            {'id': 'central', 'ecosystem': 'maven', 'base_url': 'https://repo.test/m2/'},
+        ]})}
+        req = Request('GET', '', {})
+        for cached_path in ('com/example/app/1.0.0/app-1.0.0.jar',
+                            'com/example/app/1.0.0/app-1.0.0.pom',
+                            'com/example/app/1.0.0/app-1.0.0.jar.sha1'):
+            dest = route('/mirror/mvn/central/' + cached_path, mvn_profiles)
+            self.assertIsNotNone(mirror.cache_key(req, dest, ca_identity='c' * 64), cached_path)
+        for uncached_path in ('com/example/app/1.0-SNAPSHOT/app-1.0-SNAPSHOT.jar',
+                              'com/example/app/1.0-SNAPSHOT/app-1.0-20261215.120000-1.jar',
+                              'com/example/app/maven-metadata.xml'):
+            dest = route('/mirror/mvn/central/' + uncached_path, mvn_profiles)
+            self.assertIsNone(mirror.cache_key(req, dest, ca_identity='c' * 64), uncached_path)
+        # Go immutable @v/{info,mod,zip} cache; @v/list, @latest, and sumdb/* do not.
+        go_profiles = {'gomod': profile(PROFILES['rocky'] | {'name': 'gomod', 'upstreams': [
+            {'id': 'proxy', 'ecosystem': 'go', 'base_url': 'https://proxy.test/',
+             'module_prefixes': ['golang.org/x/text'],
+             'sumdb': {'base_url': 'https://sumdb.test/'}},
+        ]})}
+        for cached_go in ('golang.org/x/text/@v/v0.14.0.info',
+                          'golang.org/x/text/@v/v0.14.0.mod',
+                          'golang.org/x/text/@v/v0.14.0.zip'):
+            dest = route('/mirror/gomod/proxy/' + cached_go, go_profiles)
+            self.assertIsNotNone(mirror.cache_key(req, dest), cached_go)
+        for uncached_go in ('golang.org/x/text/@v/list',
+                            'golang.org/x/text/@latest',
+                            'sumdb/sum.golang.org/latest',
+                            'sumdb/sum.golang.org/lookup/golang.org/x/text@v0.14.0'):
+            dest = route('/mirror/gomod/proxy/' + uncached_go, go_profiles)
+            self.assertIsNone(mirror.cache_key(req, dest), uncached_go)
+
+    def test_inspect_and_prune_respect_age_dry_run_locks_and_symlinks(self):
+        import fcntl
+        absent = Cache(self.directory / 'absent', capacity=1024, object_limit=512, entries=4, ttl=60)
+        empty = absent.inspect()
+        self.assertFalse(empty['exists'])
+        self.assertEqual((empty['live_count'], empty['total_bytes']), (0, 0))
+        self.assertFalse((self.directory / 'absent').exists())
+        self.assertEqual(absent.prune(dry_run=True)['removed_count'], 0)
+        self.assertFalse((self.directory / 'absent').exists())
+
+        cache = Cache(self.directory / 'managed', capacity=4096, object_limit=512, entries=8, ttl=3600)
+        k_old = ('p', 'r1', '', 'https://repo.test/old.rpm', '')
+        k_new = ('p', 'r1', '', 'https://repo.test/new.rpm', '')
+        k_exp = ('p', 'r1', '', 'https://repo.test/exp.rpm', '')
+        with cache.write(k_old, (200, {}, 4, False), ttl=3600) as w:
+            w.write(b'old!')
+        with cache.write(k_new, (200, {}, 4, False), ttl=3600) as w:
+            w.write(b'new!')
+        with cache.write(k_exp, (200, {}, 4, False), ttl=1) as w:
+            w.write(b'exp!')
+        entries_dir = cache.directory / 'entries'
+        old_obj = cache._entry_path(mirror_cache_key_id(k_old))
+        new_obj = cache._entry_path(mirror_cache_key_id(k_new))
+        exp_obj = cache._entry_path(mirror_cache_key_id(k_exp))
+        now = time.time() + 10
+        os.utime(old_obj, (now - 10 * 86400, now - 10 * 86400))
+        os.utime(new_obj, (now - 60, now - 60))
+        shard = old_obj.parent
+        dead_partial = shard / '.partial-1-dead'
+        dead_partial.write_bytes(b'dead')
+        live_partial = shard / '.partial-1-live'
+        live_fd = os.open(live_partial, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(live_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.write(live_fd, b'live')
+            info = cache.inspect(now=now)
+            self.assertTrue(info['exists'])
+            self.assertEqual(info['live_count'], 2)
+            self.assertEqual(info['expired_count'], 1)
+            self.assertEqual(info['partial_count'], 2)
+            self.assertEqual(info['total_bytes'], info['live_bytes'] + info['expired_bytes'] + info['partial_bytes'])
+
+            preview = cache.prune(older_than_seconds=5 * 86400, dry_run=True, now=now)
+            self.assertTrue(preview['dry_run'])
+            self.assertEqual(preview['removed_count'], 3)  # old_obj, exp_obj, dead_partial
+            self.assertEqual(preview['skipped_locked'], 1)
+            self.assertTrue(old_obj.exists() and exp_obj.exists() and dead_partial.exists() and live_partial.exists())
+
+            aged = cache.prune(older_than_seconds=5 * 86400, dry_run=False, now=now)
+            self.assertFalse(aged['dry_run'])
+            self.assertEqual(aged['removed_count'], 3)
+            self.assertEqual(aged['skipped_locked'], 1)
+            self.assertFalse(old_obj.exists())
+            self.assertFalse(exp_obj.exists())
+            self.assertFalse(dead_partial.exists())
+            self.assertTrue(new_obj.exists())
+            self.assertTrue(live_partial.exists())
+
+            # Busy .gc.lock raises BlockingIOError without unlinking remaining entries.
+            gc_fd = os.open(cache.directory / '.gc.lock', os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(gc_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    cache.prune(dry_run=False, now=now, lock_timeout=0.05)
+                self.assertTrue(new_obj.exists())
+            finally:
+                os.close(gc_fd)
+
+            # Full prune clears remaining live object while keeping locked partial and root dir.
+            cleared = cache.prune(dry_run=False, now=now)
+            self.assertEqual(cleared['removed_count'], 1)
+            self.assertEqual(cleared['skipped_locked'], 1)
+            self.assertFalse(new_obj.exists())
+            self.assertTrue(live_partial.exists())
+            self.assertTrue(cache.directory.is_dir())
+        finally:
+            os.close(live_fd)
+        final = cache.prune(dry_run=False, now=now)
+        self.assertEqual(final['removed_count'], 1)
+        self.assertFalse(live_partial.exists())
+        self.assertEqual(list(entries_dir.iterdir()), [])
+        self.assertTrue(cache.directory.is_dir())
+
+        # Symlinked cache root is refused on both inspect() and prune().
+        link = self.directory / 'symlinked'
+        link.symlink_to(cache.directory)
+        with self.assertRaises(OSError):
+            Cache(link).inspect()
+        with self.assertRaises(OSError):
+            Cache(link).prune(dry_run=True)
+
+
+def mirror_cache_key_id(key):
+    import mirror_cache
+    return mirror_cache._key_id(list(key))
 
 
 class ConfinedTransportTests(unittest.IsolatedAsyncioTestCase):

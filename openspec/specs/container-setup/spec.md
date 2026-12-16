@@ -108,7 +108,7 @@ Setup SHALL show selected settings, paths, service changes and required image ac
 - **AND** ordinary subsequent launches still require separate authorization for missing-image builds or refreshes
 
 ### Requirement: Protected complete installation
-Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/launcher.sh`) in a native installation outside writable workspace, worktree-parent and state trees, validating ownership, ancestors and overlaps without repairing permissions or importing credentials. With `<host_root>` active, state mounts SHALL stay inside the allowed OpenCode and shared directories and away from sandbox control and sibling-wrapper paths, while workspaces stay outside `<host_root>`. Setup and smoke SHALL ignore `HULL_SLATE_ENV_VARS` and `HULL_SLATE_READONLY_STATE`.
+Setup SHALL prepare all release files (including `launcher/core.sh` and `agent/launcher.sh`) on native storage outside writable mounts, validating ownership and overlaps without repair or credential import. With `<host_root>` active, workspaces stay outside `<host_root>`, while writable state mounts stay inside `<host_root>/hull-slate/` or its shared OpenCode directories, excluding `machine.json`, `preferences.json`, `shared/{mirrors,toolchains,acl,.agents}` and siblings. Setup and smoke SHALL ignore `HULL_SLATE_ENV_VARS` and `HULL_SLATE_READONLY_STATE`.
 
 #### Scenario: Checkout on a Windows mount
 - **WHEN** setup runs from a checkout on a permission-emulating Windows filesystem and the user selects a valid native installation
@@ -120,7 +120,7 @@ Setup SHALL prepare all required files (including `launcher/core.sh` and `agent/
 - **THEN** setup identifies the path and fails without modifying existing permissions or claiming completion
 
 #### Scenario: Host sandbox control and sibling paths stay isolated from state mounts
-- **WHEN** setup or a managed launch with `<host_root>` active selects a state directory that equals `<host_root>`, `<host_root>/hull-slate`, or `<host_root>/shared`, or overlaps `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, or another wrapper's subtree
+- **WHEN** setup or a managed launch with `<host_root>` active selects a writable state directory that equals `<host_root>`, `<host_root>/hull-slate`, or `<host_root>/shared`, or overlaps `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, `shared/acl/`, `shared/.agents`, or another wrapper's subtree
 - **THEN** validation fails before image preparation or container launch naming the conflicting path
 
 #### Scenario: Installed launcher core
@@ -159,7 +159,7 @@ Setup SHALL prepare the runtime image via `hull-slate.sh --hull-build` (for `bui
 - **AND** setup prepares the private profile library and reports authentication as not applicable
 
 ### Requirement: Persistent non-secret managed launch preferences
-Setup SHALL save versioned non-secret preferences (schema 3) and a managed launcher outside application-writable mounts, validated before use and preserving arguments, stdin, terminal and cwd. Direct invocation SHALL accept explicit modes; unset or empty effective mode selects OpenCode's provider default or setup guidance. Saved worktree scope applies only to session launches: host management commands (`--hull-toolchain`, `--hull-mirror`) reach the wrapper with unchanged arguments.
+Setup SHALL save versioned non-secret preferences outside writable mounts with a validated managed launcher preserving arguments, stdin, terminal, and cwd. Direct launches SHALL use explicit modes or OpenCode's provider default or setup guidance. Saved worktree scope SHALL apply only to sessions; host management commands (`--hull-toolchain`, `--hull-mirror`, `--hull-acl`, `--hull-netlog`, `--hull-cache`) SHALL pass through unchanged, supplying saved `runtime_dir` for netlog and cache.
 
 #### Scenario: New terminal and workspace
 - **WHEN** the user invokes the managed launcher in a new terminal from a separate workspace
@@ -208,6 +208,11 @@ Setup SHALL save versioned non-secret preferences (schema 3) and a managed launc
 #### Scenario: Mirror command with the saved worktree scope
 - **WHEN** setup saved the worktree scope and the operator invokes `--hull-mirror add` through the managed launcher
 - **THEN** the management command runs on the host and validates the import against the effective widened workspace and state mounts
+
+#### Scenario: Cache command with saved worktree scope and offline mode
+- **WHEN** setup saved worktree scope and a custom `runtime_dir` (even in offline mode) and the operator invokes `--hull-cache list` through the managed launcher
+- **THEN** `--hull-cache` reaches the wrapper as the first argument without prepending `--hull-git-worktree`
+- **AND** the saved `runtime_dir` is supplied so retained `netlog` storage is included in inspection and pruning
 
 ### Requirement: Credential-preserving authentication assistance
 In modes using provider authentication, setup SHALL offer the profile's API-key methods and SHALL NOT copy credentials, collect or persist API keys or tokens in setup preferences, or call a model. Authentication SHALL use the chosen installed sandbox and preserve its selected network and CA policies. Mirror and offline modes SHALL skip authentication assistance and report authentication as not applicable.
@@ -540,15 +545,25 @@ When restricted setup needs a new guard, the rootless compiler SHALL be able to 
 - **AND** the previously active release stays selected
 
 ### Requirement: Setup labels wrapper-owned directories on SELinux hosts
-When the verified engine reports SELinux enabled, guided setup SHALL list in its plan the wrapper's state directories and toolchain library that lack a container-accessible label. When applying the basic plan or after explicit advanced apply consent, it SHALL give them the shared container label and report each change as a persistent preparation effect. Setup SHALL also label its own disposable smoke workspace, and SHALL never label operator workspaces.
+When the verified engine reports SELinux enabled, guided setup SHALL list and (on basic apply or explicit advanced consent) label with `container_file_t:s0` any wrapper state directories, toolchain library, existing toolchain state directories, and existing guest cache roots (`~/.cache/hull/projects` and `~/.cache/hull/mirror`) lacking a container-accessible label, reporting each change. Setup SHALL label its disposable smoke workspace and SHALL never label operator workspaces.
 
 #### Scenario: Fresh setup on an SELinux host
 - **WHEN** the engine reports SELinux enabled and the state directories and toolchain library are in a home where confined containers cannot write or map files
 - **THEN** the setup plan lists those directories for container labeling
 - **AND** during apply setup labels them before the smoke check, the smoke session can write its configuration directory, and the preparation effects list each labeled directory
 
+#### Scenario: Existing toolchain state and guest project cache labeled on SELinux
+- **WHEN** the engine reports SELinux enabled and existing toolchain state directories or `${XDG_CACHE_HOME:-$HOME/.cache}/hull/projects` exist without a container-accessible label
+- **THEN** the setup plan lists those directories for shared container labeling
+- **AND** during apply setup gives them `container_file_t:s0` and reports each labeled directory in the preparation effects
+
+#### Scenario: Existing trusted mirror cache labeled on SELinux
+- **WHEN** the engine reports SELinux enabled and `${XDG_CACHE_HOME:-$HOME/.cache}/hull/mirror` exists without a container-accessible label
+- **THEN** the setup plan lists that directory for shared container labeling
+- **AND** during apply setup gives it `container_file_t:s0` and reports it in the preparation effects
+
 #### Scenario: Directories already usable by containers
-- **WHEN** a state directory or the toolchain library already has the shared container label or lies on a filesystem mounted with a fixed context
+- **WHEN** a state directory, toolchain library, toolchain state directory, guest project cache root, or trusted mirror cache root already has the shared container label or lies on a filesystem mounted with a fixed context
 - **THEN** setup neither lists nor relabels it
 
 #### Scenario: Engine without SELinux

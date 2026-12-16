@@ -36,6 +36,7 @@ SHARED_CODE = ('network/control.py', 'network/platform_check.py', 'network/agent
                'network/qualification_proxy.py', 'network/relay.py', 'network/mux.py', 'network/revisions.py',
                'network/mirror.py', 'network/mirror_policy.py', 'network/mirror_cache.py', 'network/mirror_metadata.py',
                'network/mirror_settings.py', 'network/hull-fetch', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py',
+               'setup/cache.py',
                'network/resolv.conf', 'network/bin/' + GUARD, 'network/bin/' + GUARD + '.sha256',
                'setup/toolchains.py', 'setup/family-paths.json', 'setup/engine.py', 'launcher/core.sh', 'launcher/macos/guest.py',
                'launcher/engine/Containerfile', 'launcher/engine/.containerignore', 'launcher/engine/cgroup.sh',

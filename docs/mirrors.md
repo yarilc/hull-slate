@@ -40,6 +40,16 @@ At launch, the launcher snapshots the active profiles (changes during a running 
 
 For the full profile JSON schema (including LAN `addresses` scopes, split `artifact_bases`, and Go `sumdb`), see [docs/setup.md](setup.md#dependency-mirror-profiles) and [docs/network-contract.md](network-contract.md).
 
+### Trusted cross-session mirror cache
+
+In `mirror` and `provider` modes, the trusted egress proxy caches complete, verified HTTP `200` immutable dependency artifacts across sessions, projects, and wrappers in `${XDG_CACHE_HOME:-~/.cache}/hull/mirror/` on native Linux guest storage (host shares such as `virtiofs`, `drvfs`, and `9p` are refused, and recreating a Podman Machine clears the cache cleanly):
+
+- **Proxy-only isolation:** `${XDG_CACHE_HOME:-~/.cache}/hull/mirror/` is private (`0700`) and bind-mounted exclusively into the egress proxy container at `/cache` (`nosuid,nodev,noexec`); neither the agent container nor any session container engine can access it.
+- **Bounds & concurrency:** single-file atomic entries with O(1) per-proxy memory, bounded by default to `2 GiB` total capacity, `128 MiB` per object, `4096` entries, and `7 days` maximum TTL, with non-blocking cross-process LRU eviction and dead-partial reclamation.
+- **Keying & cacheability:** entries are keyed by schema version, profile name, canonical policy revision hash, active CA bundle SHA-256, upstream URL, and `Accept` header, so entries fetched under one policy or CA bundle are never served under another. Upstream `Cache-Control` `max-age`/`s-maxage` values clamp the TTL (while `no-store`, `private`, `no-cache`, `must-revalidate`, zero, or malformed values skip caching); `Vary` is permitted only for `Accept-Encoding` and `Accept`. Mutable repository indexes (`repodata/*`, `maven-metadata.xml`, PyPI simple, npm packuments, Cargo `config.json`, Go `@v/list`/`@latest`/`sumdb/*`), Maven `-SNAPSHOT` paths, `Range`/conditional requests, and `/acl/...` web routes are never cached; immutable Go `@v/<version>.{info,mod,zip}` files and release RPM, Maven, PyPI, npm, and Cargo artifacts are eligible.
+- **Read-only state & qualification:** under `HULL_SLATE_READONLY_STATE=1`, the launcher never creates `~/.cache/hull/mirror/`; an existing valid cache is mounted read-only (`/cache:ro`) to serve warm hits without mutating disk, and an absent cache falls back to disposable per-session `/logs/cache`. Restricted qualification probes always use disposable `/logs/cache` and never read or write `~/.cache/hull/mirror/`.
+- **Inspection & manual pruning:** run `hull-slate --hull-cache list` to see live, expired, and partial mirror cache usage alongside project caches, scratch, and retained traffic logs; run `hull-slate --hull-cache prune --mirror` (optionally with `--older-than <days>` or `--dry-run`) to reclaim cached objects under `.gc.lock` without disrupting active proxy writes.
+
 ## Project Egress ACLs (`mirror` & `provider` Modes)
 
 Project ACLs grant a session read-only access to exact web locations, such as the raw files of one GitHub repository, without opening the network. Each ACL names an exact HTTPS host, an optional port and a path prefix; sessions read through it with bodyless `GET`/`HEAD` requests only.

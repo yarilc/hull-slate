@@ -38,6 +38,11 @@ GO_VERSION = re.compile(r'(?:[A-Za-z0-9._+~-]|![a-z])+')
 READ_HEADERS = frozenset(('accept', 'if-modified-since', 'if-none-match', 'range', 'if-range'))
 RESPONSE_HEADERS = frozenset(('cache-control', 'content-encoding', 'content-range', 'content-type',
                              'etag', 'last-modified', 'accept-ranges'))
+SAFE_VARY_HEADERS = frozenset(('accept-encoding', 'accept'))
+MAVEN_ARTIFACT_SUFFIXES = ('.jar', '.pom', '.module', '.aar', '.war', '.zip',
+                           '.sha1', '.sha256', '.sha512', '.md5', '.asc')
+CACHE_CONTROL_FORBIDDEN = frozenset(('no-store', 'private', 'no-cache', 'must-revalidate'))
+CACHE_CONTROL_TTL_DIRECTIVES = frozenset(('max-age', 's-maxage'))
 FRAMING_HEADERS = frozenset(('content-length', 'transfer-encoding', 'host', 'connection', 'upgrade'))
 LOCAL_AUTHORITY = '127.0.0.1:18081'
 REDIRECTS = frozenset((301, 302, 303, 307, 308))
@@ -85,7 +90,7 @@ def header_lines(data):
         if key in headers:
             if key in FRAMING_HEADERS or key == 'location':
                 raise Rejected('ambiguous-header-field')
-            if key == 'cache-control':
+            if key in ('cache-control', 'vary'):
                 headers[key] = headers[key] + ', ' + value.strip(' ')
             continue
         headers[key] = value.strip(' ')
@@ -497,22 +502,140 @@ def is_npm_tarball(destination):
             and '/-/' in destination.suffix and destination.suffix.endswith('.tgz'))
 
 
-def cache_key(request, destination):
+def is_rpm_artifact(destination):
+    return destination.upstream.get('ecosystem') == 'rpm' and destination.suffix.endswith('.rpm')
+
+
+def is_maven_release_artifact(destination):
+    if destination.upstream.get('ecosystem') != 'maven':
+        return False
+    parts = destination.suffix.split('/')
+    if len(parts) < 4 or MAVEN_INDEX.fullmatch(parts[-1]):
+        return False
+    if any(part.endswith('-SNAPSHOT') for part in parts) or '-SNAPSHOT' in parts[-1]:
+        return False
+    return parts[-1].endswith(MAVEN_ARTIFACT_SUFFIXES)
+
+
+def is_go_immutable_artifact(destination):
+    if destination.upstream.get('ecosystem') != 'go' or destination.upstream.get('sumdb_origin'):
+        return False
+    parts = destination.suffix.split('/')
+    return len(parts) >= 3 and parts[-2] == '@v' and parts[-1].endswith(('.info', '.mod', '.zip'))
+
+
+def cache_key(request, destination, *, ca_identity=''):
     if destination.upstream.get('ecosystem') == 'web':
         return None
-    artifact = (destination.upstream.get('artifact') or is_npm_tarball(destination)
-                or destination.suffix.endswith(('.rpm', '.jar', '.zip', '.whl')))
+    artifact = (destination.upstream.get('artifact')
+                or is_npm_tarball(destination)
+                or is_rpm_artifact(destination)
+                or is_maven_release_artifact(destination)
+                or is_go_immutable_artifact(destination))
     if (request.method != 'GET' or not artifact
             or any(key != 'accept' for key in request.headers)):
         return None
-    return destination.profile, destination.revision, destination.url, request.headers.get('accept', '')
+    return destination.profile, destination.revision, ca_identity, destination.url, request.headers.get('accept', '')
+
+
+def _parse_cache_control(value):
+    directives = []
+    current = []
+    in_quotes = False
+    escaped = False
+    for char in value:
+        if escaped:
+            current.append(char)
+            escaped = False
+            continue
+        if in_quotes:
+            if char == '\\':
+                escaped = True
+                current.append(char)
+            elif char == '"':
+                in_quotes = False
+                current.append(char)
+            else:
+                current.append(char)
+            continue
+        if char == '"':
+            in_quotes = True
+            current.append(char)
+        elif char == ',':
+            part = ''.join(current).strip()
+            if part:
+                directives.append(part)
+            current = []
+        else:
+            current.append(char)
+    if in_quotes or escaped:
+        return None
+    tail = ''.join(current).strip()
+    if tail:
+        directives.append(tail)
+    parsed = []
+    for item in directives:
+        name, sep, raw = item.partition('=')
+        name = name.strip().lower()
+        if not name or not TOKEN.fullmatch(name):
+            return None
+        if not sep:
+            parsed.append((name, False, None))
+            continue
+        raw = raw.strip()
+        if not raw:
+            return None
+        if raw.startswith('"'):
+            if len(raw) < 2 or not raw.endswith('"'):
+                return None
+            unquoted = []
+            escape = False
+            for char in raw[1:-1]:
+                if escape:
+                    unquoted.append(char)
+                    escape = False
+                elif char == '\\':
+                    escape = True
+                else:
+                    unquoted.append(char)
+            if escape:
+                return None
+            parsed.append((name, True, ''.join(unquoted)))
+        else:
+            if any(char in raw for char in ('"', ' ', '\t')):
+                return None
+            parsed.append((name, True, raw))
+    return parsed
+
+
+def cache_ttl(response, default_ttl):
+    status, headers, length, chunked = response
+    if status != 200 or length is None or chunked or default_ttl <= 0:
+        return None
+    if 'vary' in headers:
+        tokens = [part.strip().lower() for part in headers['vary'].split(',')]
+        if not tokens or any(not token or token not in SAFE_VARY_HEADERS for token in tokens):
+            return None
+    effective = default_ttl
+    if 'cache-control' in headers:
+        directives = _parse_cache_control(headers['cache-control'])
+        if directives is None:
+            return None
+        for name, has_value, value in directives:
+            if name in CACHE_CONTROL_FORBIDDEN:
+                return None
+            if name in CACHE_CONTROL_TTL_DIRECTIVES:
+                if not has_value or value is None or not NUMBER.fullmatch(value):
+                    return None
+                seconds = int(value)
+                if seconds <= 0:
+                    return None
+                effective = min(effective, seconds)
+    return effective
 
 
 def cacheable(response):
-    status, headers, length, _ = response
-    directives = {part.strip().split('=', 1)[0].lower() for part in headers.get('cache-control', '').split(',')}
-    return (status == 200 and length is not None and not headers.get('vary')
-            and not directives & {'no-store', 'private', 'no-cache', 'max-age', 's-maxage'})
+    return cache_ttl(response, 1) is not None
 
 
 def redirect_route(destination, location):
@@ -603,9 +726,10 @@ MAX_CONCURRENT_REWRITES = 8
 
 
 class Client:
-    def __init__(self, ca_bundle=None, resolver=resolved_addresses):
+    def __init__(self, ca_bundle=None, resolver=resolved_addresses, *, ca_identity=''):
         self.context = ssl.create_default_context(cafile=ca_bundle)
         self.resolver = resolver
+        self.ca_identity = ca_identity
         self.pending = set()
         self.rewrite_limit = asyncio.Semaphore(MAX_CONCURRENT_REWRITES)
 
@@ -736,7 +860,7 @@ class Client:
                     (ecosystem == 'cargo' and destination.suffix == 'config.json')))
         if metadata and 'range' in request.headers:
             raise Rejected('mirror-index-range-denied')
-        key = cache_key(request, destination) if cache is not None else None
+        key = cache_key(request, destination, ca_identity=self.ca_identity) if cache is not None else None
         if key is not None:
             with cache.read(key) as hit:
                 if hit is not None:
@@ -758,11 +882,13 @@ class Client:
                     raise Rejected('mirror-index-too-large')
                 await sink(response_head((200, headers, len(data), False)))
                 await sink(data)
-            elif key is None or not cacheable(response):
-                await forward_response(request, reader, sink, response)
             else:
-                with cache.write(key, response) as handle:
-                    await forward_response(request, reader, sink, response, handle)
+                ttl = cache_ttl(response, cache.ttl) if (key is not None and cache is not None) else None
+                if ttl is None:
+                    await forward_response(request, reader, sink, response)
+                else:
+                    with cache.write(key, response, ttl=ttl) as handle:
+                        await forward_response(request, reader, sink, response, handle)
 
 
 def rewrite_index(data, headers, destination):

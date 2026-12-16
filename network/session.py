@@ -121,6 +121,10 @@ def control_command(installation, operation, args, *extra):
         command += ['--policy', args.policy, '--profile', args.profile]
     if args.ca_bundle:
         command += ['--ca-bundle', args.ca_bundle]
+    if getattr(args, 'mirror_cache', ''):
+        command += ['--mirror-cache', args.mirror_cache]
+    if getattr(args, 'mirror_cache_readonly', False):
+        command += ['--mirror-cache-readonly']
     return command + list(extra)
 
 
@@ -151,9 +155,30 @@ def offline_fixture_state(phase, writable):
     home = phase / 'home'
     state = [phase / 'state'] if phase.name == 'isolated' else [
         home / name for name in (PROFILE.config_home, *PROFILE.shared_dirs)]
-    if writable != [str(path) for path in (phase / 'project', *state)]:
+    expected_prefix = [str(path) for path in (phase / 'project', *state)]
+    if len(writable) < len(expected_prefix) or writable[:len(expected_prefix)] != expected_prefix:
         die('offline qualification state must belong to the current fixture')
-    for directory in state:
+    extra = writable[len(expected_prefix):]
+    if len(set(extra)) != len(extra):
+        die('offline qualification state must not contain duplicate guest paths')
+    cache_root = home / '.cache' / 'hull' / 'projects'
+    scratch_root = home / '.local' / 'state' / 'hull' / 'scratch'
+    guest_dirs = []
+    for raw in extra:
+        candidate = Path(raw)
+        if not ((candidate != cache_root and cache_root in candidate.parents)
+                or (candidate != scratch_root and scratch_root in candidate.parents)):
+            die('offline qualification state must belong to the current fixture')
+        if trusted_path(candidate, directory=True) != candidate:
+            die('offline qualification state must use canonical scratch paths')
+        current = candidate
+        while current != home:
+            info = current.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                die('offline qualification state must contain only fresh private directories')
+            current = current.parent
+        guest_dirs.append(candidate)
+    for directory in (*state, *guest_dirs):
         if trusted_path(directory, directory=True) != directory:
             die('offline qualification state must use canonical scratch paths')
         for path in (directory, *directory.rglob('*')):
@@ -387,6 +412,13 @@ def start(args):
     elif process == 'none':
         note('proxy process budget not enforced: ' + agent_budgets.cgroup_reason('pids', manager) + '; '
              + agent_budgets.fallback_reason(kernel))
+    cache_mounts = []
+    if not args.probe and args.mirror_cache:
+        cache_mode = 'ro' if args.mirror_cache_readonly else 'rw'
+        cache_mounts += ['--volume', f'{args.mirror_cache}:/cache:{cache_mode},nosuid,nodev,noexec',
+                         '--env', 'EGRESS_MIRROR_CACHE=/cache']
+        if args.mirror_cache_readonly:
+            cache_mounts += ['--env', 'EGRESS_MIRROR_CACHE_RO=1']
     (session / 'proxy.pending').touch()
     with open(session / 'proxy.stdout', 'w') as output:
         run(['podman', 'create', '--name', PROFILE.state_name + '-' + token,
@@ -402,6 +434,7 @@ def start(args):
              '--volume', f'{session}/logs:/logs:rw',
              '--env', 'EGRESS_PROFILE=' + args.profile, '--env', 'EGRESS_SESSION=' + token,
              '--env', 'EGRESS_MODE=' + args.mode,
+             *cache_mounts,
              *fixture, *entry, args.proxy_image, *command], stdout=output)
     proxy_id = read(session / 'proxy.stdout')
     if not IDENTITY.fullmatch(proxy_id):
@@ -632,6 +665,8 @@ def parser():
         command.add_argument('--proxy-image', default='')
         command.add_argument('--runtime', default='')
         command.add_argument('--ca-bundle', default='')
+        command.add_argument('--mirror-cache', default='')
+        command.add_argument('--mirror-cache-readonly', action='store_true')
 
     def probe(command):
         command.add_argument('--probe', action='store_true')
@@ -683,6 +718,13 @@ def validate(args):
         die('invalid fixed qualification input')
     if getattr(args, 'tls', False) and not args.probe:
         die('controlled TLS fixtures require the fixed qualification probe')
+    if getattr(args, 'mirror_cache_readonly', False) and not getattr(args, 'mirror_cache', ''):
+        die('read-only mirror cache requires --mirror-cache')
+    if getattr(args, 'mirror_cache', ''):
+        if getattr(args, 'probe', False):
+            die('qualification probes must not mount the persistent mirror cache')
+        if getattr(args, 'mode', None) not in ('mirror', 'provider'):
+            die('trusted mirror cache requires mirror or provider mode')
 
 
 def main(argv=None):

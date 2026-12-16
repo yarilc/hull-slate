@@ -1,0 +1,48 @@
+Usage: <wrapper> --hull-cache <command> [options...]
+
+Inspect disk usage and manually prune Hull-managed native Linux guest storage
+without affecting live sessions or Podman images, layers, or builder cache.
+Must be the first argument; run from a project directory when using --project.
+
+Managed guest locations (native Linux storage only; host shares refused):
+  projects: ${XDG_CACHE_HOME:-~/.cache}/hull/projects/   project- and state-scoped caches
+  mirror:   ${XDG_CACHE_HOME:-~/.cache}/hull/mirror/     trusted cross-session mirror cache
+  scratch:  ${XDG_STATE_HOME:-~/.local/state}/hull/scratch/  per-session scratch
+  netlog:   egress runtime directory (FIXTURE_AGENT_NETWORK_RUNTIME_DIR, netlog/)  retained traffic logs
+
+Commands:
+  list [--json]       show read-only disk usage across all four buckets, marking
+                      the current project, live sessions, and orphaned caches
+  prune <targets...> [options]
+                      manually reclaim selected guest storage (requires at least
+                      one target flag or --older-than <days>)
+  help                show this help (as the only argument)
+
+Prune targets (combinable; bare prune fails closed):
+  --project           prune inactive cache scopes of the current project
+                      (also scopes --netlog to the current project when combined
+                      without --all-projects)
+  --all-projects      prune inactive cache scopes of all cached projects
+  --orphaned          prune inactive project caches whose recorded workspace path
+                      no longer exists (caches on unmounted volumes appear orphaned)
+  --mirror            prune cached objects and unlocked partials in hull/mirror
+  --scratch           reclaim dead same-namespace orphaned scratch directories
+  --netlog            prune retained traffic logs (preserves active/ pointers)
+  --all               equivalent to --all-projects --mirror --scratch --netlog
+                      (cannot be combined with --project, --all-projects, --orphaned)
+
+Prune options:
+  --older-than <days> limit projects, mirror, and netlog pruning to items older
+                      than <days> whole days (>= 1); defaults to --all-projects alone
+  --dry-run           preview eligible removals and reclaimed bytes without deleting
+  --json              print machine-readable JSON output
+
+Examples:
+  <wrapper> --hull-cache list
+  <wrapper> --hull-cache list --json
+  <wrapper> --hull-cache prune --project --dry-run
+  <wrapper> --hull-cache prune --orphaned --scratch
+  <wrapper> --hull-cache prune --older-than 30
+  <wrapper> --hull-cache prune --all --dry-run
+
+See docs/security.md for the four-class storage model and guest storage hygiene.

@@ -7,6 +7,8 @@
 # docs/launcher-contract.md for the contract.
 agent_file=$1
 shift
+AGENT_CACHE_DIRS=()
+AGENT_SCRATCH_DIRS=()
 # shellcheck source=/dev/null
 source "$agent_file"
 P=$AGENT_ENV_PREFIX
@@ -15,7 +17,7 @@ P=$AGENT_ENV_PREFIX
 for core_suffix in NETWORK NETWORK_PROFILE NETWORK_POLICY NETWORK_RUNTIME_DIR EGRESS_IMAGE IMAGE \
     STATE_DIR PODMAN TRUST_HOST_CA CA_BUNDLE MAINTENANCE QUALIFICATION_INPUT \
     MEMORY_LIMIT CPU_LIMIT PIDS_LIMIT RUN_TIMEOUT TOOLCHAINS TOOLCHAINS_DIR ENV_VARS READONLY_STATE \
-    ALLOW_UNSAFE_WORKSPACE ENGINE_IMAGE; do
+    AGENTS_DIR ALLOW_UNSAFE_WORKSPACE ENGINE_IMAGE; do
     core_name=${P}_$core_suffix
     if [[ -v $core_name ]]; then
         printf -v "cfg_$core_suffix" '%s' "${!core_name}"
@@ -107,6 +109,7 @@ core_arguments() {
             --hull-mirror) print_help mirror; exit 0 ;;
             --hull-acl) print_help acl; exit 0 ;;
             --hull-netlog) print_help netlog; exit 0 ;;
+            --hull-cache) print_help cache; exit 0 ;;
         esac
     fi
     for arg in "$@"; do
@@ -138,6 +141,10 @@ core_arguments() {
         command -v python3 >/dev/null || die 'host Python 3 is required for the traffic log'
         exec python3 -I "$wrapper_dir/setup/netlog.py" show "${@:2}"
     fi
+    if [[ "${1:-}" == --hull-cache ]]; then
+        command -v python3 >/dev/null || die 'host Python 3 is required for cache management'
+        exec python3 -I "$wrapper_dir/setup/cache.py" "${@:2}"
+    fi
     for arg in "$@"; do
         if [[ "$arg" == --hull-qualify ]]; then
             [[ $# == 1 ]] || die '--hull-qualify must be used alone'
@@ -167,6 +174,7 @@ core_arguments() {
             --hull-mirror) die '--hull-mirror must be the first argument' ;;
             --hull-acl) die '--hull-acl must be the first argument' ;;
             --hull-netlog) die '--hull-netlog must be the first argument' ;;
+            --hull-cache) die '--hull-cache must be the first argument' ;;
             *) args+=("$arg") ;;
         esac
     done
@@ -318,6 +326,20 @@ core_settings() {
 }
 
 # Phase 3: workspace refusal, host tools and state overlap.
+validate_host_sandbox_dir() {
+    if [[ -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
+        [[ "$WRAPPER_HOST_SANDBOX_DIR" == /* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *:* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\n'* \
+            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\r'* ]] \
+            || die "invalid WRAPPER_HOST_SANDBOX_DIR: $WRAPPER_HOST_SANDBOX_DIR"
+    fi
+}
+
+agents_dir_enabled=0
+agents_dir_source=''
+agents_dir_mount=()
+
 core_workspace() {
     # The build-only operation mounts no workspace: no refusal applies (U16).
     ((build_only)) || core_workspace_refusal
@@ -334,6 +356,34 @@ core_workspace() {
         state_physical=$(readlink -m -- "$cfg_STATE_DIR")
         [[ "$state_physical/" != "$workspace_mount/"* && "$workspace_mount/" != "$state_physical/"* ]] \
             || die "${P}_STATE_DIR must not overlap the workspace: $cfg_STATE_DIR"
+    fi
+    # Centralized read-only global skills opt-in (storage-classes): validate early
+    # before any engine query and never auto-create the directory.
+    agents_dir_enabled=0
+    agents_dir_source=''
+    agents_dir_mount=()
+    if ((build_only == 0)) && [[ "${cfg_AGENTS_DIR:-}" == 1 ]]; then
+        local raw_agents_dir drvfs_root
+        validate_host_sandbox_dir
+        if [[ -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
+            raw_agents_dir=$WRAPPER_HOST_SANDBOX_DIR/shared/.agents
+        else
+            raw_agents_dir=$HOME/.agents
+        fi
+        if [[ "${WRAPPER_HOST_SANDBOX_DRVFS:-}" == 1 && -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
+            drvfs_root=${WRAPPER_HOST_SANDBOX_DIR%/}
+            [[ ! -L "$drvfs_root" && ! -L "$drvfs_root/shared" && ! -L "$raw_agents_dir" ]] \
+                || die "${P}_AGENTS_DIR=1 directory must not use a symbolic link inside the Windows sandbox root: $raw_agents_dir"
+        fi
+        [[ -e "$raw_agents_dir" ]] \
+            || die "${P}_AGENTS_DIR=1 requires an existing directory: $raw_agents_dir"
+        [[ -d "$raw_agents_dir" && -r "$raw_agents_dir" && -x "$raw_agents_dir" ]] \
+            || die "${P}_AGENTS_DIR=1 directory is not accessible: $raw_agents_dir"
+        agents_dir_source=$(cd -- "$raw_agents_dir" && pwd -P) \
+            || die "${P}_AGENTS_DIR=1 directory is not accessible: $raw_agents_dir"
+        [[ "$agents_dir_source" == /* && "$agents_dir_source" != *[:$'\n'$'\r']* ]] \
+            || die "${P}_AGENTS_DIR=1 path must be absolute and contain no colon, CR or LF: $agents_dir_source"
+        agents_dir_enabled=1
     fi
 }
 
@@ -613,68 +663,719 @@ require_container_label() {
     printf -v command 'chcon -R -t %s -l s0 -- %q' "$CONTAINER_FILE_TYPE" "$path"
     die "$kind has no container label on this SELinux host: $path; $setup_step, or $label_step: $command$extra"
 }
-core_state() {
-    image="${cfg_IMAGE:-$AGENT_IMAGE:latest}"
-    state_dir="${cfg_STATE_DIR:-}"
-    if [[ -n "${WRAPPER_HOST_SANDBOX_DIR:-}" ]]; then
-        [[ "$WRAPPER_HOST_SANDBOX_DIR" == /* \
-            && "$WRAPPER_HOST_SANDBOX_DIR" != *:* \
-            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\n'* \
-            && "$WRAPPER_HOST_SANDBOX_DIR" != *$'\r'* ]] \
-            || die "invalid WRAPPER_HOST_SANDBOX_DIR: $WRAPPER_HOST_SANDBOX_DIR"
+# This launcher as <pid>-<start time>[-<pidns>]: unique while it runs, never reused after.
+launcher_identity() {
+    local stat fields pidns=''
+    { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
+    read -r -a fields <<<"${stat##*) }"
+    [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+    pidns=$(readlink "/proc/$1/ns/pid" 2>/dev/null || true)
+    if [[ "$pidns" =~ ^pid:\[([0-9]+)\]$ ]]; then
+        printf '%s-%s-%s' "$1" "${fields[19]}" "${BASH_REMATCH[1]}"
+    else
+        printf '%s-%s' "$1" "${fields[19]}"
     fi
+}
 
-    path_fstype() {
-        local probe=$1
-        while [[ -n "$probe" && "$probe" != / && ! -e "$probe" ]]; do
-            probe=${probe%/*}
-            [[ -n "$probe" ]] || probe=/
-        done
-        command -v findmnt >/dev/null || return 1
-        findmnt -n -o FSTYPE -T "$probe" 2>/dev/null
-    }
+path_fstype() {
+    local probe=$1
+    while [[ -n "$probe" && "$probe" != / && ! -e "$probe" ]]; do
+        probe=${probe%/*}
+        [[ -n "$probe" ]] || probe=/
+    done
+    command -v findmnt >/dev/null || return 1
+    findmnt -n -o FSTYPE -T "$probe" 2>/dev/null
+}
 
-    # Admit Windows drvfs/9p paths ONLY when the Windows entry verified user-only
-    # NTFS ACLs and non-reparse-point safety (WRAPPER_HOST_SANDBOX_DRVFS=1), the
-    # path stays strictly inside WRAPPER_HOST_SANDBOX_DIR with no symlinks from
-    # that root downward, and findmnt confirms drvfs or 9p.
-    is_verified_drvfs_path() {
-        local raw=$1 root=${WRAPPER_HOST_SANDBOX_DIR:-} resolved_root resolved_path
-        local raw_root lower_raw lower_raw_root lower_root lower_path tail check part fstype
-        local -a parts=()
-        [[ "${WRAPPER_HOST_SANDBOX_DRVFS:-}" == 1 && "$root" == /* ]] || return 1
-        [[ ! -L "$root" && ! -L "$raw" ]] || return 1
-        raw_root=${root%/}
-        lower_raw=$raw
-        lower_raw_root=$raw_root
-        if [[ "$lower_raw_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_raw" =~ ^/mnt/[A-Za-z](/|$) ]]; then
-            lower_raw=${lower_raw,,}
-            lower_raw_root=${lower_raw_root,,}
+path_mount_options() {
+    local probe=$1
+    while [[ -n "$probe" && "$probe" != / && ! -e "$probe" ]]; do
+        probe=${probe%/*}
+        [[ -n "$probe" ]] || probe=/
+    done
+    command -v findmnt >/dev/null || return 1
+    findmnt -n -o OPTIONS -T "$probe" 2>/dev/null
+}
+
+# Read one UTF-8 metadata line from a regular non-symlink file <= 4096 bytes.
+read_git_meta_line() {
+    local _gm_file=$1 _gm_out=$2 _gm_size _gm_line=''
+    [[ -f "$_gm_file" && ! -L "$_gm_file" ]] || return 1
+    _gm_size=$(stat -c '%s' -- "$_gm_file" 2>/dev/null) || return 1
+    ((_gm_size <= 4096)) || return 1
+    IFS= read -r _gm_line <"$_gm_file" || [[ -n "$_gm_line" ]] || return 1
+    _gm_line=${_gm_line#"${_gm_line%%[![:space:]]*}"}
+    _gm_line=${_gm_line%"${_gm_line##*[![:space:]]}"}
+    printf -v "$_gm_out" '%s' "$_gm_line"
+}
+
+# Canonical project path matching setup/acl.py:project_path() without executing git.
+# A linked Git worktree resolves to its main repository only when the admin
+# directory points back to the worktree's .git file and lies under <common>/worktrees.
+canonical_project_path() {
+    local dir=$1 top marker line admin back common marker_phys back_phys main_root rel=''
+    dir=$(readlink -f -- "$dir") || return 1
+    top=$dir
+    while :; do
+        marker=$top/.git
+        if [[ ! -L "$marker" && -e "$marker" ]]; then
+            if [[ -d "$marker" ]]; then
+                printf '%s' "$dir"
+                return 0
+            fi
+            if read_git_meta_line "$marker" line && [[ "$line" == 'gitdir: '* ]]; then
+                admin=${line#'gitdir: '}
+                [[ "$admin" == /* ]] || admin=$top/$admin
+                if admin=$(readlink -f -- "$admin" 2>/dev/null) \
+                    && read_git_meta_line "$admin/gitdir" back \
+                    && read_git_meta_line "$admin/commondir" common; then
+                    [[ "$common" == /* ]] || common=$admin/$common
+                    [[ "$back" == /* ]] || back=$admin/$back
+                    if common=$(readlink -f -- "$common" 2>/dev/null) \
+                        && marker_phys=$(readlink -f -- "$marker" 2>/dev/null) \
+                        && back_phys=$(readlink -f -- "$back" 2>/dev/null) \
+                        && [[ "$back_phys" == "$marker_phys" \
+                              && "${common##*/}" == '.git' \
+                              && "${admin%/*}" == "$common/worktrees" ]]; then
+                        main_root=${common%/.git}
+                        [[ -n "$main_root" ]] || main_root=/
+                        if [[ "$dir" == "$top" ]]; then
+                            printf '%s' "$main_root"
+                        else
+                            rel=${dir#"$top/"}
+                            printf '%s/%s' "${main_root%/}" "$rel"
+                        fi
+                        return 0
+                    fi
+                fi
+            fi
+            printf '%s' "$dir"
+            return 0
         fi
-        [[ "$lower_raw" == "$lower_raw_root" || "$lower_raw" == "$lower_raw_root/"* ]] || return 1
-        resolved_root=$(readlink -m -- "$root") || return 1
-        resolved_path=$(readlink -m -- "$raw") || return 1
-        lower_root=${resolved_root%/}
-        lower_path=$resolved_path
-        if [[ "$lower_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_path" =~ ^/mnt/[A-Za-z](/|$) ]]; then
-            lower_root=${lower_root,,}
-            lower_path=${lower_path,,}
+        [[ "$top" != / ]] || break
+        top=${top%/*}
+        [[ -n "$top" ]] || top=/
+    done
+    printf '%s' "$dir"
+}
+
+require_native_guest_path() {
+    local path=$1 label=$2 physical fstype state
+    [[ "$path" == /* && "$path" != *[:,$'\n'$'\r']* ]] \
+        || die "$label must be an absolute path without forbidden delimiter characters: $path"
+    physical=$(readlink -m -- "$path")
+    if [[ -n "${workspace_mount:-}" ]]; then
+        [[ "$physical/" != "$workspace_mount/"* && "$workspace_mount/" != "$physical/"* ]] \
+            || die "$label must not overlap the workspace: $path"
+    fi
+    if [[ -n "${script_dir:-}" ]]; then
+        [[ "$physical/" != "$script_dir/"* && "$script_dir/" != "$physical/"* ]] \
+            || die "$label must not overlap the installation: $path"
+    fi
+    for state in "${writable_state[@]}"; do
+        [[ -z "$state" ]] && continue
+        [[ "$physical/" != "$state/"* && "$state/" != "$physical/"* ]] \
+            || die "$label must not overlap persistent state: $path"
+    done
+    fstype=$(path_fstype "$path" || true)
+    case "$fstype" in
+        virtiofs|drvfs|9p|vboxsf|fuse.osxfs)
+            die "$label must reside on native Linux guest storage, not host share ($fstype): $path" ;;
+    esac
+}
+
+private_native_directory() {
+    local path=$1 label=$2 mode
+    [[ ! -L "$path" ]] || die "$label must not be a symbolic link: $path"
+    [[ -d "$path" && -r "$path" && -w "$path" && -x "$path" ]] \
+        || die "$label is not accessible: $path"
+    [[ $(stat -c '%u' -- "$path") == "$caller_uid" ]] \
+        || die "$label must belong to the calling user: $path"
+    mode=$(stat -c '%a' -- "$path")
+    (( (8#$mode & 077) == 0 )) \
+        || die "$label must be private: $path (chmod 700; use native Linux storage that enforces Unix permissions)"
+}
+
+ensure_guest_dir_chain() {
+    local base=$1 label=$2 selinux_leaf=$3 current part created
+    shift 3
+    [[ ! -L "$base" ]] || die "$label base must not be a symbolic link: $base"
+    if [[ ! -e "$base" ]]; then
+        (umask 077; mkdir -p -- "$base") 2>/dev/null \
+            || die "cannot create $label base directory: $base"
+    fi
+    [[ -d "$base" && -x "$base" ]] || die "$label base is not an accessible directory: $base"
+    current=${base%/}
+    for part in "$@"; do
+        current=$current/$part
+        created=0
+        [[ ! -L "$current" ]] || die "$label must not contain a symbolic link: $current"
+        if [[ ! -e "$current" ]]; then
+            (umask 077; mkdir -- "$current") 2>/dev/null \
+                || die "cannot create $label directory: $current"
+            created=1
         fi
-        [[ "$lower_path" == "$lower_root" || "$lower_path" == "$lower_root/"* ]] || return 1
-        tail=${raw:${#raw_root}}
-        tail=${tail#/}
-        check=$raw_root
+        private_native_directory "$current" "$label"
+    done
+    if ((selinux_leaf && container_labels)); then
+        if ((created)); then
+            label_new_directory "$current"
+        else
+            require_container_label "$current" "$label"
+        fi
+    fi
+}
+
+# Reclaim per-session guest scratch directories whose launcher no longer runs.
+scratch_reconcile() {
+    local root=$1 entry owner owner_file self_ns='' owner_pid owner_ns live now mtime
+    [[ -d "$root" && ! -L "$root" ]] || return 0
+    self_ns=$(readlink /proc/self/ns/pid 2>/dev/null || true)
+    [[ "$self_ns" =~ ^pid:\[([0-9]+)\]$ ]] && self_ns=${BASH_REMATCH[1]} || self_ns=''
+    now=$(date +%s 2>/dev/null || printf '0')
+    for entry in "$root"/session.*; do
+        [[ -e "$entry" && -d "$entry" && ! -L "$entry" ]] || continue
+        owner_file=$entry/owner
+        if [[ -f "$owner_file" && ! -L "$owner_file" ]]; then
+            IFS= read -r owner <"$owner_file" 2>/dev/null || owner=''
+            owner_ns=''
+            if [[ "$owner" =~ ^([0-9]+)-[0-9]+-([0-9]+)$ ]]; then
+                owner_pid=${BASH_REMATCH[1]}
+                owner_ns=${BASH_REMATCH[2]}
+                # Never remove scratch owned by a launcher in another PID namespace.
+                [[ -z "$self_ns" || "$owner_ns" == "$self_ns" ]] || continue
+            elif [[ "$owner" =~ ^([0-9]+)-[0-9]+$ ]]; then
+                owner_pid=${BASH_REMATCH[1]}
+            else
+                continue
+            fi
+            live=$(launcher_identity "$owner_pid" || true)
+            if [[ -n "$owner_ns" ]]; then
+                [[ "$live" != "$owner" ]] || continue
+            else
+                [[ "$live" != "$owner" && "$live" != "$owner-"* ]] || continue
+            fi
+            rm -rf -- "$entry" 2>/dev/null || true
+        elif [[ ! -L "$owner_file" ]]; then
+            mtime=$(stat -c '%Y' -- "$entry" 2>/dev/null || printf '%s' "$now")
+            if [[ "$now" =~ ^[0-9]+$ && "$mtime" =~ ^[0-9]+$ ]] && ((now - mtime > 60)); then
+                rm -rf -- "$entry" 2>/dev/null || true
+            fi
+        fi
+    done
+}
+
+# Admit Windows drvfs/9p paths ONLY when the Windows entry verified user-only
+# NTFS ACLs and non-reparse-point safety (WRAPPER_HOST_SANDBOX_DRVFS=1), the
+# path stays strictly inside WRAPPER_HOST_SANDBOX_DIR with no symlinks from
+# that root downward, and findmnt confirms drvfs or 9p.
+is_verified_drvfs_path() {
+    local raw=$1 root=${WRAPPER_HOST_SANDBOX_DIR:-} resolved_root resolved_path
+    local raw_root lower_raw lower_raw_root lower_root lower_path tail check part fstype
+    local -a parts=()
+    [[ "${WRAPPER_HOST_SANDBOX_DRVFS:-}" == 1 && "$root" == /* ]] || return 1
+    [[ ! -L "$root" && ! -L "$raw" ]] || return 1
+    raw_root=${root%/}
+    lower_raw=$raw
+    lower_raw_root=$raw_root
+    if [[ "$lower_raw_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_raw" =~ ^/mnt/[A-Za-z](/|$) ]]; then
+        lower_raw=${lower_raw,,}
+        lower_raw_root=${lower_raw_root,,}
+    fi
+    [[ "$lower_raw" == "$lower_raw_root" || "$lower_raw" == "$lower_raw_root/"* ]] || return 1
+    resolved_root=$(readlink -m -- "$root") || return 1
+    resolved_path=$(readlink -m -- "$raw") || return 1
+    lower_root=${resolved_root%/}
+    lower_path=$resolved_path
+    if [[ "$lower_root" =~ ^/mnt/[A-Za-z](/|$) && "$lower_path" =~ ^/mnt/[A-Za-z](/|$) ]]; then
+        lower_root=${lower_root,,}
+        lower_path=${lower_path,,}
+    fi
+    [[ "$lower_path" == "$lower_root" || "$lower_path" == "$lower_root/"* ]] || return 1
+    tail=${raw:${#raw_root}}
+    tail=${tail#/}
+    check=$raw_root
+    IFS='/' read -r -a parts <<< "$tail"
+    for part in "${parts[@]}"; do
+        [[ -n "$part" ]] || continue
+        check="$check/$part"
+        [[ ! -L "$check" ]] || return 1
+    done
+    fstype=$(path_fstype "$resolved_root") || return 1
+    [[ "$fstype" == drvfs || "$fstype" == 9p ]] || return 1
+    fstype=$(path_fstype "$resolved_path") || return 1
+    [[ "$fstype" == drvfs || "$fstype" == 9p ]]
+}
+
+validate_home_relative_path() {
+    local rel=$1 label=$2 part
+    local -a parts=()
+    [[ -n "$rel" && "$rel" != /* && "$rel" != */ && "$rel" != *//* \
+        && "$rel" != *[:,$'\n'$'\r']* ]] \
+        || die "invalid $label path: $rel"
+    [[ "$rel" != '.agents' ]] || die "$label must not target .agents: $rel"
+    IFS='/' read -r -a parts <<< "$rel"
+    for part in "${parts[@]}"; do
+        [[ -n "$part" && "$part" != '.' && "$part" != '..' \
+            && "$part" =~ ^[A-Za-z0-9._+-]+$ ]] \
+            || die "invalid $label path segment: $rel"
+    done
+}
+
+guest_dir_key() {
+    local rel=$1 slug sum
+    slug=${rel//\//-}
+    slug=${slug//[^A-Za-z0-9._-]/_}
+    while [[ "$slug" == .* ]]; do
+        slug=${slug#.}
+    done
+    [[ -n "$slug" ]] || slug=dir
+    sum=$(printf '%s' "$rel" | sha256sum) || die "cannot hash guest directory path: $rel"
+    printf '%s-%s' "${slug:0:40}" "${sum:0:16}"
+}
+
+known_mount_targets=()
+known_mount_sources=()
+known_mount_modes=()
+known_mount_is_scratch=()
+register_known_mount() {
+    known_mount_targets+=("$1")
+    known_mount_sources+=("$2")
+    known_mount_modes+=("$3")
+    known_mount_is_scratch+=("${4:-0}")
+}
+
+# Prepare a nested mountpoint inside its deepest known parent mount. Under a
+# read-only parent (for example READONLY_STATE=1), skip missing child directories
+# with a notice without mutating the read-only source; under a writable parent,
+# verify no symlink escape and create missing directories privately.
+prepare_nested_mountpoint() {
+    local target=$1 label=$2
+    local best_idx=-1 best_len=-1 i candidate tail parent_target parent_source parent_mode parent_scratch
+    local check part resolved current
+    local -a parts=()
+    for ((i = 0; i < ${#known_mount_targets[@]}; i++)); do
+        candidate=${known_mount_targets[i]}
+        if [[ "$target" == "$candidate/"* ]] && ((${#candidate} > best_len)); then
+            best_idx=$i
+            best_len=${#candidate}
+        fi
+    done
+    ((best_idx >= 0)) || return 0
+    parent_target=${known_mount_targets[best_idx]}
+    parent_source=${known_mount_sources[best_idx]}
+    parent_mode=${known_mount_modes[best_idx]}
+    parent_scratch=${known_mount_is_scratch[best_idx]}
+    tail=${target#"$parent_target/"}
+    if [[ "$parent_mode" == ro ]]; then
+        check=$parent_source
         IFS='/' read -r -a parts <<< "$tail"
         for part in "${parts[@]}"; do
             [[ -n "$part" ]] || continue
-            check="$check/$part"
-            [[ ! -L "$check" ]] || return 1
+            check=$check/$part
+            if [[ -L "$check" || ! -d "$check" ]]; then
+                printf '%s: notice: skipping %s under read-only parent %s because %s does not exist as a directory\n' \
+                    "$AGENT_NAME" "$target" "$parent_target" "$parent_source/$tail" >&2
+                return 1
+            fi
         done
-        fstype=$(path_fstype "$resolved_root") || return 1
-        [[ "$fstype" == drvfs || "$fstype" == 9p ]] || return 1
-        fstype=$(path_fstype "$resolved_path") || return 1
-        [[ "$fstype" == drvfs || "$fstype" == 9p ]]
-    }
+        resolved=$(readlink -m -- "$parent_source/$tail")
+        if [[ "$resolved" != "$parent_source/"* ]]; then
+            printf '%s: notice: skipping %s under read-only parent %s because %s escapes the parent directory\n' \
+                "$AGENT_NAME" "$target" "$parent_target" "$parent_source/$tail" >&2
+            return 1
+        fi
+        return 0
+    fi
+    resolved=$(readlink -m -- "$parent_source/$tail")
+    [[ "$resolved" == "$parent_source/"* ]] \
+        || die "$label escapes parent mount $parent_target: $parent_source/$tail"
+    current=$parent_source
+    IFS='/' read -r -a parts <<< "$tail"
+    for part in "${parts[@]}"; do
+        [[ -n "$part" ]] || continue
+        current=$current/$part
+        [[ ! -L "$current" ]] || die "$label must not be a symbolic link: $current"
+        if [[ ! -e "$current" ]]; then
+            (umask 077; mkdir -- "$current") 2>/dev/null \
+                || die "cannot create $label directory: $current"
+            ((parent_scratch || container_labels == 0)) || label_new_directory "$current"
+        elif [[ ! -d "$current" ]]; then
+            die "$label must be a directory: $current"
+        fi
+    done
+    return 0
+}
+
+# Stable pure-Bash sort of (--volume/--tmpfs, spec) mount pairs by ascending
+# container destination depth, failing closed on duplicate destinations.
+sort_mounts_by_depth() {
+    local -n _sm_out=$1
+    shift
+    local -a _sm_flags=() _sm_specs=() _sm_depths=()
+    local flag spec rest dst slashes depth i j key_flag key_spec key_depth seen=$'\n'
+    for dst in /tmp /var/tmp /run /run/secrets /dev/shm "$workspace_mount" /hull-scratch /hull-cache; do
+        seen+="$dst"$'\n'
+    done
+    [[ -z "${toolchain_library:-}" ]] || seen+="/toolchains"$'\n'
+    while (($# >= 2)); do
+        flag=$1
+        spec=$2
+        shift 2
+        case "$flag" in
+            --volume)
+                rest=${spec#*:}
+                dst=${rest%%:*}
+                ;;
+            --tmpfs)
+                dst=${spec%%:*}
+                ;;
+            *)
+                die "unexpected mount option: $flag"
+                ;;
+        esac
+        [[ "$dst" == / ]] || dst=${dst%/}
+        [[ "$seen" != *$'\n'"$dst"$'\n'* ]] || die "duplicate container mount target: $dst"
+        seen+="$dst"$'\n'
+        slashes=${dst//[^\/]/}
+        depth=${#slashes}
+        _sm_flags+=("$flag")
+        _sm_specs+=("$spec")
+        _sm_depths+=("$depth")
+    done
+    for ((i = 1; i < ${#_sm_depths[@]}; i++)); do
+        key_depth=${_sm_depths[i]}
+        key_flag=${_sm_flags[i]}
+        key_spec=${_sm_specs[i]}
+        j=$((i - 1))
+        while ((j >= 0 && _sm_depths[j] > key_depth)); do
+            _sm_depths[j + 1]=${_sm_depths[j]}
+            _sm_flags[j + 1]=${_sm_flags[j]}
+            _sm_specs[j + 1]=${_sm_specs[j]}
+            j=$((j - 1))
+        done
+        _sm_depths[j + 1]=$key_depth
+        _sm_flags[j + 1]=$key_flag
+        _sm_specs[j + 1]=$key_spec
+    done
+    _sm_out=()
+    for ((i = 0; i < ${#_sm_depths[@]}; i++)); do
+        _sm_out+=("${_sm_flags[i]}" "${_sm_specs[i]}")
+    done
+}
+
+# Pre-create mountpoints inside the per-session guest-scratch ephemeral home
+# before container creation so crun/runc never creates intermediate directories
+# owned by the container's mapped root UID (which host rm -rf cannot remove).
+prepare_scratch_home_mountpoints() {
+    local scratch_home=$scratch_dir/home
+    [[ -n "$scratch_dir" && -d "$scratch_home" ]] || return 0
+    local flag spec src rest dst rel is_file parent_dir best_len best_target candidate
+    local -a mounts=("$@")
+    local i=0
+    while ((i + 1 < ${#mounts[@]})); do
+        flag=${mounts[i]}
+        spec=${mounts[i + 1]}
+        i=$((i + 2))
+        src=''
+        is_file=0
+        case "$flag" in
+            --volume)
+                src=${spec%%:*}
+                rest=${spec#*:}
+                dst=${rest%%:*}
+                [[ -d "$src" ]] || is_file=1
+                ;;
+            --tmpfs)
+                dst=${spec%%:*}
+                ;;
+            *) continue ;;
+        esac
+        [[ "$dst" == "$AGENT_HOME/"* ]] || continue
+        best_len=${#AGENT_HOME}
+        best_target=$AGENT_HOME
+        for candidate in "${known_mount_targets[@]}"; do
+            if [[ "$dst" == "$candidate/"* ]] && ((${#candidate} > best_len)); then
+                best_len=${#candidate}
+                best_target=$candidate
+            fi
+        done
+        [[ "$best_target" == "$AGENT_HOME" ]] || continue
+        rel=${dst#"$AGENT_HOME/"}
+        if ((is_file)); then
+            parent_dir=$scratch_home/$rel
+            parent_dir=${parent_dir%/*}
+            (umask 077; mkdir -p -- "$parent_dir" && { [[ -e "$scratch_home/$rel" ]] || : >"$scratch_home/$rel"; }) \
+                || die "cannot prepare ephemeral home file mountpoint: $scratch_home/$rel"
+        else
+            (umask 077; mkdir -p -- "$scratch_home/$rel") \
+                || die "cannot prepare ephemeral home mountpoint: $scratch_home/$rel"
+        fi
+    done
+}
+
+scratch_dir=''
+project_cache_dir=''
+guest_cache_root=''
+guest_scratch_root=''
+home_mount=()
+scratch_work_mount=()
+cache_mounts=()
+isolated_cache_mounts=()
+isolated_cache_targets=()
+profile_cache_mounts=()
+profile_scratch_mounts=()
+profile_guest_targets=()
+active_profile_guest_targets=()
+guest_writable_paths=()
+cleanup_scratch() {
+    [[ -z "$scratch_dir" ]] || rm -rf -- "$scratch_dir"
+    scratch_dir=''
+}
+
+core_guest_storage_prepare() {
+    local guest_cache_base guest_state_base canonical_project project_hash state_scope sum owner_id
+    local selinux_z='' probe_z='' home_exec_opt=',noexec' work_opts rel_cache subdir target
+    local entry rel mode kind slashes depth i j key_depth key_kind key_rel seen_decl=$'\n'
+    local dir_key backing mount_z exec_opt backing_is_scratch backing_opts
+    local mirror_candidate hull_parent now_epoch project_meta_tmp
+    local -a decl_kinds=() decl_rels=() decl_depths=()
+    home_mount=()
+    scratch_work_mount=()
+    cache_mounts=()
+    isolated_cache_mounts=()
+    isolated_cache_targets=()
+    profile_cache_mounts=()
+    profile_scratch_mounts=()
+    profile_guest_targets=()
+    active_profile_guest_targets=()
+    guest_writable_paths=()
+    mirror_cache_dir=''
+    mirror_cache_readonly=0
+    ((selinux_enabled == 0)) || selinux_z=',Z'
+    ((qualification_probe && selinux_enabled)) && probe_z=',Z'
+    ((AGENT_EXEC_TMP == 0)) || home_exec_opt=''
+    guest_cache_base=${XDG_CACHE_HOME:-}
+    if [[ -n "$guest_cache_base" ]]; then
+        [[ "$guest_cache_base" == /* && "$guest_cache_base" != *[:,$'\n'$'\r']* ]] \
+            || die "XDG_CACHE_HOME must be an absolute path without forbidden delimiter characters: $guest_cache_base"
+    else
+        guest_cache_base=$HOME/.cache
+    fi
+    guest_state_base=${XDG_STATE_HOME:-}
+    if [[ -n "$guest_state_base" ]]; then
+        [[ "$guest_state_base" == /* && "$guest_state_base" != *[:,$'\n'$'\r']* ]] \
+            || die "XDG_STATE_HOME must be an absolute path without forbidden delimiter characters: $guest_state_base"
+    else
+        guest_state_base=$HOME/.local/state
+    fi
+    guest_cache_root=${guest_cache_base%/}/hull/projects
+    guest_scratch_root=${guest_state_base%/}/hull/scratch
+    require_native_guest_path "$guest_cache_root" 'guest cache directory'
+    require_native_guest_path "$guest_scratch_root" 'guest scratch directory'
+    if ((egress_enabled && !qualification_probe)); then
+        mirror_candidate=${guest_cache_base%/}/hull/mirror
+        hull_parent=${guest_cache_base%/}/hull
+        require_native_guest_path "$mirror_candidate" 'trusted mirror cache directory'
+        if ((readonly_state)); then
+            [[ ! -L "$guest_cache_base" ]] \
+                || die "trusted mirror cache directory base must not be a symbolic link: $guest_cache_base"
+            [[ ! -L "$hull_parent" ]] \
+                || die "trusted mirror cache directory must not contain a symbolic link: $hull_parent"
+            if [[ -e "$mirror_candidate" || -L "$mirror_candidate" ]]; then
+                [[ ! -L "$mirror_candidate" ]] \
+                    || die "trusted mirror cache directory must not contain a symbolic link: $mirror_candidate"
+                private_native_directory "$hull_parent" 'trusted mirror cache directory'
+                private_native_directory "$mirror_candidate" 'trusted mirror cache directory'
+                if ((container_labels)); then
+                    require_container_label "$mirror_candidate" 'trusted mirror cache directory'
+                fi
+                mirror_cache_dir=$mirror_candidate
+                mirror_cache_readonly=1
+            fi
+        else
+            ensure_guest_dir_chain "$guest_cache_base" 'trusted mirror cache directory' 1 hull mirror
+            mirror_cache_dir=$mirror_candidate
+            mirror_cache_readonly=0
+        fi
+    fi
+
+    # Validate profile-declared guest cache/scratch entries and sort by ascending
+    # path depth so parent entries are prepared before nested children.
+    for entry in "${AGENT_CACHE_DIRS[@]}"; do
+        [[ "$entry" == *:* ]] || die "invalid AGENT_CACHE_DIRS entry: $entry"
+        rel=${entry%:*}
+        mode=${entry##*:}
+        case "$mode" in
+            exec) kind=cache_exec ;;
+            noexec) kind=cache_noexec ;;
+            *) die "invalid AGENT_CACHE_DIRS mode: $entry" ;;
+        esac
+        validate_home_relative_path "$rel" 'AGENT_CACHE_DIRS'
+        [[ "$seen_decl" != *$'\n'"$rel"$'\n'* ]] || die "duplicate profile guest directory: $rel"
+        seen_decl+="$rel"$'\n'
+        slashes=${rel//[^\/]/}
+        decl_kinds+=("$kind")
+        decl_rels+=("$rel")
+        decl_depths+=("${#slashes}")
+        profile_guest_targets+=("$AGENT_HOME/$rel")
+    done
+    for rel in "${AGENT_SCRATCH_DIRS[@]}"; do
+        validate_home_relative_path "$rel" 'AGENT_SCRATCH_DIRS'
+        [[ "$seen_decl" != *$'\n'"$rel"$'\n'* ]] || die "duplicate profile guest directory: $rel"
+        seen_decl+="$rel"$'\n'
+        slashes=${rel//[^\/]/}
+        decl_kinds+=(scratch)
+        decl_rels+=("$rel")
+        decl_depths+=("${#slashes}")
+        profile_guest_targets+=("$AGENT_HOME/$rel")
+    done
+    for ((i = 1; i < ${#decl_depths[@]}; i++)); do
+        key_depth=${decl_depths[i]}
+        key_kind=${decl_kinds[i]}
+        key_rel=${decl_rels[i]}
+        j=$((i - 1))
+        while ((j >= 0 && decl_depths[j] > key_depth)); do
+            decl_depths[j + 1]=${decl_depths[j]}
+            decl_kinds[j + 1]=${decl_kinds[j]}
+            decl_rels[j + 1]=${decl_rels[j]}
+            j=$((j - 1))
+        done
+        decl_depths[j + 1]=$key_depth
+        decl_kinds[j + 1]=$key_kind
+        decl_rels[j + 1]=$key_rel
+    done
+
+    ensure_guest_dir_chain "$guest_state_base" 'guest scratch directory' 0 hull scratch
+    scratch_reconcile "$guest_scratch_root"
+    scratch_dir=$(umask 077; mktemp -d -- "$guest_scratch_root/session.XXXXXXXXXXXX") \
+        || die "cannot create per-session guest scratch directory in $guest_scratch_root"
+    owner_id=$(launcher_identity "$$") || owner_id="$$-0"
+    (umask 077; printf '%s\n' "$owner_id" >"$scratch_dir/.owner.tmp" \
+        && mv -f -- "$scratch_dir/.owner.tmp" "$scratch_dir/owner") \
+        || die "cannot record owner for per-session guest scratch directory: $scratch_dir"
+    trap 'cleanup_scratch' EXIT
+    trap 'cleanup_scratch; exit 130' INT
+    trap 'cleanup_scratch; exit 143' TERM
+    trap 'cleanup_scratch; exit 129' HUP
+
+    (umask 077; mkdir -- "$scratch_dir/work") \
+        || die "cannot create per-session scratch work directory in $scratch_dir"
+    work_opts=$(path_mount_options "$scratch_dir/work" || true)
+    if [[ ",$work_opts," == *,noexec,* ]]; then
+        printf '%s: WARNING: /hull-scratch inherited noexec from its backing filesystem (%s); set XDG_STATE_HOME to an executable native Linux filesystem if tools execute files in HULL_SCRATCH_DIR\n' \
+            "$AGENT_NAME" "$guest_scratch_root" >&2
+    fi
+    scratch_work_mount=(--volume "$scratch_dir/work:/hull-scratch:rw,nosuid,nodev${selinux_z}")
+    guest_writable_paths+=("$scratch_dir/work")
+
+    if [[ -z "$state_dir" ]] || ((readonly_state)); then
+        (umask 077; mkdir -- "$scratch_dir/home") \
+            || die "cannot create per-session ephemeral home directory in $scratch_dir"
+        home_mount=(--volume "$scratch_dir/home:$AGENT_HOME:rw,nosuid,nodev${home_exec_opt}${selinux_z}")
+        guest_writable_paths+=("$scratch_dir/home")
+        register_known_mount "$AGENT_HOME" "$scratch_dir/home" rw 1
+    fi
+
+    canonical_project=$(canonical_project_path "$workspace") \
+        || die "cannot resolve canonical project path: $workspace"
+    sum=$(printf '%s' "$canonical_project" | sha256sum) || die 'cannot hash canonical project path'
+    project_hash=${sum%% *}
+    if [[ -z "$state_dir" ]]; then
+        state_scope=shared
+    else
+        sum=$(printf '%s' "$state_dir" | sha256sum) || die 'cannot hash isolated state directory'
+        state_scope=isolated-${sum%% *}
+    fi
+    project_cache_dir=''
+    if ((readonly_state)); then
+        (umask 077; mkdir -p -- "$scratch_dir/readonly-cache/shared") \
+            || die "cannot create read-only session scratch cache in $scratch_dir"
+        cache_mounts=(--volume "$scratch_dir/readonly-cache/shared:/hull-cache:rw,nosuid,nodev,noexec${selinux_z}")
+        guest_writable_paths+=("$scratch_dir/readonly-cache/shared")
+    else
+        (umask 077; printf '%s %s\n' "$project_hash" "$state_scope" >"$scratch_dir/.cache-ref.tmp" \
+            && mv -f -- "$scratch_dir/.cache-ref.tmp" "$scratch_dir/cache-ref") \
+            || die "cannot record cache reference for per-session guest scratch directory: $scratch_dir"
+        ensure_guest_dir_chain "$guest_cache_base" 'guest cache directory' 0 hull projects "$project_hash" "$state_scope"
+        now_epoch=$(date +%s 2>/dev/null || printf '0')
+        [[ "$now_epoch" =~ ^[0-9]+$ ]] || now_epoch=0
+        project_meta_tmp=$(umask 077; mktemp -- "$guest_cache_root/$project_hash/.project.tmp.XXXXXXXXXX") \
+            || die "cannot record project cache metadata in $guest_cache_root/$project_hash"
+        if ! (umask 077; printf '%s\n%s\n' "$now_epoch" "$canonical_project" >"$project_meta_tmp" \
+            && mv -f -- "$project_meta_tmp" "$guest_cache_root/$project_hash/.project"); then
+            rm -f -- "$project_meta_tmp"
+            die "cannot record project cache metadata in $guest_cache_root/$project_hash"
+        fi
+        project_cache_dir=$guest_cache_root/$project_hash/$state_scope
+        ensure_guest_dir_chain "$project_cache_dir" 'guest cache directory' 1 shared
+        cache_mounts=(--volume "$project_cache_dir/shared:/hull-cache:rw,nosuid,nodev,noexec${probe_z}")
+        guest_writable_paths+=("$project_cache_dir/shared")
+        if [[ -n "$state_dir" ]]; then
+            for rel_cache in .cache .npm; do
+                subdir=home-${rel_cache#.}
+                target=$AGENT_HOME/$rel_cache
+                prepare_nested_mountpoint "$target" 'isolated cache mountpoint'
+                ensure_guest_dir_chain "$project_cache_dir" 'guest cache directory' 1 "$subdir"
+                isolated_cache_mounts+=(--volume "$project_cache_dir/$subdir:$target:rw,nosuid,nodev,noexec${probe_z}")
+                isolated_cache_targets+=("$target")
+                guest_writable_paths+=("$project_cache_dir/$subdir")
+                register_known_mount "$target" "$project_cache_dir/$subdir" rw 0
+            done
+        fi
+    fi
+
+    for ((i = 0; i < ${#decl_rels[@]}; i++)); do
+        rel=${decl_rels[i]}
+        kind=${decl_kinds[i]}
+        target=$AGENT_HOME/$rel
+        prepare_nested_mountpoint "$target" "profile guest directory $rel" || continue
+        dir_key=$(guest_dir_key "$rel")
+        case "$kind" in
+            cache_exec|cache_noexec)
+                exec_opt=',noexec'
+                [[ "$kind" != cache_exec ]] || exec_opt=''
+                if ((readonly_state)); then
+                    backing=$scratch_dir/readonly-cache/dirs/$dir_key
+                    (umask 077; mkdir -p -- "$backing") \
+                        || die "cannot create read-only session cache directory in $scratch_dir"
+                    mount_z=$selinux_z
+                    backing_is_scratch=1
+                else
+                    ensure_guest_dir_chain "$project_cache_dir" 'guest cache directory' 1 dirs "$dir_key"
+                    backing=$project_cache_dir/dirs/$dir_key
+                    mount_z=$probe_z
+                    backing_is_scratch=0
+                fi
+                if [[ "$kind" == cache_exec ]]; then
+                    backing_opts=$(path_mount_options "$backing" || true)
+                    if [[ ",$backing_opts," == *,noexec,* ]]; then
+                        printf '%s: WARNING: %s inherited noexec from its backing filesystem (%s)\n' \
+                            "$AGENT_NAME" "$target" "$backing" >&2
+                    fi
+                fi
+                profile_cache_mounts+=(--volume "$backing:$target:rw,nosuid,nodev${exec_opt}${mount_z}")
+                active_profile_guest_targets+=("$target")
+                guest_writable_paths+=("$backing")
+                register_known_mount "$target" "$backing" rw "$backing_is_scratch"
+                ;;
+            scratch)
+                backing=$scratch_dir/scratch-dirs/$dir_key
+                (umask 077; mkdir -p -- "$backing") \
+                    || die "cannot create profile scratch directory in $scratch_dir"
+                profile_scratch_mounts+=(--volume "$backing:$target:rw,nosuid,nodev,noexec${selinux_z}")
+                active_profile_guest_targets+=("$target")
+                guest_writable_paths+=("$backing")
+                register_known_mount "$target" "$backing" rw 1
+                ;;
+        esac
+    done
+}
+
+core_state() {
+    image="${cfg_IMAGE:-$AGENT_IMAGE:latest}"
+    state_dir="${cfg_STATE_DIR:-}"
+    validate_host_sandbox_dir
 
     private_directory() {
         local path=$1 raw=${2:-$1} mode
@@ -712,7 +1413,20 @@ core_state() {
     # The build-only operation creates no state; it only selects the CA bundle.
     state_mounts=()
     writable_state=()
-    ((build_only)) || core_state_directories
+    known_mount_targets=()
+    known_mount_sources=()
+    known_mount_modes=()
+    known_mount_is_scratch=()
+    agents_dir_mount=()
+    if ((build_only == 0)); then
+        core_state_directories
+        core_guest_storage_prepare
+        if ((agents_dir_enabled)); then
+            require_container_label "$agents_dir_source" 'global skills directory'
+            prepare_nested_mountpoint "$AGENT_HOME/.agents" 'global skills mountpoint'
+            agents_dir_mount=(--volume "$agents_dir_source:$AGENT_HOME/.agents:ro,nosuid,nodev")
+        fi
+    fi
     core_ca_bundle
 }
 
@@ -744,6 +1458,7 @@ core_state_directories() {
         done
         state_mounts+=(--volume "$state_dir:$AGENT_HOME:rw")
         writable_state+=("$state_dir")
+        register_known_mount "$AGENT_HOME" "$state_dir" rw 0
     else
         local host_root=${WRAPPER_HOST_SANDBOX_DIR:-}
         local raw_config_dir shared_root raw_shared
@@ -760,6 +1475,7 @@ core_state_directories() {
         require_container_label "$config_dir" 'state directory'
         state_mounts+=(--volume "$config_dir:$AGENT_HOME/$AGENT_CONFIG_HOME:rw")
         writable_state+=("$config_dir")
+        register_known_mount "$AGENT_HOME/$AGENT_CONFIG_HOME" "$config_dir" rw 0
         for relative in "${AGENT_SHARED_DIRS[@]}"; do
             raw_shared="$shared_root/$relative"
             create_private_directory "$raw_shared"
@@ -768,6 +1484,7 @@ core_state_directories() {
             require_container_label "$shared_path" 'state directory'
             state_mounts+=(--volume "$shared_path:$AGENT_HOME/$relative:rw")
             writable_state+=("$shared_path")
+            register_known_mount "$AGENT_HOME/$relative" "$shared_path" rw 0
         done
     fi
 }
@@ -795,6 +1512,7 @@ core_readonly_state() {
         source=$(resolve_state_directory "$source")
         require_container_label "$source" 'state directory'
         state_mounts+=(--volume "$source:$AGENT_HOME/$relative:ro")
+        register_known_mount "$AGENT_HOME/$relative" "$source" ro 0
     done
 }
 
@@ -924,10 +1642,10 @@ core_build_image() {
         ((build_only == 0)) || core_selinux_state
         build_ca_stage=$(umask 077; mktemp -d) \
             || die 'cannot create a private build CA stage directory'
-        trap 'cleanup_build_ca' EXIT
-        trap 'cleanup_build_ca; exit 130' INT
-        trap 'cleanup_build_ca; exit 143' TERM
-        trap 'cleanup_build_ca; exit 129' HUP
+        trap 'cleanup_build_ca; cleanup_scratch' EXIT
+        trap 'cleanup_build_ca; cleanup_scratch; exit 130' INT
+        trap 'cleanup_build_ca; cleanup_scratch; exit 143' TERM
+        trap 'cleanup_build_ca; cleanup_scratch; exit 129' HUP
         validate_staging_dir "$build_ca_stage" 'build CA stage'
         ((selinux_enabled == 0)) || label_new_directory "$build_ca_stage"
         (umask 077; cat -- "$ca_bundle" >"$build_ca_stage/build-ca.pem" \
@@ -941,7 +1659,14 @@ core_build_image() {
         </dev/null || build_status=$?
     cleanup_build_ca
     if [[ -n "$ca_bundle" ]]; then
-        trap - EXIT INT TERM HUP
+        if [[ -n "$scratch_dir" ]]; then
+            trap 'cleanup_scratch' EXIT
+            trap 'cleanup_scratch; exit 130' INT
+            trap 'cleanup_scratch; exit 143' TERM
+            trap 'cleanup_scratch; exit 129' HUP
+        else
+            trap - EXIT INT TERM HUP
+        fi
     fi
     if ((build_status)); then
         printf '%s: image build failed: %s (status %s)\n' "$AGENT_NAME" "$image" "$build_status" >&2
@@ -970,9 +1695,13 @@ core_agent_mounts() {
         [[ "$destination" == /?* && "$destination" != */ && "$destination" != *//* \
             && "$destination" != *[:$'\n'$'\r']* && "/$destination/" != */../* ]] \
             || die "hook agent_mounts returned an invalid destination: $spec"
-        for reserved in /tmp /var/tmp /run "$workspace_mount" /toolchains "$AGENT_HOME" "$AGENT_HOME/ca" \
+        [[ "$AGENT_HOME/" != "$destination/"* ]] \
+            || die "hook agent_mounts returned a mount over $AGENT_HOME: $spec"
+        for reserved in /tmp /var/tmp /run /hull-cache /hull-scratch "$workspace_mount" /toolchains \
+            "$AGENT_HOME/ca" "$AGENT_HOME/.agents" \
+            "${isolated_cache_targets[@]}" "${profile_guest_targets[@]}" \
             "${agent_mount_targets[@]}"; do
-            [[ "$reserved/" != "$destination/"* ]] \
+            [[ "$reserved/" != "$destination/"* && "$destination/" != "$reserved/"* ]] \
                 || die "hook agent_mounts returned a mount over $reserved: $spec"
         done
         if [[ "$kind" == ro ]]; then
@@ -1008,11 +1737,21 @@ toolchain_state_source() {
 
 core_toolchain_state() {
     local index name version recipe relative target source path check part reserved_index conflicts='' count=0
-    local -a reserved=("$AGENT_HOME/$AGENT_CONFIG_HOME") owners=("the configuration directory of $AGENT_NAME")
+    local -a reserved=("$AGENT_HOME/$AGENT_CONFIG_HOME" "$AGENT_HOME/.agents" "$AGENT_HOME/.cache" "$AGENT_HOME/.npm")
+    local -a owners=("the configuration directory of $AGENT_NAME"
+        'the global skills directory' 'the guest cache overlay' 'the guest npm cache overlay')
     ((${#toolchain_state[@]})) || return 0
     for relative in "${AGENT_SHARED_DIRS[@]}"; do
         reserved+=("$AGENT_HOME/$relative")
         owners+=("a shared directory of $AGENT_NAME")
+    done
+    for relative in "${AGENT_CACHE_DIRS[@]}"; do
+        reserved+=("$AGENT_HOME/${relative%:*}")
+        owners+=("a guest cache directory of $AGENT_NAME")
+    done
+    for relative in "${AGENT_SCRATCH_DIRS[@]}"; do
+        reserved+=("$AGENT_HOME/$relative")
+        owners+=("a guest scratch directory of $AGENT_NAME")
     done
     for target in "${agent_mount_targets[@]}"; do
         reserved+=("$target")
@@ -1075,7 +1814,8 @@ See docs/toolchains.md, section Toolchain state conflicts (#toolchain-state-conf
 # Names the core sets itself; neither agent_environment nor <P>_ENV_VARS may.
 core_set_names() {
     printf '%s\n' HOME USER TERM COLORTERM LANG LC_ALL EDITOR VISUAL PATH CONTAINER_HOST DOCKER_HOST CONTAINER_NAME \
-        CONTAINER_CONNECTION SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS "$AGENT_CONFIG_DIR_ENV"
+        CONTAINER_CONNECTION HULL_CACHE_DIR HULL_SCRATCH_DIR \
+        SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS "$AGENT_CONFIG_DIR_ENV"
 }
 proxy_names=(HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy)
 
@@ -1163,6 +1903,7 @@ core_session_environment() {
     fi
     container_args+=(--env "HOME=$AGENT_HOME" --env "USER=$(id -un)"
         --env "EDITOR=nano" --env "VISUAL=nano"
+        --env "HULL_CACHE_DIR=/hull-cache" --env "HULL_SCRATCH_DIR=/hull-scratch"
         --env "$AGENT_CONFIG_DIR_ENV=$AGENT_HOME/$AGENT_CONFIG_HOME")
     if ((trust_host_ca)); then
         for name in SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS; do
@@ -1212,12 +1953,6 @@ core_application() {
 core_mounts_image() {
     temporary_exec='noexec'
     ((AGENT_EXEC_TMP == 0)) || temporary_exec='exec'
-    # A session without a writable isolated home gets an ephemeral tmpfs home
-    # below its shared or read-only state directories (U7).
-    home_mount=()
-    if [[ -z "$state_dir" ]] || ((readonly_state)); then
-        home_mount=(--tmpfs "$AGENT_HOME:rw,nosuid,nodev,$temporary_exec,notmpcopyup,size=512m,mode=1777")
-    fi
     core_agent_mounts
     # The operator's toolchain library is mounted read-only; the shared module
     # checks it stays private and outside every writable mount and the installation,
@@ -1232,7 +1967,7 @@ core_mounts_image() {
         command -v python3 >/dev/null \
             || die "host Python 3 is required for the toolchain library; set ${P}_TOOLCHAINS=0 to omit it"
         toolchain_avoid=(--avoid "$workspace_mount")
-        for core_path in "${writable_state[@]}"; do
+        for core_path in "${writable_state[@]}" "${guest_writable_paths[@]}"; do
             toolchain_avoid+=(--avoid "$core_path")
         done
         # On an SELinux engine a library created by this launch is labeled first.
@@ -1279,12 +2014,14 @@ core_mounts_image() {
     guard_digest=''
     if [[ "$network_mode" != unrestricted ]]; then
         network_inputs=(--installation "$script_dir" --writable "$workspace_mount"
-            --mount-target "$workspace_mount" --mount-target "$AGENT_HOME")
+            --mount-target "$workspace_mount" --mount-target "$AGENT_HOME"
+            --mount-target /hull-cache --mount-target /hull-scratch)
         [[ -z "$toolchain_library" ]] || network_inputs+=(--mount-target /toolchains)
-        for core_path in "${agent_mount_targets[@]}"; do
+        ((agents_dir_enabled == 0)) || network_inputs+=(--mount-target "$AGENT_HOME/.agents")
+        for core_path in "${isolated_cache_targets[@]}" "${active_profile_guest_targets[@]}" "${agent_mount_targets[@]}"; do
             network_inputs+=(--mount-target "$core_path")
         done
-        for core_path in "${writable_state[@]}"; do
+        for core_path in "${writable_state[@]}" "${guest_writable_paths[@]}"; do
             network_inputs+=(--writable "$core_path")
         done
         if ((egress_enabled)); then
@@ -1293,6 +2030,10 @@ core_mounts_image() {
                 network_inputs+=(--policy "$cfg_NETWORK_POLICY" --profile "$cfg_NETWORK_PROFILE")
             fi
             ((trust_host_ca == 0)) || network_inputs+=(--ca-bundle "$ca_bundle")
+            if ((qualification_probe == 0)) && [[ -n "$mirror_cache_dir" ]]; then
+                network_inputs+=(--mirror-cache "$mirror_cache_dir")
+                ((mirror_cache_readonly == 0)) || network_inputs+=(--mirror-cache-readonly)
+            fi
         fi
         # shellcheck disable=SC2154 # set by capture_response
         prepare_inputs=(--mode "$network_mode" --server-version "${network_version%$'\n'}"
@@ -1360,22 +2101,34 @@ core_mounts_image() {
     fi
 
     # Every core bind passes the same path rule as agent mounts (M7).
-    for core_path in "$workspace_mount" "${writable_state[@]}" ${toolchain_library:+"$toolchain_library"} \
-        ${ca_bundle:+"$ca_bundle"}; do
+    for core_path in "$workspace_mount" "${writable_state[@]}" "${guest_writable_paths[@]}" \
+        ${agents_dir_source:+"$agents_dir_source"} ${toolchain_library:+"$toolchain_library"} \
+        ${ca_bundle:+"$ca_bundle"} ${mirror_cache_dir:+"$mirror_cache_dir"}; do
         [[ "$core_path" == /* && "$core_path" != *[:$'\n'$'\r']* ]] \
             || die "bind paths must be absolute and contain no colon, CR or LF: $core_path"
     done
+    local -a sorted_home_mounts=()
+    sort_mounts_by_depth sorted_home_mounts \
+        "${home_mount[@]}" \
+        "${state_mounts[@]}" \
+        "${isolated_cache_mounts[@]}" \
+        "${profile_cache_mounts[@]}" \
+        "${profile_scratch_mounts[@]}" \
+        "${agents_dir_mount[@]}" \
+        "${agent_mount_args[@]}"
+    prepare_scratch_home_mountpoints "${sorted_home_mounts[@]}"
     container_args=(
         --rm --interactive --read-only
         --userns=keep-id --user "$caller_uid:$caller_gid"
         --cap-drop=all --security-opt=no-new-privileges
         "${budget_args[@]}"
         --workdir "$workspace"
-        # One temporary-storage layout (U7): /tmp and the ephemeral home allow
-        # execution only when the profile declares it; /var/tmp and /run never.
-        --tmpfs "/tmp:rw,nosuid,nodev,$temporary_exec,size=512m,mode=1777"
+        # One temporary-storage layout (U7, storage-classes): /tmp, /var/tmp and /run
+        # stay on tmpfs (guard.c invariant) with reduced limits; /tmp and the
+        # guest-scratch ephemeral home allow execution only when native.exec_tmp is set.
+        --tmpfs "/tmp:rw,nosuid,nodev,$temporary_exec,size=128m,mode=1777"
         --tmpfs '/run:rw,nosuid,nodev,noexec,size=32m'
-        --tmpfs '/var/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777'
+        --tmpfs '/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777'
         # Mask engine default mounts at /run/secrets (RHEL subscription secrets from
         # mounts.conf): Podman skips its own mount there, leaving an empty read-only
         # tmpfs that the guard accepts and that exposes no host material.
@@ -1387,9 +2140,9 @@ core_mounts_image() {
         # be opened. Only /dev/shm is overridden, with an empty read-only tmpfs.
         --mount 'type=tmpfs,destination=/dev/shm,ro=true'
         --volume "$workspace_mount:$workspace_mount:rw"
-        "${home_mount[@]}"
-        "${state_mounts[@]}"
-        "${agent_mount_args[@]}"
+        "${scratch_work_mount[@]}"
+        "${cache_mounts[@]}"
+        "${sorted_home_mounts[@]}"
     )
     if [[ -n "$toolchain_library" ]]; then
         container_args+=(--volume "$toolchain_library:/toolchains:ro,nosuid,nodev" "${toolchain_env[@]}")
@@ -1641,6 +2394,7 @@ shutdown() {
         rm -rf -- "$session_dir"
         [[ -z "$release_stage" ]] || rm -rf -- "$release_stage"
     fi
+    cleanup_scratch
     exit "$primary_status"
 }
 # Whether a created container carries exactly its own enforced budgets. The
@@ -1700,20 +2454,6 @@ created_command_starts() {
         [[ "${value%$'\n'}" == "$expected" ]] || return 1
         index=$((index + 1))
     done
-}
-
-# This launcher as <pid>-<start time>[-<pidns>]: unique while it runs, never reused after.
-launcher_identity() {
-    local stat fields pidns=''
-    { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
-    read -r -a fields <<<"${stat##*) }"
-    [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
-    pidns=$(readlink "/proc/$1/ns/pid" 2>/dev/null || true)
-    if [[ "$pidns" =~ ^pid:\[([0-9]+)\]$ ]]; then
-        printf '%s-%s-%s' "$1" "${fields[19]}" "${BASH_REMATCH[1]}"
-    else
-        printf '%s-%s' "$1" "${fields[19]}"
-    fi
 }
 
 # Remove the engines, of any wrapper, whose launcher no longer runs: an
@@ -1896,8 +2636,12 @@ core_create_start() {
     if ((egress_enabled)); then
         session_dir=$(umask 077; mktemp -d -- "$cfg_NETWORK_RUNTIME_DIR/session.XXXXXXXXXXXX") \
             || die "cannot create a private session directory in ${P}_NETWORK_RUNTIME_DIR"
+        session_token=${session_dir##*/}
     else
-        session_dir=$(umask 077; mktemp -d)
+        session_dir=$scratch_dir/session
+        (umask 077; mkdir -- "$session_dir") \
+            || die "cannot create a private session directory in $scratch_dir"
+        session_token=${scratch_dir##*/}
     fi
     validate_staging_dir "$session_dir" 'session staging'
     # On an SELinux engine the session files mounted into the proxy, the agent
@@ -1910,10 +2654,13 @@ core_create_start() {
         staged_ca_bundle=$session_dir/ca-bundle.pem
         (umask 077; cat -- "$ca_bundle" >"$staged_ca_bundle" && chmod 0400 -- "$staged_ca_bundle") \
             || die "cannot stage the host CA bundle: $ca_bundle"
+        if [[ -n "$scratch_dir" && -d "$scratch_dir/home" ]]; then
+            (umask 077; mkdir -p -- "$scratch_dir/home/ca" && : >"$scratch_dir/home/ca/bundle.pem") \
+                || die "cannot prepare CA mountpoint in $scratch_dir/home"
+        fi
         container_args+=(--volume "$staged_ca_bundle:$AGENT_HOME/ca/bundle.pem:ro")
         [[ -z "$engine_store" ]] || engine_mounts+=(--ca-bundle "$staged_ca_bundle")
     fi
-    session_token=${session_dir##*/}
     printf '%s: network mode=%s\n' "$AGENT_NAME" "$network_mode" >&2
     if [[ "$network_mode" == offline ]] && ((qualification_probe == 0)); then
         core_inactive_acl_notice

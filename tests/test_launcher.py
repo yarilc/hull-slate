@@ -68,9 +68,13 @@ elif name == 'stat':
     sys.exit(127)
 elif name == 'findmnt':
     path = os.path.realpath(args[-1])
+    if 'FSTYPE' in args:
+        print(os.environ.get('FAKE_FSTYPE', 'ext4'))
+        sys.exit(0)
     log(['findmnt', path])
     fixed = os.environ.get('FAKE_FIXED_CONTEXT', '')
-    print('rw,relatime,context="system_u:object_r:nfs_t:s0"' if fixed and (path + '/').startswith(fixed + '/')
+    prefixes = [p.rstrip('/') + '/' for p in fixed.split(':') if p]
+    print('rw,relatime,context="system_u:object_r:nfs_t:s0"' if any((path + '/').startswith(p) for p in prefixes)
           else 'rw,relatime,seclabel')
 elif name == 'chcon':
     path = os.path.realpath(args[-1])
@@ -163,9 +167,10 @@ def synthetic_install(base, root, wrapper_name):
     shutil.copyfile(root / 'network/proxy_hardening.py', install / 'network/proxy_hardening.py')
     shutil.copyfile(root / 'network/platform_check.py', install / 'network/platform_check.py')
     for name in ('network/session.py', 'network/agent_profile.py', 'network/agent_budgets.py', 'network/policy.py',
-                 'network/revisions.py', 'network/mirror_policy.py', 'network/mirror.py', 'network/mirror_settings.py',
-                 'network/mirror_metadata.py', 'agent/profile.json', 'setup/common.py',
-                 'setup/toolchains.py', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py', 'setup/engine.py',
+                 'network/revisions.py', 'network/mirror_policy.py', 'network/mirror.py', 'network/mirror_cache.py',
+                 'network/mirror_settings.py', 'network/mirror_metadata.py', 'agent/profile.json', 'setup/common.py',
+                 'setup/toolchains.py', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py', 'setup/cache.py',
+                 'setup/engine.py',
                  'Containerfile', '.containerignore', 'VERSION', 'network/relay.py', 'network/mux.py',
                  'network/resolv.conf', 'network/hull-fetch', 'launcher/core.sh', 'agent/launcher.sh'):
         (install / name).parent.mkdir(parents=True, exist_ok=True)
@@ -232,6 +237,16 @@ class LauncherCase(unittest.TestCase):
                     'FAKE_LABEL_HASH': BUILD_HASH,
                     'FIXTURE_SHELL_MAINTENANCE': '1'}
         self.env['HOME'] = str(self.base / 'host-home')
+        # If HULL_TEST_TMPDIR resides on a host share (for example virtiofs inside
+        # a macOS sandbox), place default XDG guest cache/scratch on native /tmp
+        # so native-storage enforcement stays active without breaking host tests.
+        base_fs = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(self.base)],
+                                 capture_output=True, text=True).stdout.strip()
+        if base_fs in ('virtiofs', 'drvfs', '9p', 'vboxsf', 'fuse.osxfs'):
+            self._guest_tmp = tempfile.TemporaryDirectory(prefix='hull-guest-test-')
+            self.addCleanup(self._guest_tmp.cleanup)
+            self.env['XDG_CACHE_HOME'] = str(Path(self._guest_tmp.name) / 'cache')
+            self.env['XDG_STATE_HOME'] = str(Path(self._guest_tmp.name) / 'state')
         self.env.pop('FIXTURE_SHELL_CONFIG_DIR', None)
         self.env.update(PATH=str(self.bin) + ':' + self.env['PATH'],
                         FAKE_LOG=str(self.log),
@@ -383,8 +398,17 @@ class LauncherCase(unittest.TestCase):
 
     def session_label(self, labeled, parent=None):
         """Split the session directory's label (support-selinux-egress-sessions, D1) from the others."""
-        parent = os.path.realpath(parent or self.session_tmp)
-        session = [call for call in labeled if os.path.dirname(call[-2]) == parent]
+        if parent is None:
+            scratch = os.path.realpath(Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'hull/scratch')
+            session = [call for call in labeled
+                       if os.path.basename(call[-2]) == 'session'
+                       and os.path.dirname(os.path.dirname(call[-2])) == scratch]
+        else:
+            parent = os.path.realpath(parent)
+            session = [call for call in labeled
+                       if os.path.dirname(call[-2]) == parent
+                       or (os.path.basename(call[-2]) == 'session'
+                           and os.path.dirname(os.path.dirname(call[-2])) == parent)]
         self.assertEqual(len(session), 1, labeled)
         self.assertEqual(session[0], ['chcon', '-t', 'container_file_t', '-l', 's0', '--', session[0][-2], True])
         return [call for call in labeled if call not in session]
@@ -504,7 +528,7 @@ class LauncherArgumentTests(LauncherCase):
         self.assertIn('help file missing', result.stderr)
 
     def test_management_command_help_needs_no_python_engine_or_state(self):
-        for topic in ('toolchain', 'mirror', 'acl', 'netlog'):
+        for topic in ('toolchain', 'mirror', 'acl', 'netlog', 'cache'):
             expected = (ROOT / f'help/{topic}.txt').read_text(encoding='ascii')
             for form in ('help', '--help'):
                 for env in ({}, {'FIXTURE_SHELL_PODMAN': '1'}):
@@ -521,7 +545,8 @@ class LauncherArgumentTests(LauncherCase):
         for args, usage in ((('--hull-acl', 'help', 'list'), 'usage: --hull-acl'),
                             (('--hull-mirror', 'help', 'npm'), 'usage: --hull-mirror'),
                             (('--hull-toolchain', 'help', 'list'), 'usage: --hull-toolchain'),
-                            (('--hull-netlog', 'help', 'extra'), 'usage: --hull-netlog')):
+                            (('--hull-netlog', 'help', 'extra'), 'usage: --hull-netlog'),
+                            (('--hull-cache', 'help', 'list'), 'usage: --hull-cache')):
             with self.subTest(args=args):
                 result = self.run_wrapper(*args)
                 self.assertEqual(result.returncode, 1)
@@ -722,8 +747,10 @@ class LauncherArgumentTests(LauncherCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('stdin:input payload', result.stdout)
             create = self.create()
-            # The cidfile and the ownership label name the per-session directory.
-            creates.append([a for i, a in enumerate(create) if i == 0 or create[i - 1] not in ('--cidfile', '--label')])
+            # The cidfile, ownership label and per-session scratch paths carry the session token.
+            normalized = [re.sub(r'/session\.[A-Za-z0-9]{12}(?=/)', '/session.TOKEN', a)
+                          for i, a in enumerate(create) if i == 0 or create[i - 1] not in ('--cidfile', '--label')]
+            creates.append(normalized)
         self.assertEqual(creates[0], creates[1])
         self.assertEqual(creates[0][creates[0].index('--entrypoint'):creates[0].index('--entrypoint') + 2],
                          ['--entrypoint', '/bin/bash'])
@@ -833,18 +860,29 @@ class LauncherArgumentTests(LauncherCase):
         bad_ws = self.project / 'subtmp'
         for d in (bad_colon, bad_comma, bad_ws):
             d.mkdir(parents=True, exist_ok=True)
-        cases = (
-            (bad_colon, 'forbidden delimiter'),
-            (bad_comma, 'forbidden delimiter'),
-            (bad_ws, 'overlaps workspace'),
-        )
-        for bad_dir, expected in cases:
-            with self.subTest(bad_dir=bad_dir.name):
+        # XDG_STATE_HOME (non-egress scratch/session root) rejects delimiters and workspace overlap.
+        for bad_dir, expected in ((bad_colon, 'forbidden delimiter'), (bad_comma, 'forbidden delimiter'),
+                                  (bad_ws, 'must not overlap the workspace')):
+            with self.subTest(kind='xdg_state', bad_dir=bad_dir.name):
                 self.log.unlink(missing_ok=True)
-                result = self.run_wrapper(TMPDIR=str(bad_dir), FAKE_PLATFORM=f'linux/{arch}')
+                result = self.run_wrapper(XDG_STATE_HOME=str(bad_dir), FAKE_PLATFORM=f'linux/{arch}')
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn(expected, result.stderr)
                 self.assertFalse(any(call and call[0] == 'create' for call in self.calls()))
+        # TMPDIR (build CA stage) also rejects delimiters and workspace overlap.
+        ca = self.base / 'ca.pem'
+        ca.write_text('-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n')
+        for bad_dir, expected in ((bad_colon, 'forbidden delimiter'), (bad_comma, 'forbidden delimiter'),
+                                  (bad_ws, 'overlaps workspace')):
+            with self.subTest(kind='build_tmpdir', bad_dir=bad_dir.name):
+                self.log.unlink(missing_ok=True)
+                result = self.run_wrapper(
+                    '--hull-build', '-c', 'true', TMPDIR=str(bad_dir), FAKE_PLATFORM=f'linux/{arch}',
+                    FIXTURE_SHELL_TRUST_HOST_CA='1', FIXTURE_SHELL_CA_BUNDLE=str(ca),
+                )
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertFalse(any(call and call[0] in ('build', 'create') for call in self.calls()))
 
 
 class LauncherHostStateTests(LauncherCase):
@@ -889,10 +927,17 @@ class LauncherHostStateTests(LauncherCase):
     def test_selinux_launch_labels_only_the_directories_it_creates(self):
         selinux = self.selinux_tools()
         home = self.base / 'host-home'
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(home / '.cache')))
+        proj_hash = hashlib.sha256(os.path.realpath(self.project).encode()).hexdigest()
+        iso_scope = 'isolated-' + hashlib.sha256(os.path.realpath(self.state).encode()).hexdigest()
+        iso_cache = cache_base / 'hull/projects' / proj_hash / iso_scope
+        shared_cache = cache_base / 'hull/projects' / proj_hash / 'shared'
         shared = {'FIXTURE_SHELL_STATE_DIR': ''}
         for layout, values, created in (
-                ('isolated', {}, [self.state, self.library]),
-                ('shared', shared, [home / '.config/fixture-shell', home / '.config/fixture-shared'])):
+                ('isolated', {}, [self.state, iso_cache / 'shared', iso_cache / 'home-cache',
+                                  iso_cache / 'home-npm', self.library]),
+                ('shared', shared, [home / '.config/fixture-shell', home / '.config/fixture-shared',
+                                    shared_cache / 'shared'])):
             with self.subTest(layout=layout):
                 for run in ('first', 'second'):
                     self.log.unlink(missing_ok=True)
@@ -907,7 +952,13 @@ class LauncherHostStateTests(LauncherCase):
                     else:
                         self.assertEqual(labeled, [])
                     create = self.create()
-                    self.assertFalse(any(value.endswith((':z', ':Z', ',z', ',Z')) for value in create))
+                    volumes = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+                    # Agent-exclusive scratch mounts get private :Z; persistent state, library and project cache never do.
+                    for vol in volumes:
+                        if ':/hull-scratch:' in vol or (layout == 'shared' and '/home:/fixture-shell-home:' in vol):
+                            self.assertTrue(vol.endswith(',Z'), vol)
+                        else:
+                            self.assertFalse(vol.endswith((':z', ':Z', ',z', ',Z')), vol)
                     self.assertNotIn('label=disable', ' '.join(create))
         # Children created in a labeled new directory inherit its label.
         self.assertTrue((self.state / '.config/fixture-shell').is_dir())
@@ -916,19 +967,30 @@ class LauncherHostStateTests(LauncherCase):
         selinux = self.selinux_tools()
         self.state.mkdir(mode=0o700)
         self.library.mkdir(mode=0o700, parents=True)
-        for case, env in (('labeled', {}), ('fixed context', {'FAKE_FIXED_CONTEXT': str(self.base)})):
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache')))
+        # Pre-create the project cache root on the first pass so both labeled and fixed-context
+        # subtests exercise existing labeled / fixed-context mounts cleanly.
+        for case, extra in (('labeled', {}), ('fixed context', {'FAKE_FIXED_CONTEXT': str(self.base)})):
             with self.subTest(case=case):
                 if case == 'labeled':
                     self.set_context(self.state)
                     self.set_context(self.library)
+                    self.set_context(cache_base / 'hull/projects')
                 else:
                     self.contexts.write_text('{}')
+                    extra = {'FAKE_FIXED_CONTEXT': os.path.realpath(self.base)}
+                    if hasattr(self, '_guest_tmp'):
+                        extra = {'FAKE_FIXED_CONTEXT': os.path.realpath(self.base) + ':' + os.path.realpath(self._guest_tmp.name)}
                 self.log.unlink(missing_ok=True)
                 Path(str(self.log) + '.selinux').unlink(missing_ok=True)
-                result = self.run_wrapper('-c', 'true', **selinux, **env)
+                result = self.run_wrapper('-c', 'true', **selinux, **extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if case == 'labeled':
-                    self.assertEqual(self.session_label(self.selinux_calls('chcon')), [])
+                    remaining = self.session_label(self.selinux_calls('chcon'))
+                    # Newly created project/isolated cache leaf dirs may inherit or be labeled once while empty.
+                    for call in remaining:
+                        self.assertTrue(call[-2].startswith(os.path.realpath(cache_base / 'hull/projects') + '/')
+                                        or call[-2].startswith(os.path.realpath(self.state) + '/'), call)
                 else:
                     # The fixed-context filesystem holds the session directory too.
                     self.assertEqual(self.selinux_calls('chcon'), [])
@@ -942,12 +1004,18 @@ class LauncherHostStateTests(LauncherCase):
         config = home / '.config/fixture-shell'
         self.state.mkdir(mode=0o700)
         self.library.mkdir(mode=0o700, parents=True)
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(home / '.cache')))
+        import hashlib
+        proj_hash = hashlib.sha256(str(self.project.resolve()).encode()).hexdigest()
+        state_hash = hashlib.sha256(str(self.state.resolve()).encode()).hexdigest()
+        existing_cache = cache_base / 'hull/projects' / proj_hash / f'isolated-{state_hash}' / 'shared'
         private_label = 'system_u:object_r:container_file_t:s0:c12,c345'
         cases = (
             ('isolated', {}, self.state, None, 'state directory'),
             ('private label', {}, self.state, private_label, 'state directory'),
             ('read-only', {'FIXTURE_SHELL_STATE_DIR': '', 'FIXTURE_SHELL_READONLY_STATE': '1'}, config, None,
              'state directory'),
+            ('project cache', {}, existing_cache, None, 'guest cache directory'),
             ('library', {}, self.library, None, 'toolchain library'),
         )
         for case, values, refused, context, kind in cases:
@@ -957,8 +1025,23 @@ class LauncherHostStateTests(LauncherCase):
                     (home / '.config/fixture-shared').mkdir(parents=True, exist_ok=True)
                     config.mkdir(parents=True, exist_ok=True)
                     self.set_context(home / '.config/fixture-shared')
-                if case == 'library':
+                if case in ('project cache', 'library'):
                     self.set_context(self.state)
+                    cur = cache_base
+                    cur.mkdir(parents=True, mode=0o700, exist_ok=True)
+                    for part in ('hull', 'projects', proj_hash, f'isolated-{state_hash}'):
+                        cur = cur / part
+                        cur.mkdir(mode=0o700, exist_ok=True)
+                        cur.chmod(0o700)
+                    for sub in ('shared', 'home-cache', 'home-npm'):
+                        (cur / sub).mkdir(mode=0o700, exist_ok=True)
+                        (cur / sub).chmod(0o700)
+                    if case == 'library':
+                        for sub in ('shared', 'home-cache', 'home-npm'):
+                            self.set_context(cur / sub)
+                        for child in ('.cache', '.npm'):
+                            (self.state / child).mkdir(mode=0o700, exist_ok=True)
+                            self.set_context(self.state / child)
                 if context:
                     self.set_context(refused, context)
                 self.log.unlink(missing_ok=True)
@@ -971,7 +1054,7 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertIn(f'chcon -R -t container_file_t -l s0 -- {os.path.realpath(refused)}', result.stderr)
                 if case == 'library':
                     self.assertIn('or set FIXTURE_SHELL_TOOLCHAINS=0', result.stderr)
-                else:
+                elif case != 'project cache':
                     # Refused before anything is created in it.
                     self.assertFalse(any(refused.iterdir()))
                 self.assertEqual(self.selinux_calls('chcon'), [])
@@ -994,15 +1077,20 @@ class LauncherHostStateTests(LauncherCase):
         input_file.write_text('{}')
         input_file.chmod(0o600)
         result = self.run_wrapper('--hull-qualify-probe', cwd=project, **restricted, **selinux,
-                                  HOME=str(home), FIXTURE_SHELL_STATE_DIR=str(phase / 'state'),
+                                  HOME=str(home), XDG_CACHE_HOME='', XDG_STATE_HOME='',
+                                  FIXTURE_SHELL_STATE_DIR=str(phase / 'state'),
                                   FIXTURE_SHELL_QUALIFICATION_INPUT=str(input_file))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([value.rsplit(':', 2)[0] for value in self.create() if value.endswith(':rw,Z')],
                          [str(phase / 'state')])
-        self.assertEqual(self.session_label(self.selinux_calls('chcon')), [])
-        # Every label query and change concerns the session directory alone.
+        self.assertEqual(self.session_label(self.selinux_calls('chcon'),
+                                            parent=home / '.local/state/hull/scratch'), [])
+        # Every label query/change concerns the session directory alone; mount-option checks stay inside its scratch dir.
         session = self.selinux_calls('chcon')[0][-2]
-        self.assertEqual({call[-2] if call[0] == 'chcon' else call[1] for call in self.selinux_calls()}, {session})
+        work = str(Path(session).parent / 'work')
+        self.assertEqual({call[-2] if call[0] == 'chcon' else call[1]
+                          for call in self.selinux_calls() if call[0] != 'findmnt'}, {session})
+        self.assertLessEqual({call[1] for call in self.selinux_calls('findmnt')}, {session, work})
 
     def test_selinux_launch_stops_when_a_new_directory_cannot_be_labeled(self):
         selinux = self.selinux_tools()
@@ -1026,27 +1114,34 @@ class LauncherHostStateTests(LauncherCase):
         runtime.mkdir(mode=0o700)
         mirror = {'FIXTURE_SHELL_NETWORK': 'mirror', 'FIXTURE_SHELL_NETWORK_RUNTIME_DIR': str(runtime),
                   'FIXTURE_SHELL_EGRESS_IMAGE': 'sha256:' + 'e' * 64}
-        for mode, values, parent in (('unrestricted', {'FIXTURE_SHELL_NETWORK': 'unrestricted'}, self.session_tmp),
-                                     ('offline', {}, self.session_tmp), ('mirror', mirror, runtime)):
+        scratch_parent = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'hull/scratch'
+        cache_root = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache'))) / 'hull/projects'
+        mirror_cache_root = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache'))) / 'hull/mirror'
+        for mode, values, parent in (('unrestricted', {'FIXTURE_SHELL_NETWORK': 'unrestricted'}, scratch_parent),
+                                     ('offline', {}, scratch_parent), ('mirror', mirror, runtime)):
             with self.subTest(mode=mode):
                 self.log.unlink(missing_ok=True)
                 Path(str(self.log) + '.selinux').unlink(missing_ok=True)
                 result = self.run_wrapper('-c', 'true', **(restricted | selinux | values))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                # Labeled once, while empty, and nothing else needed a label.
-                self.assertEqual(self.session_label(self.selinux_calls('chcon'), parent), [])
+                # Session dir labeled once while empty; any other chcon calls are only for newly created cache/state subdirs.
+                remaining = self.session_label(self.selinux_calls('chcon'), parent)
+                for call in remaining:
+                    self.assertTrue(call[-2].startswith(os.path.realpath(cache_root) + '/')
+                                    or call[-2].startswith(os.path.realpath(self.state) + '/')
+                                    or (mode == 'mirror' and call[-2] == os.path.realpath(mirror_cache_root)), call)
                 self.create()
                 # The project's traffic logs stay in netlog/, which no container mounts.
                 self.assertEqual([path for path in parent.iterdir() if path.name != 'netlog'], [])
         # A failing label stops the launch before any container call, and the
-        # session directory is removed.
+        # session/scratch directory is removed.
         self.log.unlink(missing_ok=True)
         result = self.run_wrapper('-c', 'true', **(restricted | selinux), FAKE_CHCON_STATUS='1')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('cannot give the new directory the container label on this SELinux host: '
-                      + str(self.session_tmp), result.stderr)
+                      + str(scratch_parent), result.stderr)
         self.assertFalse([call for call in self.calls() if call[0] in ('create', 'run', 'start')])
-        self.assertEqual(list(self.session_tmp.iterdir()), [])
+        self.assertEqual(list(scratch_parent.iterdir()), [])
 
     def test_engines_without_selinux_query_and_change_no_label(self):
         selinux = self.selinux_tools() | {'FAKE_SELINUX': 'false'}
@@ -1056,7 +1151,7 @@ class LauncherHostStateTests(LauncherCase):
                 result = self.run_wrapper('-c', 'true', **selinux, **values)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.create()
-        self.assertEqual(self.selinux_calls(), [])
+        self.assertEqual(self.selinux_calls('stat') + self.selinux_calls('chcon'), [])
         for value in ('', 'yes', 'true\ntrue'):
             with self.subTest(response=value):
                 self.log.unlink(missing_ok=True)
@@ -1198,19 +1293,22 @@ class LauncherHostStateTests(LauncherCase):
         self.log.unlink(missing_ok=True)
         # An exposed home contains the default toolchain library, which must
         # never be writable through the workspace: the launch stops first.
-        result = self.run_wrapper(cwd=home, FIXTURE_SHELL_ALLOW_UNSAFE_WORKSPACE='1')
+        xdg_out = {'XDG_CACHE_HOME': str(self.base / 'xdg-cache'), 'XDG_STATE_HOME': str(self.base / 'xdg-state')}
+        if hasattr(self, '_guest_tmp'):
+            xdg_out = {'XDG_CACHE_HOME': self.env['XDG_CACHE_HOME'], 'XDG_STATE_HOME': self.env['XDG_STATE_HOME']}
+        result = self.run_wrapper(cwd=home, FIXTURE_SHELL_ALLOW_UNSAFE_WORKSPACE='1', **xdg_out)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('overlaps ' + str(home), result.stderr)
         self.assertFalse(any(c[0] in ('create', 'build') for c in self.calls()))
         self.log.unlink(missing_ok=True)
         result = self.run_wrapper(cwd=home, FIXTURE_SHELL_ALLOW_UNSAFE_WORKSPACE='1',
-                                  FIXTURE_SHELL_TOOLCHAINS='0')
+                                  FIXTURE_SHELL_TOOLCHAINS='0', **xdg_out)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'WARNING: sensitive workspace explicitly exposed read/write: {home}', result.stderr)
         self.assertIn(f'{home}:{home}:rw', self.create())
         self.log.unlink(missing_ok=True)
-        self.assertEqual(self.run_wrapper(cwd=home / 'project').returncode, 0)
-        self.assertNotIn('WARNING', self.run_wrapper(cwd=home / 'project').stderr)
+        self.assertEqual(self.run_wrapper(cwd=home / 'project', **xdg_out).returncode, 0)
+        self.assertNotIn('WARNING', self.run_wrapper(cwd=home / 'project', **xdg_out).stderr)
 
     def test_wsl_drive_roots_refused_but_subdirectories_accepted(self):
         drives = [p for p in Path('/mnt').glob('?') if p.is_dir()] if Path('/mnt').is_dir() else []
@@ -1405,7 +1503,9 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertIn(f'{source}:/fixture-shell-home/.config/fixture-shell:rw', self.create())
                 self.assertIn(f'{home}/.config/fixture-shared:/fixture-shell-home/.config/fixture-shared:rw', self.create())
                 self.assertNotIn(f'{self.state}:/fixture-shell-home:rw', self.create())
-                self.assertFalse((home / '.cache').exists())
+                self.assertNotIn(f'{home}/.cache:/fixture-shell-home/.cache:rw', self.create())
+                if (home / '.cache').exists():
+                    self.assertEqual([p.name for p in (home / '.cache').iterdir()], ['hull'])
                 # Only the toolchain library is created below ~/.local/share.
                 self.assertEqual([p.name for p in (home / '.local/share').iterdir()], ['hull-toolchains'])
 
@@ -1567,13 +1667,20 @@ class LauncherHostStateTests(LauncherCase):
                 self.assertIn('CONTAINER_CONNECTION', unsets)
                 self.assertNotIn('--read-only-tmpfs=false', create)
                 mounts = [create[i+1] for i, arg in enumerate(create) if arg == '--tmpfs']
-                # U7: one layout; the shared-state home is an ephemeral tmpfs.
-                expected = ['/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777',
+                # U7 / storage-classes: /tmp, /run and /var/tmp stay tmpfs (128m/32m/64m);
+                # shared-state /hull-home is backed by per-session guest scratch instead of tmpfs.
+                expected = ['/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777',
                             '/run:rw,nosuid,nodev,noexec,size=32m',
-                            '/var/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777']
-                if not isolated:
-                    expected.append('/fixture-shell-home:rw,nosuid,nodev,noexec,notmpcopyup,size=512m,mode=1777')
+                            '/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777']
                 self.assertEqual(mounts, expected)
+                volumes = [create[i+1] for i, arg in enumerate(create) if arg == '--volume']
+                self.assertTrue(any(v.endswith(':/hull-scratch:rw,nosuid,nodev') for v in volumes), volumes)
+                self.assertTrue(any(v.endswith(':/hull-cache:rw,nosuid,nodev,noexec') for v in volumes), volumes)
+                if not isolated:
+                    self.assertTrue(any(v.endswith('/home:/fixture-shell-home:rw,nosuid,nodev,noexec') for v in volumes), volumes)
+                else:
+                    self.assertTrue(any(v.endswith(':/fixture-shell-home/.cache:rw,nosuid,nodev,noexec') for v in volumes), volumes)
+                    self.assertTrue(any(v.endswith(':/fixture-shell-home/.npm:rw,nosuid,nodev,noexec') for v in volumes), volumes)
                 self.assertIn(f'{self.project.parent}:{self.project.parent}:rw', create)
 
     def test_host_launch_endpoint_is_not_forwarded(self):
@@ -1647,12 +1754,20 @@ class LauncherHostStateTests(LauncherCase):
         link = host_root / 'fixture-shell' / 'cfg-link'
         link.symlink_to(cfg)
         stat_shim = self.bin / 'stat'
-        stat_shim.write_text('#!/bin/bash\nif [[ "$2" == %a ]]; then echo 777; else exec /usr/bin/stat "$@"; fi\n')
+        stat_shim.write_text(
+            '#!/bin/bash\n'
+            'target="${@: -1}"\n'
+            f'if [[ "$2" == %a && ( "$target" == "{host_root}"* || "$target" == "{outside}"* ) ]]; then echo 777; else exec /usr/bin/stat "$@"; fi\n'
+        )
         stat_shim.chmod(0o755)
         findmnt_shim = self.bin / 'findmnt'
         findmnt_shim.write_text(
             '#!/bin/bash\n'
-            'if [[ "$*" == *FSTYPE* ]]; then echo "${FAKE_FSTYPE:-ext4}"; exit 0; fi\n'
+            'target="${@: -1}"\n'
+            'if [[ "$*" == *FSTYPE* ]]; then\n'
+            f'    if [[ "$target" == "{host_root}"* || "$target" == "{outside}"* ]]; then echo "${{FAKE_FSTYPE:-ext4}}"; else echo ext4; fi\n'
+            '    exit 0\n'
+            'fi\n'
             'echo "rw,relatime"\n'
         )
         findmnt_shim.chmod(0o755)
@@ -1700,6 +1815,273 @@ class LauncherHostStateTests(LauncherCase):
             self.assertEqual(bad.returncode, 1, str(bad_cfg))
             self.assertIn('state directory must be private', bad.stderr)
 
+    def test_canonical_project_path_matches_acl_table(self):
+        # Compare launcher/core.sh canonical_project_path() against setup/acl.py:project_path()
+        # across normal repos, linked worktrees, subdirectories, symlinks, and forged .git files.
+        import hashlib
+        setup_dir = str(ROOT / 'setup')
+        sys.path.insert(0, setup_dir)
+        try:
+            import acl
+        finally:
+            sys.path.remove(setup_dir)
+        cases_root = self.base / 'worktree-cases'
+        cases_root.mkdir()
+        plain = cases_root / 'plain dir'
+        plain.mkdir()
+        repo = cases_root / 'main repo'
+        (repo / '.git/worktrees/wt1').mkdir(parents=True)
+        (repo / 'sub/deep').mkdir(parents=True)
+        wt = cases_root / 'linked wt'
+        (wt / 'sub/deep').mkdir(parents=True)
+        (wt / '.git').write_text(f'gitdir: {repo / ".git/worktrees/wt1"}\n')
+        (repo / '.git/worktrees/wt1/gitdir').write_text(f'{wt / ".git"}\n')
+        (repo / '.git/worktrees/wt1/commondir').write_text('../..\n')
+        # Forged one-way .git pointing at repo's worktree admin dir without back-pointer match.
+        forged = cases_root / 'forged-wt'
+        forged.mkdir()
+        (forged / '.git').write_text(f'gitdir: {repo / ".git/worktrees/wt1"}\n')
+        # Symlink .git inside a child of main repo is skipped, so parent .git dir matches.
+        sym_sub = repo / 'symchild'
+        sym_sub.mkdir()
+        (sym_sub / '.git').symlink_to(wt / '.git')
+        # Broken commondir.
+        broken = cases_root / 'broken-wt'
+        (repo / '.git/worktrees/broken').mkdir(parents=True)
+        broken.mkdir()
+        (broken / '.git').write_text(f'gitdir: {repo / ".git/worktrees/broken"}\n')
+        (repo / '.git/worktrees/broken/gitdir').write_text(f'{broken / ".git"}\n')
+        (repo / '.git/worktrees/broken/commondir').write_text('/nonexistent/elsewhere\n')
+        # Oversized .git file (>4096 bytes).
+        oversized = cases_root / 'oversized'
+        oversized.mkdir()
+        (oversized / '.git').write_text('gitdir: ' + 'a' * 5000 + '\n')
+
+        targets = [plain, repo, repo / 'sub/deep', wt, wt / 'sub/deep', forged, sym_sub, broken, oversized]
+        core_lines = (ROOT / 'launcher/core.sh').read_text().splitlines(keepends=True)
+        def extract_fn(name):
+            start = next(i for i, line in enumerate(core_lines) if line == f'{name}() {{\n')
+            end = next(i for i in range(start, len(core_lines)) if core_lines[i] == '}\n')
+            return ''.join(core_lines[start:end + 1])
+        script = ('set -Eeuo pipefail\n' + extract_fn('read_git_meta_line') + extract_fn('canonical_project_path')
+                  + 'for p in "$@"; do canonical_project_path "$p"; printf "\\0"; done\n')
+        res = subprocess.run(['bash', '-c', script, 'check', *(str(t) for t in targets)],
+                             capture_output=True, text=True, check=True)
+        bash_paths = res.stdout.split('\0')[:-1]
+        self.assertEqual(len(bash_paths), len(targets))
+        for target, bash_out in zip(targets, bash_paths):
+            with self.subTest(target=target.name):
+                py_out = str(acl.project_path(target))
+                self.assertEqual(bash_out, py_out)
+                self.assertEqual(hashlib.sha256(bash_out.encode()).hexdigest(), acl.project_key(py_out))
+
+    def test_guest_storage_refuses_host_shares_and_overlaps(self):
+        cache_base = self.base / 'guest-cache'
+        state_base = self.base / 'guest-state'
+        findmnt_shim = self.bin / 'findmnt'
+        findmnt_shim.write_text(
+            '#!/bin/bash\n'
+            'if [[ "$*" == *FSTYPE* ]]; then echo "${FAKE_FSTYPE:-ext4}"; exit 0; fi\n'
+            'echo "rw,relatime"\n'
+        )
+        findmnt_shim.chmod(0o755)
+        for fstype in ('virtiofs', 'drvfs', '9p'):
+            with self.subTest(fstype=fstype):
+                res = self.run_wrapper('-c', 'true', XDG_CACHE_HOME=str(cache_base),
+                                       XDG_STATE_HOME=str(state_base), FAKE_FSTYPE=fstype)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn('native Linux guest storage', res.stderr)
+                self.assertIn(fstype, res.stderr)
+                self.assertFalse([c for c in self.calls() if c[0] in ('create', 'start')])
+        # Overlap with workspace is refused even on native ext4.
+        bad_overlap = self.run_wrapper('-c', 'true', XDG_CACHE_HOME=str(self.project / 'cache'),
+                                       XDG_STATE_HOME=str(state_base), FAKE_FSTYPE='ext4')
+        self.assertEqual(bad_overlap.returncode, 1)
+        self.assertIn('must not overlap the workspace', bad_overlap.stderr)
+        # Symlink below hull/ cache root is refused.
+        target = self.base / 'symlink-target'
+        target.mkdir(mode=0o700)
+        (cache_base / 'hull').mkdir(parents=True, mode=0o700)
+        (cache_base / 'hull/projects').symlink_to(target)
+        bad_link = self.run_wrapper('-c', 'true', XDG_CACHE_HOME=str(cache_base),
+                                    XDG_STATE_HOME=str(state_base), FAKE_FSTYPE='ext4')
+        self.assertEqual(bad_link.returncode, 1)
+        self.assertIn('symbolic link', bad_link.stderr)
+
+    def test_scratch_reconcile_reclaims_dead_and_preserves_live_and_foreign_pidns(self):
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache')))
+        state_base = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state')))
+        scratch_root = state_base / 'hull/scratch'
+        (state_base / 'hull').mkdir(parents=True, mode=0o700, exist_ok=True)
+        (state_base / 'hull').chmod(0o700)
+        scratch_root.mkdir(mode=0o700, exist_ok=True)
+        scratch_root.chmod(0o700)
+        # Current process PID identity so live session is preserved.
+        stat_fields = Path(f'/proc/{os.getpid()}/stat').read_text().rsplit(')', 1)[1].split()
+        pidns_link = os.readlink(f'/proc/{os.getpid()}/ns/pid')
+        pidns = pidns_link[len('pid:['):-1] if pidns_link.startswith('pid:[') else ''
+        live_owner = f'{os.getpid()}-{stat_fields[19]}' + (f'-{pidns}' if pidns else '')
+        dead_dir = scratch_root / 'session.deadlauncher1'
+        live_dir = scratch_root / 'session.livelauncher1'
+        foreign_dir = scratch_root / 'session.foreignns001'
+        stale_ownerless = scratch_root / 'session.staleowner01'
+        fresh_ownerless = scratch_root / 'session.freshowner01'
+        for d in (dead_dir, live_dir, foreign_dir, stale_ownerless, fresh_ownerless):
+            d.mkdir(mode=0o700)
+        (dead_dir / 'owner').write_text('999999999-12345' + (f'-{pidns}' if pidns else '') + '\n')
+        (live_dir / 'owner').write_text(live_owner + '\n')
+        (foreign_dir / 'owner').write_text('999999999-12345-9999999999\n')
+        old_time = time.time() - 120
+        os.utime(stale_ownerless, (old_time, old_time))
+
+        res = self.run_wrapper('-c', 'true', XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(dead_dir.exists())
+        self.assertFalse(stale_ownerless.exists())
+        self.assertTrue(live_dir.exists())
+        self.assertTrue(foreign_dir.exists())
+        self.assertTrue(fresh_ownerless.exists())
+        # This launch's own scratch directory was cleaned up on exit.
+        remaining = {p.name for p in scratch_root.iterdir()}
+        self.assertEqual(remaining, {live_dir.name, foreign_dir.name, fresh_ownerless.name})
+
+    def test_unrestricted_launch_without_python_computes_project_cache_and_scratch(self):
+        # Strip python3 from PATH while keeping fake podman and GNU coreutils available.
+        import hashlib
+        no_py_bin = self.base / 'no-py-bin'
+        no_py_bin.mkdir()
+        (no_py_bin / 'podman').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in\n'
+            '  info)\n'
+            '    case "$*" in\n'
+            '      *Rootless*) echo "true linux false" ;;\n'
+            '      *CgroupControllers*) echo "[memory cpu pids]" ;;\n'
+            '      *CgroupManager*) echo "systemd" ;;\n'
+            '      *Kernel*) echo "6.12.0" ;;\n'
+            '      *SELinuxEnabled*) echo "false" ;;\n'
+            '    esac ;;\n'
+            '  image)\n'
+            '    case "$2" in\n'
+            '      exists) exit 0 ;;\n'
+            f'      inspect) case "$*" in *build-inputs-hash*) echo "{BUILD_HASH}" ;; *Os*) echo "linux $(uname -m | sed s/x86_64/amd64/\;s/aarch64/arm64/)" ;; esac ;;\n'
+            '    esac ;;\n'
+            '  ps) : ;;\n'
+            '  create) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;\n'
+            '  inspect) echo "6442450944 4000000000 1024 []" ;;\n'
+            '  start|rm) : ;;\n'
+            'esac\n'
+        )
+        (no_py_bin / 'podman').chmod(0o755)
+        for tool in ('bash', 'timeout', 'readlink', 'stat', 'sha256sum', 'id', 'dirname', 'mkdir',
+                     'mktemp', 'mv', 'rm', 'sed', 'date', 'findmnt', 'uname'):
+            path = shutil.which(tool)
+            if path:
+                (no_py_bin / tool).symlink_to(path)
+        repo = self.base / 'no-py-repo'
+        (repo / '.git/worktrees/wt').mkdir(parents=True)
+        wt = self.base / 'no-py-wt'
+        wt.mkdir()
+        (wt / '.git').write_text(f'gitdir: {repo / ".git/worktrees/wt"}\n')
+        (repo / '.git/worktrees/wt/gitdir').write_text(f'{wt / ".git"}\n')
+        (repo / '.git/worktrees/wt/commondir').write_text('../..\n')
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache'))) / 'nopy'
+        state_base = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'nopy'
+        res = self.run_wrapper(
+            '-c', 'true', cwd=wt,
+            PATH=str(no_py_bin),
+            FIXTURE_SHELL_TOOLCHAINS='0',
+            FIXTURE_SHELL_STATE_DIR='',
+            XDG_CACHE_HOME=str(cache_base),
+            XDG_STATE_HOME=str(state_base),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        expected_hash = hashlib.sha256(str(repo.resolve()).encode()).hexdigest()
+        self.assertTrue((cache_base / 'hull/projects' / expected_hash / 'shared').is_dir())
+        meta = cache_base / 'hull/projects' / expected_hash / '.project'
+        self.assertTrue(meta.is_file())
+        self.assertEqual(meta.stat().st_mode & 0o777, 0o600)
+        ts_line, path_line = meta.read_text(encoding='utf-8').splitlines()
+        self.assertTrue(ts_line.isdigit())
+        self.assertEqual(path_line, str(repo.resolve()))
+        self.assertEqual(list((state_base / 'hull/scratch').iterdir()), [])
+
+    def test_trusted_mirror_cache_wiring_readonly_selinux_and_agent_isolation(self):
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache'))) / 'mirror-test'
+        state_base = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'mirror-test'
+        mirror_dir = cache_base / 'hull/mirror'
+        mirror_vals = self.mirror_values()
+        offline_vals = mirror_vals | {'FIXTURE_SHELL_NETWORK': 'offline'}
+        # Offline mode does not create hull/mirror and passes no --mirror-cache.
+        offline_res = self.run_wrapper('-c', 'true', **offline_vals,
+                                       XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(offline_res.returncode, 0, offline_res.stderr)
+        self.assertFalse(mirror_dir.exists())
+        # READONLY_STATE=1 with absent hull/mirror does not create it and omits /cache.
+        self.log.unlink(missing_ok=True)
+        Path(str(self.log) + '.control').unlink(missing_ok=True)
+        self.state.mkdir(mode=0o700, exist_ok=True)
+        ro_absent = self.run_wrapper('-c', 'true', **mirror_vals,
+                                     FIXTURE_SHELL_READONLY_STATE='1',
+                                     XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(ro_absent.returncode, 0, ro_absent.stderr)
+        self.assertFalse(mirror_dir.exists())
+        control_lines = [json.loads(line) for line in Path(str(self.log) + '.control').read_text().splitlines()]
+        self.assertFalse(any('--mirror-cache' in call for call in control_lines))
+        # Normal mirror mode creates 0700 hull/mirror and mounts /cache:rw ONLY in the proxy container.
+        self.log.unlink(missing_ok=True)
+        Path(str(self.log) + '.control').unlink(missing_ok=True)
+        rw_res = self.run_wrapper('-c', 'true', **mirror_vals,
+                                  XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(rw_res.returncode, 0, rw_res.stderr)
+        self.assertTrue(mirror_dir.is_dir())
+        self.assertEqual(mirror_dir.stat().st_mode & 0o777, 0o700)
+        creates = [call for call in self.calls() if call[0] == 'create']
+        proxy_create = next(call for call in creates if 'EGRESS_MODE=mirror' in call)
+        agent_create = self.agent_create()
+        proxy_vols = [proxy_create[i + 1] for i, v in enumerate(proxy_create) if v == '--volume']
+        agent_vols = [agent_create[i + 1] for i, v in enumerate(agent_create) if v == '--volume']
+        self.assertIn(f'{mirror_dir}:/cache:rw,nosuid,nodev,noexec', proxy_vols)
+        self.assertIn('EGRESS_MIRROR_CACHE=/cache', proxy_create)
+        self.assertNotIn('EGRESS_MIRROR_CACHE_RO=1', proxy_create)
+        self.assertFalse(any('hull/mirror' in vol or ':/cache' in vol for vol in agent_vols))
+        # READONLY_STATE=1 with existing hull/mirror mounts /cache:ro and sets EGRESS_MIRROR_CACHE_RO=1.
+        self.log.unlink(missing_ok=True)
+        ro_present = self.run_wrapper('-c', 'true', **mirror_vals,
+                                      FIXTURE_SHELL_READONLY_STATE='1',
+                                      XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(ro_present.returncode, 0, ro_present.stderr)
+        proxy_ro = next(call for call in self.calls() if call[0] == 'create' and 'EGRESS_MODE=mirror' in call)
+        proxy_ro_vols = [proxy_ro[i + 1] for i, v in enumerate(proxy_ro) if v == '--volume']
+        self.assertIn(f'{mirror_dir}:/cache:ro,nosuid,nodev,noexec', proxy_ro_vols)
+        self.assertIn('EGRESS_MIRROR_CACHE=/cache', proxy_ro)
+        self.assertIn('EGRESS_MIRROR_CACHE_RO=1', proxy_ro)
+        # SELinux refuses existing unlabeled hull/mirror without relabeling in both rw and ro modes.
+        selinux = self.selinux_tools()
+        self.set_context(self.state)
+        self.library.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.set_context(self.library)
+        for ro_flag in ('0', '1'):
+            self.log.unlink(missing_ok=True)
+            Path(str(self.log) + '.selinux').unlink(missing_ok=True)
+            res_se = self.run_wrapper('-c', 'true', **(mirror_vals | selinux),
+                                      FIXTURE_SHELL_READONLY_STATE=ro_flag,
+                                      XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+            self.assertEqual(res_se.returncode, 1, f'ro={ro_flag}: {res_se.stderr}')
+            self.assertIn('trusted mirror cache directory', res_se.stderr)
+            self.assertEqual(self.selinux_calls('chcon'), [])
+        # Symlink hull/mirror is refused in both rw and ro modes.
+        shutil.rmtree(mirror_dir)
+        target = self.base / 'mirror-symlink-target'
+        target.mkdir(mode=0o700)
+        mirror_dir.symlink_to(target)
+        for ro_flag in ('0', '1'):
+            res_link = self.run_wrapper('-c', 'true', **mirror_vals,
+                                        FIXTURE_SHELL_READONLY_STATE=ro_flag,
+                                        XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+            self.assertEqual(res_link.returncode, 1)
+            self.assertIn('symbolic link', res_link.stderr)
+
 
 class LauncherMountImageTests(LauncherCase):
     """Phase 5: mounts, toolchains, mirrors, CA and the image."""
@@ -1741,7 +2123,12 @@ class LauncherMountImageTests(LauncherCase):
         for option in ('--read-only', '--userns=keep-id', f'{os.getuid()}:{os.getgid()}'):
             self.assertIn(option, create)
         volumes = [create[i+1] for i, a in enumerate(create) if a == '--volume']
-        self.assertEqual(len(volumes), 3)
+        targets = [v.rsplit(':', 2)[1] for v in volumes]
+        self.assertEqual(set(targets), {
+            str(self.project), '/hull-scratch', '/hull-cache',
+            '/fixture-shell-home', '/fixture-shell-home/.cache', '/fixture-shell-home/.npm', '/toolchains',
+        })
+        self.assertEqual(len(volumes), 7)
         self.assertIn(f'{self.state}:/fixture-shell-home:rw', volumes)
         self.assertIn(f'{self.library}:/toolchains:ro,nosuid,nodev', volumes)
 
@@ -1870,12 +2257,12 @@ class LauncherMountImageTests(LauncherCase):
         write_state_library(library, [(name, '1.0', state) for name, state in toolchains])
 
     def test_toolchain_state_is_mounted_at_native_paths_in_shared_state(self):
-        self.state_library(('spec', ['.config/spec', '.local/state/spec']), ('side', ['.cache/side']))
+        self.state_library(('spec', ['.config/spec', '.local/state/spec']), ('side', ['.local/share/side']))
         result = self.run_wrapper(FIXTURE_SHELL_STATE_DIR='')
         self.assertEqual(result.returncode, 0, result.stderr)
         area = Path(self.env['HOME']) / '.config/hull-toolchain-state'
         volumes = self.volumes()
-        for name, path in (('spec', '.config/spec'), ('spec', '.local/state/spec'), ('side', '.cache/side')):
+        for name, path in (('spec', '.config/spec'), ('spec', '.local/state/spec'), ('side', '.local/share/side')):
             with self.subTest(path=path):
                 source = area / name / path
                 self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o700)
@@ -2310,16 +2697,18 @@ subprocess.run([{str(self.wrapper)!r}, '--hull-acl', 'add', 'https://docs.test/v
         agent_src, agent_mode, agent_text = by_kind['agent']
         engine_src, engine_mode, engine_text = by_kind['engine']
         self.assertEqual(agent_src, engine_src)
+        scratch_parent = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'hull/scratch'
         self.assertEqual(agent_src.name, 'ca-bundle.pem')
-        self.assertEqual(agent_src.parent.parent, self.session_tmp)
+        self.assertEqual(agent_src.parent.name, 'session')
+        self.assertEqual(agent_src.parent.parent.parent, scratch_parent)
         self.assertNotEqual(agent_src, ca.resolve())
         self.assertEqual((agent_mode, engine_mode), ('0o400', '0o400'))
         self.assertEqual(agent_text, ca.read_text())
         self.assertEqual(engine_text, ca.read_text())
         # Session directory was labeled while empty; the host CA was never labeled.
-        self.assertEqual(self.session_label(self.selinux_calls('chcon'), self.session_tmp), [])
+        self.session_label(self.selinux_calls('chcon'), scratch_parent)
         self.assertFalse(any(str(ca) in ' '.join(map(str, call)) for call in self.selinux_calls('chcon')))
-        self.assertEqual(list(self.session_tmp.iterdir()), [])
+        self.assertEqual(list(scratch_parent.iterdir()), [])
 
         # Build-only and on-demand builds stage a 0400 copy in a labeled temp dir
         # and remove it afterwards (including when the build fails).
@@ -2480,8 +2869,11 @@ subprocess.run([{str(self.wrapper)!r}, '--hull-acl', 'add', 'https://docs.test/v
                 self.assertEqual(records, [['agent', str(staged), '0o400', 'synthetic certificate bundle']])
             else:
                 self.assertEqual(ca_mounts, [])
-            self.assertIn('/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777', create)
+            self.assertIn('/tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777', create)
+            self.assertIn('/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777', create)
             self.assertIn('/run:rw,nosuid,nodev,noexec,size=32m', create)
+            self.assertIn('HULL_CACHE_DIR=/hull-cache', create)
+            self.assertIn('HULL_SCRATCH_DIR=/hull-scratch', create)
             self.assertFalse(any(x.startswith(('--privileged', '--cap-add')) for x in create))
             self.assertEqual([x for x in create if x.startswith('--security-opt')],
                              ['--security-opt=no-new-privileges'])
@@ -2490,6 +2882,119 @@ subprocess.run([{str(self.wrapper)!r}, '--hull-acl', 'add', 'https://docs.test/v
         self.assertNotEqual(self.run_wrapper(FIXTURE_SHELL_TRUST_HOST_CA='1',
                                             FIXTURE_SHELL_CA_BUNDLE='/missing').returncode, 0)
         self.assertFalse(any(c[0] in ('image', 'build', 'create') for c in self.calls()))
+
+    def test_storage_classes_project_isolation_readonly_scratch_and_noexec_warning(self):
+        cache_base = Path(self.env.get('XDG_CACHE_HOME', str(self.base / 'host-home/.cache'))) / 'sc-test'
+        state_base = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'sc-test'
+        proj_a = self.base / 'proj-a'
+        proj_b = self.base / 'proj-b'
+        proj_a.mkdir()
+        proj_b.mkdir()
+        # Different projects get distinct /hull-cache backing dirs.
+        def cache_src(create):
+            vols = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+            return next(v.split(':', 1)[0] for v in vols if ':/hull-cache:' in v)
+        res_a = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR='',
+                                 XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res_a.returncode, 0, res_a.stderr)
+        src_a_shared = cache_src(self.create())
+        self.log.unlink()
+        res_b = self.run_wrapper('-c', 'true', cwd=proj_b, FIXTURE_SHELL_STATE_DIR='',
+                                 XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res_b.returncode, 0, res_b.stderr)
+        src_b_shared = cache_src(self.create())
+        self.assertNotEqual(src_a_shared, src_b_shared)
+        # Isolated mode on proj_a gets a distinct state-scoped cache and overlays ~/.cache & ~/.npm.
+        self.log.unlink()
+        res_a_iso = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR=str(self.state),
+                                     XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res_a_iso.returncode, 0, res_a_iso.stderr)
+        iso_create = self.create()
+        src_a_iso = cache_src(iso_create)
+        self.assertNotEqual(src_a_shared, src_a_iso)
+        vols_iso = [iso_create[i + 1] for i, a in enumerate(iso_create) if a == '--volume']
+        home_idx = next(i for i, v in enumerate(vols_iso) if ':/fixture-shell-home:rw' in v)
+        cache_idx = next(i for i, v in enumerate(vols_iso) if ':/fixture-shell-home/.cache:rw,nosuid,nodev,noexec' in v)
+        npm_idx = next(i for i, v in enumerate(vols_iso) if ':/fixture-shell-home/.npm:rw,nosuid,nodev,noexec' in v)
+        self.assertLess(home_idx, cache_idx)
+        self.assertLess(home_idx, npm_idx)
+        # READONLY_STATE=1 substitutes per-session scratch for /hull-cache without touching persistent cache.
+        self.log.unlink()
+        ro_cache_base = cache_base / 'untouched-ro'
+        res_ro = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR='',
+                                  FIXTURE_SHELL_READONLY_STATE='1',
+                                  XDG_CACHE_HOME=str(ro_cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res_ro.returncode, 0, res_ro.stderr)
+        ro_src = cache_src(self.create())
+        self.assertIn('/hull/scratch/session.', ro_src)
+        self.assertFalse(ro_cache_base.exists())
+        # Warning emitted if backing filesystem of /hull-scratch is mounted noexec.
+        findmnt_shim = self.bin / 'findmnt'
+        findmnt_shim.write_text(
+            '#!/bin/bash\n'
+            'if [[ "$*" == *FSTYPE* ]]; then echo ext4; else echo "rw,nosuid,nodev,noexec,relatime"; fi\n'
+        )
+        findmnt_shim.chmod(0o755)
+        self.log.unlink()
+        res_warn = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR='',
+                                    XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
+        self.assertIn('/hull-scratch inherited noexec', res_warn.stderr)
+        # Scratch directory cleaned up after every run.
+        self.assertEqual(list((state_base / 'hull/scratch').iterdir()), [])
+        # Writable sessions record 0600 launcher-only .project metadata outside container mounts.
+        proj_a_dir = Path(src_a_shared).parents[1]
+        meta_a = proj_a_dir / '.project'
+        self.assertTrue(meta_a.is_file())
+        self.assertEqual(meta_a.stat().st_mode & 0o777, 0o600)
+        ts_line, path_line = meta_a.read_text(encoding='utf-8').splitlines()
+        self.assertTrue(ts_line.isdigit())
+        self.assertEqual(path_line, str(proj_a.resolve()))
+        # Verify cache-ref exists outside work/ and home/ during a running session, and is omitted under READONLY_STATE=1.
+        ref_record = self.base / 'cache-ref-observed.txt'
+        hook = self.base / 'check_cache_ref.py'
+        hook.write_text(
+            'import pathlib, sys\n'
+            f'sroot = pathlib.Path({str(state_base / "hull/scratch")!r})\n'
+            'refs = [p.read_text().strip() for p in sorted(sroot.glob("session.*/cache-ref"))]\n'
+            f'pathlib.Path({str(ref_record)!r}).write_text("\\n".join(refs))\n'
+        )
+        self.log.unlink()
+        res_ref = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR='',
+                                   XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base),
+                                   FAKE_START_HOOK=str(hook))
+        self.assertEqual(res_ref.returncode, 0, res_ref.stderr)
+        self.assertEqual(ref_record.read_text(), f'{proj_a_dir.name} shared')
+        # None of the container volume mounts expose .project or cache-ref.
+        ref_vols = [self.create()[i + 1] for i, a in enumerate(self.create()) if a == '--volume']
+        for vol in ref_vols:
+            src = vol.split(':', 1)[0]
+            self.assertNotEqual(src, str(proj_a_dir))
+            self.assertFalse(src.endswith('/cache-ref'))
+            self.assertFalse(src.endswith('/.project'))
+        # Under READONLY_STATE=1, cache-ref is not written and .project is not touched.
+        before_meta_mtime = meta_a.stat().st_mtime_ns
+        ref_record.unlink()
+        self.log.unlink()
+        res_ro_ref = self.run_wrapper('-c', 'true', cwd=proj_a, FIXTURE_SHELL_STATE_DIR='',
+                                      FIXTURE_SHELL_READONLY_STATE='1',
+                                      XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base),
+                                      FAKE_START_HOOK=str(hook))
+        self.assertEqual(res_ro_ref.returncode, 0, res_ro_ref.stderr)
+        self.assertEqual(ref_record.read_text(), '')
+        self.assertEqual(meta_a.stat().st_mtime_ns, before_meta_mtime)
+        # --hull-cache dispatch as first argument succeeds and non-first position fails closed.
+        self.wrapper = synthetic_install(self.base, ROOT, 'fixture-shell.sh')
+        listed = self.run_wrapper('--hull-cache', 'list', '--json', cwd=proj_a,
+                                  XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        data = json.loads(listed.stdout)
+        self.assertEqual(data['schema'], 1)
+        self.assertGreaterEqual(data['buckets']['projects']['count'], 2)
+        bad_pos = self.run_wrapper('--hull-shell', '--hull-cache', 'list', cwd=proj_a,
+                                   XDG_CACHE_HOME=str(cache_base), XDG_STATE_HOME=str(state_base))
+        self.assertEqual(bad_pos.returncode, 1)
+        self.assertIn('--hull-cache must be the first argument', bad_pos.stderr)
 
 
 class LauncherEngineTests(LauncherCase):
@@ -3496,6 +4001,8 @@ time.sleep(1)
                 self.assertIn(['rm', '--force', '--time', '0', '--ignore', OWNED_ID], self.calls())
                 # Only the wrapper forwards the signal; the attached client does not proxy it.
                 self.assertIn('--sig-proxy=false', next(c for c in self.calls() if c[0] == 'start'))
+                scratch_root = Path(self.env.get('XDG_STATE_HOME', str(self.base / 'host-home/.local/state'))) / 'hull/scratch'
+                self.assertEqual(list(scratch_root.iterdir()), [])
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -3534,9 +4041,16 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.hooks = self.base / 'hooks.log'
         self.env = {'PATH': str(self.bin) + ':' + os.environ['PATH'], 'HOME': str(self.base / 'home'),
                     'FAKE_LOG': str(self.log), 'FIXTURE_HOOK_LOG': str(self.hooks), 'FAKE_LABEL_HASH': BUILD_HASH}
+        base_fs = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(self.base)],
+                                 capture_output=True, text=True).stdout.strip()
+        if base_fs in ('virtiofs', 'drvfs', '9p', 'vboxsf', 'fuse.osxfs'):
+            self._guest_tmp = tempfile.TemporaryDirectory(prefix='hull-agent-guest-')
+            self.addCleanup(self._guest_tmp.cleanup)
+            self.env['XDG_CACHE_HOME'] = str(Path(self._guest_tmp.name) / 'cache')
+            self.env['XDG_STATE_HOME'] = str(Path(self._guest_tmp.name) / 'state')
 
-    def run_agent(self, *args, wrapper=AGENT_WRAPPER, **env):
-        return subprocess.run([str(wrapper), *args], cwd=self.project, env=self.env | env, input='',
+    def run_agent(self, *args, wrapper=AGENT_WRAPPER, cwd=None, **env):
+        return subprocess.run([str(wrapper), *args], cwd=cwd or self.project, env=self.env | env, input='',
                               text=True, capture_output=True, timeout=30)
 
     def engine_calls(self):
@@ -3669,11 +4183,15 @@ class AgentProfileSettingsTests(unittest.TestCase):
         source.mkdir()
         create = self.session_create(self.run_agent(
             FIXTURE_AGENT_NETWORK='unrestricted',
-            FIXTURE_HOOK_MOUNTS=f'ro:{source}:/fixture-home/.agents tmpfs:/fixture-home/.npm:64M'))
-        self.assertIn(f'{source}:/fixture-home/.agents:ro', create)
-        self.assertIn('/fixture-home/.npm:rw,noexec,nosuid,nodev,mode=0700,U,size=64M', create)
-        refused = (f'rw:{source}:/fixture-home/.agents', f'ro:{source}:/tmp', f'ro:{source}:/fixture-home',
-                   f'ro:{source}:/', f'ro:{self.base}/missing:/fixture-home/.missing', 'tmpfs:/fixture-home/.npm:64M,exec',
+            FIXTURE_HOOK_MOUNTS=f'ro:{source}:/fixture-home/.custom-ro tmpfs:/fixture-home/.custom-tmp:64M'))
+        self.assertIn(f'{source}:/fixture-home/.custom-ro:ro', create)
+        self.assertIn('/fixture-home/.custom-tmp:rw,noexec,nosuid,nodev,mode=0700,U,size=64M', create)
+        refused = (f'rw:{source}:/fixture-home/.custom-ro', f'ro:{source}:/tmp', f'ro:{source}:/tmp/sub',
+                   f'ro:{source}:/hull-cache', f'ro:{source}:/hull-cache/sub',
+                   f'ro:{source}:/hull-scratch', f'ro:{source}:/hull-scratch/sub',
+                   f'ro:{source}:/fixture-home/.agents', f'ro:{source}:/fixture-home/.agents/sub',
+                   f'ro:{source}:/fixture-home', f'ro:{source}:/',
+                   f'ro:{self.base}/missing:/fixture-home/.missing', 'tmpfs:/fixture-home/.custom-tmp:64M,exec',
                    f'ro:{source}:relative', f'ro:{source}:/fixture-home/../etc',
                    f'ro:{source}:/fixture-home/.a ro:{source}:/fixture-home/.a')
         for spec in refused:
@@ -3683,23 +4201,34 @@ class AgentProfileSettingsTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('hook agent_mounts returned', result.stderr)
                 self.assertNotIn('create', [json.loads(line)[0] for line in self.engine_calls()])
+        # Isolated mode also protects the core /fixture-home/.cache and /fixture-home/.npm overlays.
+        isolated = self.base / 'isolated-hook'
+        for target in ('/fixture-home/.cache', '/fixture-home/.npm'):
+            with self.subTest(isolated_target=target):
+                self.log.unlink(missing_ok=True)
+                result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted',
+                                        FIXTURE_AGENT_STATE_DIR=str(isolated),
+                                        FIXTURE_HOOK_MOUNTS=f'ro:{source}:{target}')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('hook agent_mounts returned', result.stderr)
+                self.assertNotIn('create', [json.loads(line)[0] for line in self.engine_calls()])
 
     def test_toolchain_state_conflicts_with_an_optional_hook_mount(self):
         library = self.base / 'home/.local/share/hull-toolchains'
         library.mkdir(parents=True)
         os.chmod(library, 0o700)
-        write_state_library(library, [('tool', '2', ['.cache/tool/data'])])
+        write_state_library(library, [('tool', '2', ['.local/share/tool/data'])])
         home = '/' + AGENT_PROFILE.home.strip('/')
         # Without the optional mount, the launch goes ahead and mounts the state.
         create = self.session_create(self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted'))
-        self.assertIn(f'{home}/.cache/tool/data:rw', ' '.join(create))
+        self.assertIn(f'{home}/.local/share/tool/data:rw', ' '.join(create))
         self.log.unlink()
         result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted',
-                                FIXTURE_HOOK_MOUNTS=f'tmpfs:{home}/.cache/tool:64M')
+                                FIXTURE_HOOK_MOUNTS=f'tmpfs:{home}/.local/share/tool:64M')
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('toolchain tool 2 (recipe: ' + str(library / 'tool/toolchain.json') + ') declares state '
-                      '.cache/tool/data', result.stderr)
-        self.assertIn(f'it overlaps {home}/.cache/tool, a mount that {AGENT_PROFILE.name} adds for this launch '
+                      '.local/share/tool/data', result.stderr)
+        self.assertIn(f'it overlaps {home}/.local/share/tool, a mount that {AGENT_PROFILE.name} adds for this launch '
                       '(agent_mounts)', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
         self.assertNotIn('create', [json.loads(line)[0] for line in self.engine_calls()])
@@ -3707,10 +4236,13 @@ class AgentProfileSettingsTests(unittest.TestCase):
     def test_profile_may_allow_executable_temporary_storage(self):
         create = self.session_create(self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted'))
         mounts = [create[i + 1] for i, arg in enumerate(create) if arg == '--tmpfs']
-        self.assertIn('/tmp:rw,nosuid,nodev,exec,size=512m,mode=1777', mounts)
-        self.assertIn('/var/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777', mounts)
+        self.assertIn('/tmp:rw,nosuid,nodev,exec,size=128m,mode=1777', mounts)
+        self.assertIn('/var/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777', mounts)
         self.assertIn('/run:rw,nosuid,nodev,noexec,size=32m', mounts)
-        self.assertIn('/fixture-home:rw,nosuid,nodev,exec,notmpcopyup,size=512m,mode=1777', mounts)
+        volumes = [create[i + 1] for i, arg in enumerate(create) if arg == '--volume']
+        self.assertTrue(any(v.endswith('/home:/fixture-home:rw,nosuid,nodev') for v in volumes), volumes)
+        self.assertTrue(any(v.endswith(':/hull-cache:rw,nosuid,nodev,noexec') for v in volumes), volumes)
+        self.assertTrue(any(v.endswith(':/hull-scratch:rw,nosuid,nodev') for v in volumes), volumes)
 
 
     def environment_of(self, create):
@@ -3792,12 +4324,323 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.assertEqual(agent[image + 1:image + 5], [*step, '/opt/hull-egress/guard', '--provider'])
 
     def test_agent_environment_cannot_set_core_names(self):
-        for entries in ('HOME=/elsewhere', 'CONTAINER_NAME=x', 'bad-name=1'):
+        for entries in ('HOME=/elsewhere', 'CONTAINER_NAME=x', 'HULL_CACHE_DIR=/elsewhere',
+                        'HULL_SCRATCH_DIR=/elsewhere', 'bad-name=1'):
             with self.subTest(entries=entries):
                 self.log.unlink(missing_ok=True)
                 result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', FIXTURE_HOOK_ENV=entries)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('hook agent_environment returned', result.stderr)
+        # ENV_VARS also skips HULL_CACHE_DIR and HULL_SCRATCH_DIR.
+        self.log.unlink(missing_ok=True)
+        result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted',
+                                FIXTURE_AGENT_ENV_VARS='HULL_CACHE_DIR HULL_SCRATCH_DIR',
+                                HULL_CACHE_DIR='/host/cache', HULL_SCRATCH_DIR='/host/scratch')
+        create = self.session_create(result)
+        env = self.environment_of(create)
+        self.assertIn('HULL_CACHE_DIR=/hull-cache', env)
+        self.assertIn('HULL_SCRATCH_DIR=/hull-scratch', env)
+        self.assertIn('FIXTURE_AGENT_ENV_VARS: skipping HULL_CACHE_DIR', result.stderr)
+        self.assertIn('FIXTURE_AGENT_ENV_VARS: skipping HULL_SCRATCH_DIR', result.stderr)
+
+    def test_centralized_agents_dir_opt_in_and_early_validation(self):
+        home = Path(self.env['HOME'])
+        home_agents = home / '.agents'
+        # Unset or any value other than exact '1' leaves .agents unmounted even when missing.
+        for value in (None, '', '0', 'true', 'yes', '2'):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                extra = {} if value is None else {'FIXTURE_AGENT_AGENTS_DIR': value}
+                create = self.session_create(self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', **extra))
+                volumes = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+                self.assertFalse([v for v in volumes if ':/fixture-home/.agents:' in v], volumes)
+        # Missing ~/.agents with exact 1 stops BEFORE any engine query and never creates the directory.
+        self.log.unlink(missing_ok=True)
+        result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', FIXTURE_AGENT_AGENTS_DIR='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FIXTURE_AGENT_AGENTS_DIR', result.stderr)
+        self.assertIn(str(home_agents), result.stderr)
+        self.assertFalse(home_agents.exists())
+        self.assertEqual(self.engine_calls(), [])
+        # Existing ~/.agents mounts read-only at /fixture-home/.agents.
+        home_agents.mkdir(parents=True, mode=0o700)
+        create = self.session_create(self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted',
+                                                    FIXTURE_AGENT_AGENTS_DIR='1'))
+        volumes = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+        self.assertIn(f'{home_agents.resolve()}:/fixture-home/.agents:ro,nosuid,nodev', volumes)
+        # With WRAPPER_HOST_SANDBOX_DIR, resolves <host_root>/shared/.agents and rejects symlinks under drvfs.
+        host_root = self.base / 'host-sandbox'
+        (host_root / 'shared').mkdir(parents=True, mode=0o700)
+        self.log.unlink(missing_ok=True)
+        result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', FIXTURE_AGENT_AGENTS_DIR='1',
+                                WRAPPER_HOST_SANDBOX_DIR=str(host_root))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(host_root / 'shared/.agents'), result.stderr)
+        self.assertEqual(self.engine_calls(), [])
+        # Symlink under WRAPPER_HOST_SANDBOX_DRVFS=1 fails before engine.
+        outside = self.base / 'outside-agents'
+        outside.mkdir(mode=0o700)
+        (host_root / 'shared/.agents').symlink_to(outside)
+        self.log.unlink(missing_ok=True)
+        result = self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted', FIXTURE_AGENT_AGENTS_DIR='1',
+                                WRAPPER_HOST_SANDBOX_DIR=str(host_root), WRAPPER_HOST_SANDBOX_DRVFS='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('symbolic link', result.stderr)
+        self.assertEqual(self.engine_calls(), [])
+        (host_root / 'shared/.agents').unlink()
+        (host_root / 'shared/.agents').mkdir(mode=0o700)
+        create = self.session_create(self.run_agent(FIXTURE_AGENT_NETWORK='unrestricted',
+                                                    FIXTURE_AGENT_AGENTS_DIR='1',
+                                                    WRAPPER_HOST_SANDBOX_DIR=str(host_root)))
+        volumes = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+        self.assertIn(f'{(host_root / "shared/.agents").resolve()}:/fixture-home/.agents:ro,nosuid,nodev', volumes)
+
+    def test_profile_cache_dirs_scratch_dirs_depth_order_readonly_skip_and_selinux(self):
+        # Build a disposable wrapper copy whose agent/launcher.sh declares nested
+        # shared_dirs, cache_dirs (exec + noexec), and scratch_dirs.
+        custom = self.base / 'custom-agent'
+        shutil.copytree(AGENT_ROOT, custom)
+        part = custom / 'agent/launcher.sh'
+        text = part.read_text()
+        text = text.replace('AGENT_SHARED_DIRS=(.config/fixture-shared)',
+                            "AGENT_SHARED_DIRS=('.local/share/fixture')")
+        text = text.replace('AGENT_CACHE_DIRS=()',
+                            "AGENT_CACHE_DIRS=('.cache/fixture:exec' '.local/share/runtime:noexec')")
+        text = text.replace('AGENT_SCRATCH_DIRS=()',
+                            "AGENT_SCRATCH_DIRS=('.local/share/fixture/log')")
+        part.write_text(text)
+        wrapper = custom / AGENT_PROFILE.wrapper
+
+        # 1) Isolated mode: verify ascending depth order (/fixture-home < /.cache < /.cache/fixture),
+        #    exec vs noexec options, scratch-backed scratch_dirs, and hook refusal over profile dirs.
+        isolated = self.base / 'iso-profile'
+        result = self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted',
+                                FIXTURE_AGENT_STATE_DIR=str(isolated))
+        create = self.session_create(result)
+        volumes = [create[i + 1] for i, a in enumerate(create) if a == '--volume']
+        targets = [v.split(':')[1] for v in volumes]
+        self.assertLess(targets.index('/fixture-home'), targets.index('/fixture-home/.cache'))
+        self.assertLess(targets.index('/fixture-home/.cache'), targets.index('/fixture-home/.cache/fixture'))
+        self.assertLess(targets.index('/fixture-home'), targets.index('/fixture-home/.local/share/runtime'))
+        self.assertLess(targets.index('/fixture-home'), targets.index('/fixture-home/.local/share/fixture/log'))
+        by_target = {v.split(':')[1]: v for v in volumes}
+        self.assertEqual(by_target['/fixture-home/.cache'].split(':')[2], 'rw,nosuid,nodev,noexec')
+        self.assertEqual(by_target['/fixture-home/.cache/fixture'].split(':')[2], 'rw,nosuid,nodev')
+        self.assertEqual(by_target['/fixture-home/.local/share/runtime'].split(':')[2], 'rw,nosuid,nodev,noexec')
+        self.assertEqual(by_target['/fixture-home/.local/share/fixture/log'].split(':')[2], 'rw,nosuid,nodev,noexec')
+        self.assertIn('/scratch/session.', by_target['/fixture-home/.local/share/fixture/log'].split(':')[0])
+        self.assertIn('/projects/', by_target['/fixture-home/.cache/fixture'].split(':')[0])
+
+        # Hook cannot collide with declared cache_dirs or scratch_dirs destinations.
+        src = self.base / 'hook-src'
+        src.mkdir()
+        for bad_target in ('/fixture-home/.cache/fixture', '/fixture-home/.cache/fixture/sub',
+                           '/fixture-home/.local/share/fixture/log'):
+            with self.subTest(bad_target=bad_target):
+                self.log.unlink(missing_ok=True)
+                res = self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted',
+                                     FIXTURE_HOOK_MOUNTS=f'ro:{src}:{bad_target}')
+                self.assertEqual(res.returncode, 1)
+                self.assertIn('hook agent_mounts returned', res.stderr)
+
+        # 2) Shared mode: parent shared_dir precedes nested scratch_dir, and different projects
+        #    receive distinct cache_dirs backing directories.
+        self.log.unlink(missing_ok=True)
+        create_a = self.session_create(self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted'))
+        vols_a = [create_a[i + 1] for i, a in enumerate(create_a) if a == '--volume']
+        targs_a = [v.split(':')[1] for v in vols_a]
+        self.assertLess(targs_a.index('/fixture-home/.local/share/fixture'),
+                        targs_a.index('/fixture-home/.local/share/fixture/log'))
+        proj_b = self.base / 'other-project'
+        proj_b.mkdir()
+        self.log.unlink(missing_ok=True)
+        create_b = self.session_create(self.run_agent(wrapper=wrapper, cwd=proj_b,
+                                                      FIXTURE_AGENT_NETWORK='unrestricted'))
+        by_a = {v.split(':')[1]: v.split(':')[0] for v in vols_a}
+        by_b = {create_b[i + 1].split(':')[1]: create_b[i + 1].split(':')[0]
+                for i, a in enumerate(create_b) if a == '--volume'}
+        self.assertNotEqual(by_a['/fixture-home/.cache/fixture'], by_b['/fixture-home/.cache/fixture'])
+        self.assertNotEqual(by_a['/fixture-home/.local/share/runtime'], by_b['/fixture-home/.local/share/runtime'])
+
+        # 3) READONLY_STATE=1: missing child under ro parent is skipped without mutating ro parent;
+        #    cache_dirs substitute per-session scratch instead of project cache.
+        ro_cfg = self.base / 'ro-cfg'
+        ro_cfg.mkdir(mode=0o700)
+        ro_home = self.base / 'ro-home'
+        ro_shared = ro_home / '.local/share/fixture'
+        ro_shared.mkdir(parents=True, mode=0o700)
+        self.log.unlink(missing_ok=True)
+        ro_res = self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted',
+                                FIXTURE_AGENT_READONLY_STATE='1', FIXTURE_CONFIG_DIR=str(ro_cfg),
+                                HOME=str(ro_home))
+        create_ro = self.session_create(ro_res)
+        self.assertIn('skipping /fixture-home/.local/share/fixture/log under read-only parent', ro_res.stderr)
+        self.assertFalse((ro_shared / 'log').exists())
+        by_ro = {create_ro[i + 1].split(':')[1]: create_ro[i + 1]
+                 for i, a in enumerate(create_ro) if a == '--volume'}
+        self.assertNotIn('/fixture-home/.local/share/fixture/log', by_ro)
+        self.assertIn('/readonly-cache/shared', by_ro['/hull-cache'])
+        self.assertIn('/readonly-cache/dirs/', by_ro['/fixture-home/.cache/fixture'])
+        # Once the child exists inside the read-only parent, it mounts cleanly after the parent.
+        (ro_shared / 'log').mkdir(mode=0o700)
+        self.log.unlink(missing_ok=True)
+        create_ro2 = self.session_create(self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted',
+                                                        FIXTURE_AGENT_READONLY_STATE='1',
+                                                        FIXTURE_CONFIG_DIR=str(ro_cfg), HOME=str(ro_home)))
+        vols_ro2 = [create_ro2[i + 1] for i, a in enumerate(create_ro2) if a == '--volume']
+        targs_ro2 = [v.split(':')[1] for v in vols_ro2]
+        self.assertLess(targs_ro2.index('/fixture-home/.local/share/fixture'),
+                        targs_ro2.index('/fixture-home/.local/share/fixture/log'))
+
+        # 4) SELinux: scratch mounts get ,Z; new project cache dirs are labeled container_file_t:s0
+        #    without ,Z; pre-existing unlabeled project cache dirs fail closed; READONLY_STATE cache gets ,Z.
+        selinux_bin = self.base / 'selinux-bin'
+        selinux_bin.mkdir()
+        for tool in ('stat', 'findmnt', 'chcon'):
+            p = selinux_bin / tool
+            p.write_text(SELINUX_TOOL)
+            p.chmod(0o755)
+        contexts = self.base / 'contexts.json'
+        contexts.write_text('{}')
+        se_home = self.base / 'se-home'
+        se_native = tempfile.TemporaryDirectory(prefix='hull-agent-se-')
+        self.addCleanup(se_native.cleanup)
+        se_cache = Path(se_native.name) / 'se-cache'
+        se_state = Path(se_native.name) / 'se-state'
+        se_env = {'PATH': f'{selinux_bin}:{self.env["PATH"]}', 'FAKE_SELINUX': 'true',
+                  'FAKE_CONTEXTS': str(contexts), 'HOME': str(se_home),
+                  'XDG_CACHE_HOME': str(se_cache), 'XDG_STATE_HOME': str(se_state),
+                  'FIXTURE_AGENT_TOOLCHAINS': '0'}
+        self.log.unlink(missing_ok=True)
+        se_create = self.session_create(self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted', **se_env))
+        by_se = {se_create[i + 1].split(':')[1]: se_create[i + 1]
+                 for i, a in enumerate(se_create) if a == '--volume'}
+        self.assertTrue(by_se['/fixture-home'].endswith(',Z'), by_se['/fixture-home'])
+        self.assertTrue(by_se['/hull-scratch'].endswith(',Z'), by_se['/hull-scratch'])
+        self.assertTrue(by_se['/fixture-home/.local/share/fixture/log'].endswith(',Z'))
+        self.assertFalse(by_se['/hull-cache'].endswith(',Z'), by_se['/hull-cache'])
+        self.assertFalse(by_se['/fixture-home/.cache/fixture'].endswith(',Z'))
+        # Remove the project cache label from contexts: pre-existing unlabeled dir must fail closed.
+        ctx_data = json.loads(contexts.read_text())
+        cache_shared_src = by_se['/hull-cache'].split(':')[0]
+        ctx_data.pop(str(Path(cache_shared_src).resolve()), None)
+        contexts.write_text(json.dumps(ctx_data))
+        self.log.unlink(missing_ok=True)
+        se_fail = self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted', **se_env)
+        self.assertEqual(se_fail.returncode, 1)
+        self.assertIn('has no container label on this SELinux host', se_fail.stderr)
+        # READONLY_STATE=1 uses scratch with ,Z for /hull-cache and cache_dirs without touching project cache.
+        self.log.unlink(missing_ok=True)
+        se_ro = self.session_create(self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted',
+                                                   FIXTURE_AGENT_READONLY_STATE='1', **se_env))
+        by_se_ro = {se_ro[i + 1].split(':')[1]: se_ro[i + 1]
+                    for i, a in enumerate(se_ro) if a == '--volume'}
+        self.assertTrue(by_se_ro['/hull-cache'].endswith(',Z'), by_se_ro['/hull-cache'])
+        self.assertTrue(by_se_ro['/fixture-home/.cache/fixture'].endswith(',Z'))
+
+        # 5) Toolchain state conflicts with profile cache_dirs/scratch_dirs and .agents/.cache/.npm.
+        library = Path(self.env['HOME']) / '.local/share/hull-toolchains'
+        library.mkdir(parents=True, exist_ok=True)
+        os.chmod(library, 0o700)
+        write_state_library(library, [('tool', '1', ['.local/share/runtime/sub'])])
+        self.log.unlink(missing_ok=True)
+        tc_fail = self.run_agent(wrapper=wrapper, FIXTURE_AGENT_NETWORK='unrestricted')
+        self.assertEqual(tc_fail.returncode, 1)
+        self.assertIn('toolchain state conflicts with this wrapper', tc_fail.stderr)
+        self.assertIn('guest cache directory', tc_fail.stderr)
+
+    def test_restricted_preflight_passes_guest_writable_and_mount_targets(self):
+        # Verify launcher/core.sh passes guest cache, scratch, isolated overlays,
+        # profile cache_dirs/scratch_dirs, and .agents to session.py prepare.
+        custom = self.base / 'custom-preflight'
+        shutil.copytree(AGENT_ROOT, custom)
+        part = custom / 'agent/launcher.sh'
+        text = part.read_text()
+        text = text.replace('AGENT_CACHE_DIRS=()', "AGENT_CACHE_DIRS=('.cache/fixture:exec')")
+        text = text.replace('AGENT_SCRATCH_DIRS=()', "AGENT_SCRATCH_DIRS=('.local/share/fixture-log')")
+        part.write_text(text)
+        wrapper = synthetic_install(self.base, custom, AGENT_PROFILE.wrapper)
+        prepare_log = self.base / 'prepare.json'
+        (wrapper.parent / 'network/session.py').write_text(
+            'import json, os, sys\n'
+            'if sys.argv[1] == "prepare":\n'
+            '    open(os.environ["PREPARE_LOG"], "w").write(json.dumps(sys.argv[2:]))\n'
+            '    print("a" * 64 + "\\n/opt/hull-egress/client")\n'
+            'elif sys.argv[1] == "agent-args":\n'
+            '    sys.stdout.write("0\\0" + "\\0".join(sys.argv[sys.argv.index("--") + 1:]) + "\\0")\n'
+        )
+        agents = Path(self.env['HOME']) / '.agents'
+        agents.mkdir(parents=True, mode=0o700)
+        isolated = self.base / 'iso-preflight'
+        result = self.run_agent(
+            wrapper=wrapper,
+            FIXTURE_AGENT_NETWORK='offline',
+            FIXTURE_AGENT_STATE_DIR=str(isolated),
+            FIXTURE_AGENT_AGENTS_DIR='1',
+            FIXTURE_AGENT_TOOLCHAINS='0',
+            FAKE_NETWORK='1',
+            FAKE_INFO='true linux true',
+            CONTAINER_HOST='unix:///run/service.sock',
+            PREPARE_LOG=str(prepare_log),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(prepare_log.read_text())
+        targets = [argv[i + 1] for i, a in enumerate(argv) if a == '--mount-target']
+        writables = [argv[i + 1] for i, a in enumerate(argv) if a == '--writable']
+        for expected_target in ('/hull-cache', '/hull-scratch', '/fixture-home', '/fixture-home/.cache',
+                                '/fixture-home/.npm', '/fixture-home/.cache/fixture',
+                                '/fixture-home/.local/share/fixture-log', '/fixture-home/.agents'):
+            self.assertIn(expected_target, targets, targets)
+        self.assertTrue(any('/projects/' in w and w.endswith('/shared') for w in writables), writables)
+        self.assertTrue(any('/projects/' in w and w.endswith('/home-cache') for w in writables), writables)
+        self.assertTrue(any('/projects/' in w and w.endswith('/home-npm') for w in writables), writables)
+        self.assertTrue(any('/projects/' in w and '/dirs/' in w for w in writables), writables)
+        self.assertTrue(any('/scratch/session.' in w and w.endswith('/work') for w in writables), writables)
+        self.assertTrue(any('/scratch/session.' in w and '/scratch-dirs/' in w for w in writables), writables)
+        self.assertNotIn(str(agents.resolve()), writables)
+
+    def test_ephemeral_scratch_home_precreates_nested_mountpoints_before_create(self):
+        # Under rootless --userns=keep-id, crun creates missing mountpoints inside
+        # bind-mounted ephemeral /hull-home owned by the container's mapped root UID,
+        # which host cleanup cannot remove. Verify launcher/core.sh pre-creates every
+        # nested directory/file mountpoint inside $scratch_dir/home before podman create.
+        ca = self.base / 'ca.pem'
+        ca.write_text('synthetic ca\n')
+        hook_file = self.base / 'hook-file.txt'
+        hook_file.write_text('hook\n')
+        snapshot = self.base / 'scratch-home-snapshot.json'
+        # Wrap fake podman so `create` snapshots $scratch_dir/home before container start.
+        shim_bin = self.base / 'snapshot-bin'
+        shim_bin.mkdir()
+        real_fake = self.bin / 'podman'
+        (shim_bin / 'podman').write_text(
+            '#!/usr/bin/env python3\n'
+            'import json, os, pathlib, sys\n'
+            'args = sys.argv[1:]\n'
+            'if args and args[0] == "create":\n'
+            '    for i, a in enumerate(args):\n'
+            '        if a == "--volume" and i + 1 < len(args) and ":/fixture-home:" in args[i + 1]:\n'
+            '            home = pathlib.Path(args[i + 1].split(":", 1)[0])\n'
+            '            entries = {str(p.relative_to(home)): ("dir" if p.is_dir() else "file", p.stat().st_mode & 0o777)\n'
+            '                       for p in sorted(home.rglob("*"))}\n'
+            '            pathlib.Path(os.environ["SNAPSHOT_OUT"]).write_text(json.dumps(entries))\n'
+            f'os.execv({str(real_fake)!r}, ["podman", *args])\n'
+        )
+        (shim_bin / 'podman').chmod(0o755)
+        result = self.run_agent(
+            FIXTURE_AGENT_NETWORK='unrestricted',
+            FIXTURE_AGENT_TRUST_HOST_CA='1',
+            FIXTURE_AGENT_CA_BUNDLE=str(ca),
+            FIXTURE_HOOK_MOUNTS=f'ro:{hook_file}:/fixture-home/.sub/hook.txt tmpfs:/fixture-home/.tmp-hook:16M',
+            PATH=f'{shim_bin}:{self.env["PATH"]}',
+            SNAPSHOT_OUT=str(snapshot),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = json.loads(snapshot.read_text())
+        for rel in ('.fixture', '.config', '.config/fixture-shared', '.sub', '.tmp-hook', 'ca'):
+            self.assertEqual(entries.get(rel), ['dir', 0o700], (rel, entries))
+        for rel in ('.sub/hook.txt', 'ca/bundle.pem'):
+            self.assertEqual(entries.get(rel), ['file', 0o600], (rel, entries))
 
     def test_restricted_environment_and_application(self):
         wrapper = synthetic_install(self.base, AGENT_ROOT, AGENT_PROFILE.wrapper)

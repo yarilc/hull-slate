@@ -334,8 +334,10 @@ test -z "${UNLISTED_SECRET+x}"
         shutil.copyfile(ROOT/'tests/image-smoke.sh',self.project/'image-smoke.sh')
         result=self.shell(f'EXPECTED_UID={os.getuid()} EXPECTED_GID={os.getgid()} bash -x ./image-smoke.sh')
         self.assert_success(result)
-        for relative in ('.config','.local/share','.cache','.local/state'):
+        for relative in ('.config','.local/share','.local/state'):
             self.assertEqual((self.home/relative/'opencode/sentinel').read_text(),'persistent')
+        # The cache directory is the project's guest cache, never the host's.
+        self.assertFalse((self.home/'.cache/opencode/sentinel').exists())
         self.assert_success(self.shell('''
 for path in /tmp/opencode-ephemeral /var/tmp/opencode-ephemeral; do test ! -e "$path"; done
 for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
@@ -343,7 +345,21 @@ for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
     test "$(cat "$base/opencode/sentinel")" = persistent
 done
 '''))
-        # The dedicated home is ephemeral apart from the four state directories.
+        # The home is executable guest scratch, not a tmpfs; the guest cache runs extracted helpers
+        # and stays warm; the log directory is per-session scratch.
+        self.assert_success(self.shell('''
+grep -q ' /hull-home ' /proc/mounts
+if grep -q ' /hull-home tmpfs ' /proc/mounts; then exit 30; fi
+cp /bin/true "$XDG_CACHE_HOME/opencode/exec-probe"
+"$XDG_CACHE_HOME/opencode/exec-probe"
+printf log > "$XDG_DATA_HOME/opencode/log/session-probe"
+'''))
+        self.assertFalse((self.home/'.local/share/opencode/log/session-probe').exists())
+        self.assert_success(self.shell('''
+test -x "$XDG_CACHE_HOME/opencode/exec-probe"
+test ! -e "$XDG_DATA_HOME/opencode/log/session-probe"
+'''))
+        # The dedicated home is ephemeral apart from the host state directories and the guest cache.
         self.assert_success(self.shell('printf scratch > "$HOME/scratch"'))
         self.assert_success(self.shell('test ! -e "$HOME/scratch"'))
 
@@ -356,8 +372,11 @@ for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
     test -d "$base/opencode" && test -w "$base/opencode"
 done
 printf kept > "$HOME/notes"
+printf cache > "$XDG_CACHE_HOME/opencode/isolated-probe"
 ''',HULL_SLATE_STATE_DIR=str(state)))
         self.assertEqual((state/'notes').read_text(),'kept')
+        # The isolated home's caches live on the project's guest cache, not in the state directory.
+        self.assertFalse((state/'.cache/opencode/isolated-probe').exists())
         self.assertEqual(state.stat().st_mode & 0o777,0o700)
         self.assertFalse((self.home/'.config/opencode').exists())
         self.assert_success(self.shell('test "$(cat "$HOME/notes")" = kept',HULL_SLATE_STATE_DIR=str(state)))
@@ -597,13 +616,17 @@ for i in $(seq 1 100); do test -e "$PWD/ready" && break; sleep 0.1; done
         self.assertEqual(self.owned_ids(all_states=True),'')
 
     def test_read_only_state(self):
-        # HULL_SLATE_READONLY_STATE mounts the existing state read-only below the ephemeral home.
-        self.assert_success(self.shell('printf kept > "$XDG_CONFIG_HOME/opencode/readonly-sentinel"'))
+        # HULL_SLATE_READONLY_STATE mounts the existing state read-only below the ephemeral home; the
+        # cache directory is then fresh per-session scratch and the log directory stays scratch.
+        self.assert_success(self.shell('printf kept > "$XDG_CONFIG_HOME/opencode/readonly-sentinel"\n'
+                                       'printf warm > "$XDG_CACHE_HOME/opencode/warm-sentinel"'))
         result=self.shell('''test "$(cat "$XDG_CONFIG_HOME/opencode/readonly-sentinel")" = kept
-for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME; do
+for name in XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME; do
     eval 'base=$'"$name"
     if touch "$base/opencode/forbidden" 2>/dev/null; then echo "WRITABLE $name"; exit 10; fi
 done
+test ! -e "$XDG_CACHE_HOME/opencode/warm-sentinel"
+touch "$XDG_CACHE_HOME/opencode/scratch" "$XDG_DATA_HOME/opencode/log/scratch"
 printf scratch > "$HOME/scratch"''',HULL_SLATE_READONLY_STATE='1')
         self.assert_success(result)
         self.assertFalse((self.home/'.config/opencode/forbidden').exists())

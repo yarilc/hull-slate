@@ -7,11 +7,12 @@ Define the persistent and ephemeral filesystem boundaries and environment inputs
 ## Requirements
 
 ### Requirement: Private persistent state preflight
-Before image operations the wrapper SHALL privately create missing OpenCode config/data/cache/state directories at the selected native or verified desktop paths, physically resolve each, and verify caller ownership, read/write/traverse access, and no group/other permission bits. It MUST reject insecure existing paths without chmod/chown or credential copying. Creation MUST NOT change the caller's umask.
+Before image operations the wrapper SHALL privately create missing OpenCode config/data/state directories at the selected native or verified desktop paths, physically resolve each, and verify caller ownership, read/write/traverse access, and no group/other permission bits. It MUST reject insecure existing paths without chmod/chown or credential copying. Creation MUST NOT change the caller's umask.
 
 #### Scenario: Missing directories
 - **WHEN** one or more writable OpenCode XDG directories do not exist
 - **THEN** they are created with private permissions under a scoped creation umask and validated before image inspection or building
+- **AND** no host `.cache/opencode` directory is created or mounted
 
 #### Scenario: Existing state fails validation
 - **WHEN** a resolved directory is inaccessible, belongs to another user, has group/other permissions, is a broken symlink, or is not a directory
@@ -19,12 +20,13 @@ Before image operations the wrapper SHALL privately create missing OpenCode conf
 - **AND** existing permissions, ownership, and credentials remain unchanged
 
 ### Requirement: Consistent effective HOME and XDG layout
-Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `HULL_SLATE_STATE_DIR`, `/hull-home` SHALL be an ephemeral tmpfs, and the caller's validated OpenCode directories at fixed native paths or the verified desktop paths SHALL be mounted at fixed paths below it; host `XDG_*_HOME` variables SHALL NOT relocate them. Other host HOME content MUST NOT become writable or be mounted implicitly.
+Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `HULL_SLATE_STATE_DIR`, `/hull-home` SHALL be per-session guest scratch with the caller's validated OpenCode config, data and state directories (native or verified desktop paths) mounted at fixed paths; host `XDG_*_HOME` SHALL NOT relocate them. `.cache/opencode` SHALL use guest cache and `.local/share/opencode/log` guest scratch. Other host HOME content MUST NOT become writable or be mounted implicitly.
 
 #### Scenario: Default layout with host state
 - **WHEN** a native Linux session starts without `HULL_SLATE_STATE_DIR`
 - **THEN** `HOME` is `/hull-home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `/hull-home/.config`, `/hull-home/.local/share`, `/hull-home/.cache` and `/hull-home/.local/state`
-- **AND** the caller's fixed host OpenCode directories are mounted read/write at the `opencode` subdirectory of each base
+- **AND** the caller's fixed host OpenCode directories are mounted read/write at the `opencode` subdirectory of the configuration, data and state bases
+- **AND** `/hull-home/.cache/opencode` is an executable bind from the project's guest cache that persists across the project's sessions, and `/hull-home/.local/share/opencode/log` is per-session guest scratch
 - **AND** files written elsewhere below `/hull-home` do not survive the session
 
 #### Scenario: Nonstandard HOME and symlinked XDG base
@@ -33,11 +35,11 @@ Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `
 
 #### Scenario: Host XDG variables are set
 - **WHEN** the native Linux host sets `XDG_CONFIG_HOME=/srv/config` and `XDG_DATA_HOME=/srv/data`
-- **THEN** the session still mounts `~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode` and `~/.local/state/opencode` below the caller's home, and nothing below `/srv` is created or mounted
+- **THEN** the session still mounts `~/.config/opencode`, `~/.local/share/opencode` and `~/.local/state/opencode` below the caller's home, and nothing below `/srv` is created or mounted
 
 #### Scenario: Configuration directory override
 - **WHEN** `HULL_SLATE_CONFIG_DIR` names a private absolute directory
-- **THEN** that directory is validated like the other state and mounted at `/hull-home/.config/opencode`, while the data, cache and state directories keep their fixed paths
+- **THEN** that directory is validated like the other state and mounted at `/hull-home/.config/opencode`, while the data and state directories keep their fixed paths
 - **AND** a relative value fails before engine queries, naming the variable
 
 #### Scenario: Session names the effective configuration directory
@@ -46,11 +48,11 @@ Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `
 
 #### Scenario: Shared state under the verified desktop root
 - **WHEN** a managed macOS or Windows session uses shared state and a verified host sandbox root
-- **THEN** the default configuration source is `<host_root>/hull-slate/config` and the OpenCode data, cache and state directories come from their existing XDG-relative paths under `<host_root>/shared`
-- **AND** the mount destinations retain the four OpenCode XDG paths under `/hull-home`
+- **THEN** the default configuration source is `<host_root>/hull-slate/config` and the OpenCode data and state directories come from their existing XDG-relative paths under `<host_root>/shared`
+- **AND** the mount destinations retain the OpenCode XDG paths under `/hull-home`, and `.cache/opencode` comes from guest cache inside the machine, never from `<host_root>`
 
 ### Requirement: Physical bind paths and integration boundaries
-The wrapper SHALL preserve physical absolute workspace and state bind sources, support spaces and commas without argument splitting, and start in the original physical working directory. Only the workspace, four OpenCode state directories, and explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts MUST be read-only.
+The wrapper SHALL preserve physical absolute workspace and state bind sources, support spaces and commas without argument splitting, and start in the original physical working directory. Only the workspace, the three host OpenCode directories (configuration, data and state), and explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts MUST be read-only.
 
 #### Scenario: Paths contain delimiters
 - **WHEN** workspace, XDG, opted-in integration, or reported socket paths contain spaces or commas
@@ -62,14 +64,15 @@ The wrapper SHALL preserve physical absolute workspace and state bind sources, s
 - **AND** the host home, `.claude`, SSH/AWS/Docker directories, global Git configuration, and Podman configuration are not implicitly mounted
 
 ### Requirement: Explicit ephemeral storage
-The root filesystem SHALL remain read-only. Automatic read-only tmpfs provisioning SHALL add no writable path beyond the explicit temporary and device mounts. `/tmp`, `/var/tmp`, `/run` and, in shared-state mode, the home MUST have explicit ephemeral tmpfs mounts with capacity limits and nosuid/nodev. `/tmp`, `/var/tmp` and the home SHALL have mode 1777; `/run` SHALL NOT be writable by the session user. `/tmp` and the home MUST remain executable for OpenTUI, because the profile declares executable temporary storage.
+The root filesystem SHALL remain read-only. Automatic read-only tmpfs provisioning SHALL add no writable path beyond the explicit temporary and device mounts. `/tmp`, `/var/tmp` and `/run` MUST have explicit tmpfs mounts with size limits and nosuid/nodev; the shared-state home SHALL be guest scratch. `/tmp` and `/var/tmp` SHALL have mode 1777; `/run` SHALL NOT be writable by the session user. `/tmp` and the home MUST remain executable for OpenTUI, because the profile declares executable temporary storage.
 
 #### Scenario: Effective mount flags
 - **WHEN** a real session inspects its mounts
-- **THEN** `/tmp` is executable, nosuid/nodev, mode 1777, and limited to 512 MiB
-- **AND** `/var/tmp` is noexec, nosuid/nodev, mode 1777, and limited to 512 MiB
+- **THEN** `/tmp` is executable, nosuid/nodev, mode 1777, and limited to 128 MiB
+- **AND** `/var/tmp` is noexec, nosuid/nodev, mode 1777, and limited to 64 MiB
 - **AND** `/run` is noexec, nosuid/nodev, limited to 32 MiB and not writable by the session user
-- **AND** in shared-state mode `/hull-home` is executable, nosuid/nodev, mode 1777, and limited to 512 MiB
+- **AND** in shared-state mode `/hull-home` is an executable, nosuid/nodev per-session guest scratch directory, not a tmpfs
+- **AND** `/hull-scratch` is executable and `/hull-cache` is noexec
 
 #### Scenario: Temporary lifetime and renderer startup
 - **WHEN** files are written to temporary mounts and the session ends
@@ -110,7 +113,7 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 - **AND** inside the session `$HOME/.claude` does not exist
 
 ### Requirement: Optional integrations require exact opt-in
-`$HOME/.agents` SHALL be mounted read-only at `/hull-home/.agents` only when `HULL_SLATE_AGENTS_DIR` is exactly `1`. `/etc/opencode` SHALL be mounted read-only at `/etc/opencode` only when `HULL_SLATE_SYSTEM_CONFIG` is exactly `1`. Any other value, including empty, `true` or `yes`, SHALL leave the directory unmounted. An opt-in whose directory does not exist SHALL stop with status 1 and name the variable and the path, before any engine query or state creation.
+The shared core SHALL mount `$HOME/.agents` (or `<host_root>/shared/.agents`) at `/hull-home/.agents` with `ro,nosuid,nodev` only for exact `HULL_SLATE_AGENTS_DIR=1`; the agent part SHALL mount `/etc/opencode` read-only only for exact `HULL_SLATE_SYSTEM_CONFIG=1`. Any other value, including empty, `true` or `yes`, SHALL leave the directory unmounted. An opt-in whose directory does not exist SHALL stop with status 1 and name the variable and the path, before any engine query or state creation.
 
 #### Scenario: Integration directories exist without opt-in
 - **WHEN** `$HOME/.agents` and `/etc/opencode` exist and neither variable is set
@@ -118,7 +121,7 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 
 #### Scenario: Exact opt-in
 - **WHEN** `HULL_SLATE_AGENTS_DIR=1` and `HULL_SLATE_SYSTEM_CONFIG=1` are set and both directories exist
-- **THEN** both are mounted read-only from their physical sources, at `/hull-home/.agents` and `/etc/opencode`
+- **THEN** both are mounted read-only from their physical sources, at `/hull-home/.agents` (`ro,nosuid,nodev`) and `/etc/opencode`
 - **AND** a write attempt inside the session fails
 
 #### Scenario: Non-exact opt-in value
@@ -127,7 +130,7 @@ The wrapper SHALL NOT mount `~/.claude`, or any path below it, into an OpenCode 
 
 #### Scenario: Opt-in for a missing directory
 - **WHEN** `HULL_SLATE_AGENTS_DIR=1` is set and `$HOME/.agents` does not exist
-- **THEN** the wrapper exits with status 1 naming the variable and the path
+- **THEN** the wrapper exits with status 1, printing `HULL_SLATE_AGENTS_DIR=1 requires an existing directory:` followed by the path
 - **AND** no engine query, state directory or image operation occurs
 
 ### Requirement: Provider credentials follow the selected provider
@@ -251,7 +254,8 @@ Before starting the application, each launch SHALL inspect the created container
 
 #### Scenario: Isolated state selected
 - **WHEN** `HULL_SLATE_STATE_DIR` names a missing absolute directory
-- **THEN** the directory and its `.config/opencode`, `.local/share/opencode`, `.cache/opencode` and `.local/state/opencode` subdirectories are created privately and the directory is mounted at `/hull-home`
+- **THEN** the directory and its `.config/opencode`, `.local/share/opencode` and `.local/state/opencode` subdirectories are created privately and the directory is mounted at `/hull-home`
+- **AND** `/hull-home/.npm`, `/hull-home/.cache` and the executable `/hull-home/.cache/opencode` come from the project's guest cache for that state scope, and `/hull-home/.local/share/opencode/log` from per-session guest scratch, never from the state directory
 - **AND** the host XDG OpenCode directories are not mounted
 
 #### Scenario: Insecure or overlapping state directory
@@ -327,11 +331,11 @@ Every OpenCode and shell container SHALL keep automatic read-only tmpfs provisio
 
 #### Scenario: Temporary mounts keep their OpenCode policy
 - **WHEN** a session starts
-- **THEN** `/tmp` keeps its executable 512 MiB policy for OpenTUI, `/var/tmp` its `noexec` 512 MiB policy and `/run` its `noexec` 32 MiB policy
+- **THEN** `/tmp` keeps its executable 128 MiB policy for OpenTUI, `/var/tmp` its `noexec` 64 MiB policy and `/run` its `noexec` 32 MiB policy
 - **AND** no writable `/var/log` tmpfs or writable `/dev/shm` is introduced by automatic provisioning
 
 ### Requirement: Read-only persistent state
-With `HULL_SLATE_READONLY_STATE` enabled (`1`, `true` or `yes`, any case), the configuration directory and the three shared OpenCode directories, shared or from the isolated home, SHALL be mounted read-only below the ephemeral home after physical-path, read and traverse checks. This mode SHALL NOT create state, require write permission or copy credentials. The isolated home itself SHALL NOT be mounted, and the read-only directories SHALL NOT be writable inputs of restricted preparation.
+With `HULL_SLATE_READONLY_STATE` enabled (`1`, `true` or `yes`, any case), the configuration, data and state directories (shared or isolated) SHALL be mounted read-only below the ephemeral home after physical-path, read and traverse checks, with `.cache/opencode` on fresh scratch. This mode SHALL NOT create state, require write permission or copy credentials. The isolated home itself SHALL NOT be mounted, and the read-only directories SHALL NOT be writable inputs of restricted preparation.
 
 #### Scenario: Readable state without write access
 - **WHEN** read-only state is enabled and every state source is readable and traversable
@@ -344,6 +348,10 @@ With `HULL_SLATE_READONLY_STATE` enabled (`1`, `true` or `yes`, any case), the c
 #### Scenario: Invalid switch value
 - **WHEN** `HULL_SLATE_READONLY_STATE` is set to a value such as `2`
 - **THEN** the wrapper exits with status 1 naming the variable before engine queries
+
+#### Scenario: Guest cache and log under read-only state
+- **WHEN** a read-only-state session writes to `/hull-home/.cache/opencode` and to an existing `/hull-home/.local/share/opencode/log`
+- **THEN** both writes land on per-session guest scratch, the host directories stay unchanged, and the next session starts with an empty `.cache/opencode`
 
 ### Requirement: Only the systemd cgroup manager delegates controllers
 A reported cgroup v2 controller SHALL count as delegated only when the verified rootless engine also reports the `systemd` cgroup manager. With `cgroupfs` or any other manager, no controller SHALL count as delegated, whatever the engine reports. An unverifiable cgroup manager response SHALL stop startup before image operations.
@@ -422,7 +430,7 @@ No OpenCode or shell session container SHALL receive a host Podman socket mount 
 - **THEN** `/run/podman/podman.sock` is absent and neither `CONTAINER_HOST` nor `DOCKER_HOST` is set
 
 ### Requirement: Launch inputs on SELinux hosts
-On an enforcing SELinux engine the wrapper SHALL verify labels on workspace and writable state inputs before creating a session. It SHALL preserve operator workspace labels and use verified private read-only mounts or wrapper-owned labeled paths as appropriate.
+On an enforcing SELinux engine the wrapper SHALL check the labels of mounted wrapper-owned directories before creating a session and fail closed without relabeling when one lacks a container label. It SHALL preserve operator workspace labels, use verified private read-only copies of release files, apply `:Z` to agent-exclusive guest scratch binds (`/hull-home`, `/hull-scratch`, `scratch_dirs`), and give new session, project cache and trusted mirror cache directories `container_file_t:s0`.
 
 #### Scenario: Guard from a release that containers cannot map
 - **WHEN** SELinux is enforcing and the release lives where confined containers cannot map or read its files
@@ -430,16 +438,20 @@ On an enforcing SELinux engine the wrapper SHALL verify labels on workspace and 
 - **AND** the release files keep their labels and the copies are removed with the session
 
 #### Scenario: Existing directory without a container label
-- **WHEN** SELinux is enabled and an existing state directory or toolchain library that the launch mounts has neither the shared container label nor a fixed filesystem context
+- **WHEN** SELinux is enabled and an existing state directory, toolchain library, toolchain state directory, project cache directory, or trusted mirror cache directory (`~/.cache/hull/mirror`) that the launch mounts has neither the shared container label nor a fixed filesystem context
 - **THEN** the launch stops before creating the container, names the directory and directs the operator to rerun setup or to label that directory
 - **AND** the launch does not relabel the directory
 
 #### Scenario: Directory created by the launch
-- **WHEN** SELinux is enabled and the launch creates a new state directory or toolchain library
-- **THEN** it gives that new empty directory the shared container label before mounting it
+- **WHEN** SELinux is enabled and the launch creates a new state directory, toolchain library, project cache directory, or trusted mirror cache directory
+- **THEN** it gives that new empty directory the shared container label (`container_file_t:s0`) before mounting it
+
+#### Scenario: Per-session scratch directories receive private container isolation on SELinux
+- **WHEN** SELinux is enforcing and a session starts with guest scratch `/hull-home` and `/hull-scratch`
+- **THEN** those agent-exclusive scratch bind mounts receive private per-container SELinux MCS labels (`:Z`) while the shared proxy/agent egress session directory and trusted mirror cache keep the shared `container_file_t:s0` label
 
 #### Scenario: Session directory on an SELinux engine
-- **WHEN** SELinux is enforcing and a launch creates its private session directory, in the egress runtime directory or the temporary directory
+- **WHEN** SELinux is enforcing and a launch creates its private session directory, in the egress runtime directory or the scratch directory
 - **THEN** the new empty directory gets the shared container label before any session file is created in it
 - **AND** the egress proxy can read its configuration and write its transport and logs, and the agent and the session container engine can read the session files mounted into them
 - **AND** a failure to label it stops the launch before any container is created
@@ -463,9 +475,9 @@ On an enforcing SELinux engine the wrapper SHALL verify labels on workspace and 
 - **THEN** the launch neither labels nor checks it, and the engine reports any denial
 
 ### Requirement: Ephemeral home disables image copy-up
-When a session mounts an ephemeral home tmpfs in shared-state or read-only-state mode, the mount SHALL disable image copy-up (`notmpcopyup`) so the ephemeral home starts empty and never inherits files, caches, or root-owned directories from the image layer below nested state mounts.
+When a session mounts an ephemeral `/hull-home` in shared-state or read-only-state mode, the mount SHALL bind a freshly created empty per-session guest scratch directory so the ephemeral home starts completely empty, inherits no image-layer files, caches, or root-owned directories, and never triggers image copy-up below nested state mounts.
 
 #### Scenario: Ephemeral home does not copy image-layer files
-- **WHEN** a session starts in shared-state or read-only-state mode with an ephemeral home tmpfs and a nested mount below `$AGENT_HOME` (such as `$AGENT_HOME/.config/<dir>`)
-- **THEN** the ephemeral home tmpfs is mounted with `notmpcopyup` and starts without image-layer content
-- **AND** the runtime creates intermediate mount-point directories traversable by the non-root caller so the nested mount remains accessible
+- **WHEN** a session starts in shared-state or read-only-state mode with a guest-scratch ephemeral `/hull-home` and a nested mount below `$AGENT_HOME` (such as `$AGENT_HOME/.config/<dir>`)
+- **THEN** `/hull-home` starts completely empty with no image-layer files or root-owned caches
+- **AND** intermediate mount-point directories created inside that scratch directory are owned by the mapped caller and removed when the session ends

@@ -82,6 +82,8 @@ def main():
     parser.add_argument('--workspace')
     parser.add_argument('--mode')
     parser.add_argument('--mirror-config')
+    parser.add_argument('--mirror-cache')
+    parser.add_argument('--mirror-cache-readonly', action='store_true')
     parser.add_argument('--acl-config')
     parser.add_argument('--ca-bundle')
     args = parser.parse_args()
@@ -100,7 +102,7 @@ def main():
         except PolicyError as error:
             raise PolicyError(f'{name}: {error}') from None
     for optional in ('setup/diagnostics.py', 'setup/toolchains.py', 'setup/mirrors.py', 'setup/acl.py', 'setup/netlog.py',
-                     'network/hull-fetch'):
+                     'setup/cache.py', 'network/hull-fetch'):
         if (installation / optional).exists() or (installation / optional).is_symlink():
             trusted_path(installation / optional, args.writable)
     for target in args.mount_target:
@@ -141,9 +143,14 @@ def main():
         return
     mode = args.mode or ('provider' if args.policy else 'offline')
     if mode not in ('provider', 'mirror'):
+        if args.mirror_cache or args.mirror_cache_readonly:
+            raise PolicyError('trusted mirror cache is only permitted in mirror or provider mode')
         return
+    if args.mirror_cache_readonly and not args.mirror_cache:
+        raise PolicyError('read-only mirror cache requires a mirror cache directory')
     trusted_path(installation / 'network/proxy_hardening.py', args.writable)
     value = None
+    policy_path = None
     policy_identity = 'mirror'
     if mode == 'provider':
         policy_path = trusted_path(args.policy or '', args.writable)
@@ -157,6 +164,19 @@ def main():
     info = runtime.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise PolicyError('network runtime directory must be caller owned and mode 0700')
+    mirror_cache = None
+    if args.mirror_cache:
+        raw_cache = Path(args.mirror_cache)
+        if (not raw_cache.is_absolute() or raw_cache.is_symlink() or raw_cache.parent.is_symlink()
+                or any(parent.is_symlink() and parent.lstat().st_uid != 0 for parent in raw_cache.parents)):
+            raise PolicyError('trusted mirror cache directory must not be or traverse a user symbolic link')
+        mirror_cache = trusted_path(args.mirror_cache, args.writable, directory=True)
+        cache_info = mirror_cache.stat()
+        if cache_info.st_uid != os.getuid() or cache_info.st_mode & 0o077:
+            raise PolicyError('trusted mirror cache directory must be caller owned and mode 0700')
+        for protected_path in (installation, runtime, *(p for p in (policy_path, ca_path) if p is not None)):
+            if overlaps(mirror_cache, protected_path):
+                raise PolicyError('trusted mirror cache directory must not overlap protected egress assets')
     if args.operation == 'snapshot':
         session = Path(args.session).resolve(strict=True)
         if session.parent != runtime or session.stat().st_uid != os.getuid() or session.stat().st_mode & 0o077:
@@ -180,6 +200,7 @@ def main():
             identity['mirror'] = hashlib.sha256(content).hexdigest()
             identity['mode'] = mode
             identity['ca'] = ''
+            identity['mirror_cache'] = 'ro' if args.mirror_cache_readonly else ('rw' if mirror_cache is not None else '')
             if ca_path is not None:
                 with ca_path.open('rb') as handle:
                     data = handle.read(4 * 1024 * 1024 + 1)
@@ -205,6 +226,8 @@ def main():
                 policy_identity += ' acl=' + identity['acl']
         elif args.acl_config:
             raise PolicyError('project ACLs require the mirror snapshot')
+        elif mirror_cache is not None:
+            raise PolicyError('trusted mirror cache requires the mirror snapshot')
         elif mode == 'mirror':
             raise PolicyError('missing mirror snapshot')
         (session / 'config/manifest.json').write_text(json.dumps(guard_identity | identity, sort_keys=True) + '\n')
