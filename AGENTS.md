@@ -14,6 +14,10 @@ safe from cleanup.
 - Artifacts with historical or shared value that cannot be a spec or change of
   `hull-core` go to `hull-core/openspec/workspace-history/`, through a
   `hull-core` commit.
+- Shared agent memory lives in `hull-core/openspec/workspace-history/memory/`.
+  Read its `README.md` when a session starts. Record there, through a
+  `hull-core` commit, what later sessions need and no repository records;
+  an agent's private memory only points to it.
 - Session scratch (logs, check scripts, test temporary directories, disposable
   clones) goes under `.scratch/<topic>/` in the workspace root, never in a
   repository or in a new directory at the root, and is removed once its
