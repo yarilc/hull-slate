@@ -1770,6 +1770,55 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
                     self.assertEqual(order, ['activate', 'reverify'])
                     self.assertEqual(reverify.call_args.args[1].parent, root / 'releases')
 
+    def test_main_handles_an_old_format_image_store_before_preparing_anything(self):
+        # container-setup: Setup deletes an empty old-format image store / Setup stops on an
+        # old-format store with image toolchains (use-native-overlay-in-session-engine, design D5).
+        root = Path(self.value['installation'])
+        value = self.value.copy()
+        patches = dict(check_prerequisites=None, questionnaire=(value, None), planned_paths=root, owned_command=None,
+                       image_identity='', engine_delegation=([], 'systemd', '6.6'), prepare_state=[], validate=None,
+                       smoke=None, activate=None, reverify_toolchains=None, offer_toolchain_restore=None,
+                       authenticate='none', release_owned_tags=None)
+        store = self.base / 'library/.images'
+        for case in ('image toolchains', 'empty old store', 'kernel format'):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                order = []
+                stack.enter_context(patch.object(setup.sys.stdin, 'isatty', return_value=True))
+                stack.enter_context(patch.object(setup.sys.stdout, 'isatty', return_value=True))
+                for attribute, result in patches.items():
+                    stack.enter_context(patch.object(setup, attribute, return_value=result))
+                stack.enter_context(patch.object(setup, 'prepare_service',
+                                                 side_effect=lambda *args, **kwargs: order.append('service') or self.env))
+                stack.enter_context(patch.object(setup, 'yes', side_effect=lambda *args: order.append('consent') or True))
+                stack.enter_context(patch.object(setup, 'prepare_artifacts',
+                                                 side_effect=lambda *args, **kwargs: order.append('artifacts')))
+                check = stack.enter_context(patch.object(setup.toolchains, 'old_store_check'))
+                delete = stack.enter_context(patch.object(setup.toolchains, 'delete_old_store',
+                                                          side_effect=lambda *args: order.append('delete') or store))
+                printed = stack.enter_context(patch('builtins.print'))
+                root.mkdir(parents=True, exist_ok=True)
+                if case == 'image toolchains':
+                    check.side_effect = common.SetupError('Installed toolchains list images in an old-format image '
+                                                          'store: db. Remove the image toolchains db')
+                    with self.assertRaisesRegex(common.SetupError, 'old-format image store: db'):
+                        setup.main()
+                    self.assertEqual(order, [])
+                    delete.assert_not_called()
+                    continue
+                check.return_value = store if case == 'empty old store' else None
+                setup.main()
+                output = '\n'.join(' '.join(map(str, call.args)) for call in printed.call_args_list)
+                if case == 'empty old store':
+                    self.assertIn('  delete the old-format image store (written for fuse-overlayfs; no toolchain '
+                                  'lists an image): ' + str(store), output)
+                    self.assertIn('Deleted the old-format image store: ' + str(store), output)
+                    self.assertLess(order.index('consent'), order.index('delete'))
+                    self.assertLess(order.index('delete'), order.index('artifacts'))
+                else:
+                    self.assertNotIn('old-format image store', output)
+                    delete.assert_not_called()
+                self.assertLess(check.call_count, 2)
+
     def test_selected_basic_provider_is_activated_only_after_passing_smoke(self):
         self.value['runtime_dir'] = str(self.base / 'runtime')
         root, old = self.release()

@@ -1374,6 +1374,9 @@ def main(*, advanced=True):
         previous = load(old_release / 'setup.json', migrate=True) if old_release else None
         root = planned_paths(value)
         owned_command(Path(value['command']), root)
+        # An old-format image store stops setup, or is deleted after consent, before
+        # anything is prepared (use-native-overlay-in-session-engine, design D5).
+        old_store = toolchains.old_store_check(toolchains.library_path(os.environ), os.environ)
         env = prepare_service(value, changes, advanced=advanced)
         images = {'runtime': image_identity(previous['image'] if previous else RUNTIME_IMAGE, env), 'engine': ''}
         if previous and previous['engine_image']:
@@ -1405,6 +1408,9 @@ def main(*, advanced=True):
                 if images[name]:
                     action = ('inspected ' if advanced else 'refresh inspected ') + images[name]
                 print(f'  {name} image: ' + action)
+        if old_store:
+            print('  delete the old-format image store (written for fuse-overlayfs; no toolchain lists an image): '
+                  + str(old_store))
         # Budgets follow the controllers the engine delegates; no extra question.
         delegated, manager, kernel = engine_delegation(env)
         enforced = agent_budgets.enforced(delegated)
@@ -1457,6 +1463,8 @@ def main(*, advanced=True):
                 changes.append('Prepared or reused ' + ('private' if is_private else 'shared')
                                + ' state directory: ' + str(path))
             library = toolchains.library_path(saved_env)
+            if old_store and toolchains.delete_old_store(library, saved_env):
+                changes.append('Deleted the old-format image store: ' + str(old_store))
             if library in labels:
                 toolchains.prepare_library(library, avoid=(root, *writable_mounts(saved_env)[1:]))
             for path in labels:

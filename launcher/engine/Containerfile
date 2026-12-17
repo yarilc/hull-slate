@@ -14,6 +14,9 @@ COPY storage.conf /etc/containers/storage.rootless.conf.d/30-hull-engine.conf
 # the mount passthrough of the engine host's subscription secrets. Added: the
 # skeleton root file system of the qualification probe, run with the engine's
 # /usr bound read-only (design D10), and the API service's runtime directory.
+# The skeleton belongs to the engine user: kernel overlay refuses a nested
+# container's write into a lower directory of an unmapped owner
+# (use-native-overlay-in-session-engine, design D3).
 RUN rm -f /usr/share/containers/containers.conf.d/00-vendor.conf \
           /etc/containers/containers.rootless.conf.d/20-image_build.conf \
     && : > /etc/containers/mounts.conf \
@@ -22,6 +25,7 @@ RUN rm -f /usr/share/containers/containers.conf.d/00-vendor.conf \
     && cd /opt/hull-engine/probe-rootfs \
     && mkdir dev etc proc run sys tmp usr var \
     && ln -s usr/bin bin && ln -s usr/sbin sbin && ln -s usr/lib lib && ln -s usr/lib64 lib64 \
+    && chown -R -h podman:podman /opt/hull-engine/probe-rootfs \
     && install -d -o podman -g podman -m 0700 /run/user/1000 /var/lib/hull-engine \
     && test -x /usr/libexec/podman/catatonit && command -v capsh >/dev/null
 # The startup program (start.sh) is the engine's first process: it delegates the

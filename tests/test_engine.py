@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 import time
 import unittest
 
@@ -122,6 +123,20 @@ class EngineRecipeTests(unittest.TestCase):
         self.assertIn('COPY storage.conf /etc/containers/storage.rootless.conf.d/', self.recipe)
         self.assertIn(engine.STORAGE, self.recipe)
         self.assertFalse(engine.STORAGE.startswith('/home/'))
+
+    def test_storage_uses_kernel_overlay(self):
+        # session-container-engine: Engine storage on kernel overlay. The drop-in
+        # replaces the base's fuse-overlayfs mount program and its fsync=0 option
+        # (use-native-overlay-in-session-engine, design D1).
+        storage = tomllib.loads((ENGINE / 'storage.conf').read_text())
+        self.assertEqual(storage['storage']['options']['overlay'], {'mount_program': '', 'mountopt': 'nodev'})
+
+    def test_probe_root_belongs_to_the_engine_user(self):
+        # Kernel overlay refuses a nested write into the root-owned skeleton, so the
+        # probe root belongs to the engine user (use-native-overlay-in-session-engine, design D3).
+        created = self.recipe.index('mkdir -p ' + engine.PROBE_ROOTFS)
+        owned = self.recipe.index('chown -R -h ' + engine.ENGINE_USER + ':' + engine.ENGINE_USER + ' ' + engine.PROBE_ROOTFS)
+        self.assertLess(created, owned)
 
     def test_entrypoint_serves_loopback_and_unix_socket(self):
         entrypoint = (ENGINE / 'entrypoint.sh').read_text()
@@ -431,12 +446,14 @@ class EngineOptionsTests(unittest.TestCase):
             '--name', 'project-0-engine', '--rm', '--user', '0:0', engine.USERNS, '--cap-drop=all',
             '--cap-add=SETUID,SETGID,SYS_CHROOT,CHOWN', '--security-opt=no-new-privileges',
             '--security-opt=unmask=ALL', '--security-opt=label=disable',
-            '--security-opt=seccomp=/release/launcher/engine/seccomp.json', '--device=/dev/fuse',
+            '--security-opt=seccomp=/release/launcher/engine/seccomp.json',
             '--device=/dev/net/tun', '--http-proxy=false', '--mount', 'type=tmpfs,destination=/run/secrets,ro=true',
             '--volume', engine.STORAGE,
             '--volume', '/home/user/.local/share/hull-toolchains/.images/storage:/var/lib/shared:ro',
             '--label', engine.STORE_LABEL + '=/home/user/.local/share/hull-toolchains/.images'])
         self.assertNotIn('--init', options)
+        # No FUSE device: nested containers run on kernel overlay (use-native-overlay-in-session-engine).
+        self.assertFalse([value for value in options if 'fuse' in value])
         for forbidden in ('--privileged', '--env', '--env-host', '--pid=host', '--network=host', '--userns=host'):
             self.assertFalse([value for value in options if value.startswith(forbidden)], forbidden)
         self.assertFalse([value for value in options if 'podman.sock' in value])

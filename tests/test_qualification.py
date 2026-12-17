@@ -311,7 +311,7 @@ class QualificationContracts(unittest.TestCase):
     # PID 1 after the engine's startup hand-over, with no root process (design D5).
     ENGINE_STATE = ('Uid: 1000 1000 1000 1000\nCapPrm: 00000000000400c0\nCapEff: 00000000000400c0\n'
                     'CapBnd: 00000000000400c1\nCapAmb: 00000000000400c0\nNoNewPrivs: 1\nSeccomp: 2\nroot=0\n'
-                    'uid=1000\nmap=1000:0:1\nfuse=c tun=c\nstore=read-only')
+                    'uid=1000\nmap=1000:0:1\nfuse=absent tun=c\nstore=read-only')
 
     def engine_gate(self, **answers):
         """A gate whose engine calls answer the session engine probes."""
@@ -387,6 +387,7 @@ class QualificationContracts(unittest.TestCase):
             'root PID 1': dict(state=state.replace('Uid: 1000 1000 1000 1000', 'Uid: 0 0 0 0')),
             'root process': dict(state=state.replace('root=0', 'root=1')),
             'writable store': dict(state=state.replace('store=read-only', 'store=writable')),
+            'FUSE device': dict(state=state.replace('fuse=absent', 'fuse=present')),
             'shared procfs': dict(probe='pid1=podman\nprocs=40\nhost=0123456789ab\nsecrets=0\nroutes=0\ntcp=closed'),
             'route out': dict(probe='pid1=bash\nprocs=1\nhost=0123456789ab\nsecrets=0\nroutes=1\ntcp=open'),
             'secrets': dict(probe='pid1=bash\nprocs=1\nhost=0123456789ab\nsecrets=2\nroutes=0\ntcp=closed'),
