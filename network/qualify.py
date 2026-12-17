@@ -48,12 +48,13 @@ module.loader.exec_module(common_module)
 # nested container's views and network reach. They admit no application command.
 # PID 1 is the engine's init (catatonit) after the startup program's hand-over: the engine user,
 # with the ownership-change capability in its bounding set only, and no root process in the engine
-# (support-nested-systemd-containers, design D5).
+# (support-nested-systemd-containers, design D5). No FUSE device: nested containers run on kernel
+# overlay (use-native-overlay-in-session-engine, design D2).
 ENGINE_STATE = (r'''grep -E '^(Uid|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs|Seccomp):' /proc/1/status | tr -s '\t' ' ' && '''
                 r'''echo "root=$(grep -l '^Uid:[[:space:]]*0[[:space:]]' /proc/[0-9]*/status 2>/dev/null | wc -l)" && '''
                 r'''echo "uid=$(id -u)" && '''
                 r'''echo "map=$(tr -s ' ' < /proc/self/uid_map | grep '^ 1000 ' | tr ' ' ':' | cut -c2-)" && '''
-                r'''echo "fuse=$(stat -c %A /dev/fuse | cut -c1) tun=$(stat -c %A /dev/net/tun | cut -c1)" && '''
+                r'''echo "fuse=$(test -e /dev/fuse && echo present || echo absent) tun=$(stat -c %A /dev/net/tun | cut -c1)" && '''
                 r'''{ touch /var/lib/shared/qualification-write 2>/dev/null && echo store=writable || echo store=read-only; }''')
 NESTED_PROBE = (r'''echo "pid1=$(cat /proc/1/comm)"; echo "procs=$(ls /proc | grep -c '^[0-9]')"; '''
                 r'''echo "host=$(cat /proc/sys/kernel/hostname)"; echo "secrets=$(ls -A /run/secrets 2>/dev/null | wc -l)"; '''
@@ -431,7 +432,7 @@ class Gate:
         state = self.engine(*as_user, 'sh', '-c', ENGINE_STATE)
         if state.split() != ['Uid:', '1000', '1000', '1000', '1000', 'CapPrm:', '00000000000400c0',
                              'CapEff:', '00000000000400c0', 'CapBnd:', '00000000000400c1', 'CapAmb:', '00000000000400c0',
-                             'NoNewPrivs:', '1', 'Seccomp:', '2', 'root=0', 'uid=1000', 'map=1000:0:1', 'fuse=c',
+                             'NoNewPrivs:', '1', 'Seccomp:', '2', 'root=0', 'uid=1000', 'map=1000:0:1', 'fuse=absent',
                              'tun=c', 'store=read-only']:
             raise GateError('session engine hardening differs from the documented exceptions: ' + state.replace('\n', ' '))
         # Its cgroup delegation state: delegated, or ineligible with a reason, which is no failure.

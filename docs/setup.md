@@ -1,7 +1,7 @@
 # Interactive sandbox setup
 
 The durable contract is [container-setup](../openspec/specs/container-setup/spec.md).
-It is copied unchanged from `hull-core` at tag `hull-ref-18`
+It is copied unchanged from `hull-core` at tag `hull-ref-19`
 (`setup/`); OpenCode values come from `agent/profile.json`. The archived change
 `openspec/changes/archive/<date>-add-container-setup/` retains the design, tasks
 and delta specifications.
@@ -327,7 +327,7 @@ The shared profile library is
 explicit profile JSON path from a protected location. Reviewed profiles live
 in the [standalone toolchain repositories](toolchains.md#standalone-toolchain-repositories).
 
-Refresh installations adopting `hull-ref-18` with
+Refresh installations adopting `hull-ref-19` with
 `hull-slate --hull-advanced-setup` on Linux, WSL or macOS, or
 `hull-slate.ps1 --hull-advanced-setup` on Windows. To refresh the managed
 Windows command from a checkout, run `.\hull-slate.ps1 --hull-install`.
@@ -559,6 +559,36 @@ Removing entries from these stores never touches wrapper credentials, project
 files, or persistent toolchain state (`~/.config/hull-toolchain-state/` on
 Linux/WSL, or `~/.config/hull/shared/.config/hull-toolchain-state/` on macOS and
 Windows).
+
+The first release whose session engine runs nested containers on the kernel's
+overlay file system needs the toolchain image store rebuilt once. Earlier
+releases wrote the store's layers for fuse-overlayfs, which containers/storage
+records as `true` in `.images/storage/overlay/.has-mount-program` inside the
+library. Before it prepares anything, setup checks that marker:
+
+- With no installed toolchain listing an image, setup lists the deletion of the
+  old store in its plan and deletes it after your consent, once no session
+  engine uses it. The next image toolchain you add creates the store again.
+- On macOS and Windows, with image toolchains installed, setup stops. Close the
+  wrapper sessions, remove the dedicated machine (`podman machine stop hull`,
+  then `podman machine rm hull` for the default machine name), and rerun setup:
+  it recreates the machine and offers to restore the toolchains saved on the
+  host. Everything inside the machine can be recreated this way, except local
+  images: setup names the toolchains that use one, and the restore reports
+  them. Build each of those images again in the new machine, for example with
+  the kit that built it, and add the recipe that build writes with
+  `--hull-toolchain add <recipe.json>`; then run `--hull-toolchain restore`
+  again for the toolchains that require them.
+- On native Linux, with image toolchains installed, setup stops and names them.
+  Remove them with `--hull-toolchain remove <name>`, which the installed release
+  still runs, rerun setup, and add them again with
+  `--hull-toolchain add <recipe.json>`.
+
+Until the store is rebuilt, `--hull-toolchain add`, `restore` and `verify`
+refuse image toolchains, and sessions start without a container engine and
+warn. Rolling back to an earlier release keeps working, because its engine
+reads the new store; its toolchain command marks the store `true` again,
+though, so moving forward afterwards needs the rebuild once more.
 
 The previous release is retained. For rollback, stop setup updates, take the
 same installation lock, inspect the previous release and its `setup.json`, then

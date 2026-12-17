@@ -96,7 +96,9 @@ def container_options(*, name, seccomp, store, mounts=(), ca_bundle='', labels=(
     program delegates the engine's own cgroup subtree, then runs catatonit and
     the services as the podman user with the other three capabilities only
     (support-nested-systemd-containers, design D1). No --init: catatonit is the
-    startup program's own last exec, so no root process remains.
+    startup program's own last exec, so no root process remains. The only device
+    is TUN, for the nested default network: nested containers run on kernel
+    overlay, without FUSE (use-native-overlay-in-session-engine).
 
     The caller adds the network and budget options, then the image and PORT. The
     engine mounts only an anonymous storage volume, which --rm removes with the
@@ -106,7 +108,7 @@ def container_options(*, name, seccomp, store, mounts=(), ca_bundle='', labels=(
     options = ['--name', name, '--rm', '--user', START_USER, USERNS,
                '--cap-drop=all', '--cap-add=SETUID,SETGID,SYS_CHROOT,CHOWN', '--security-opt=no-new-privileges',
                '--security-opt=unmask=ALL', '--security-opt=label=disable', '--security-opt=seccomp=' + str(seccomp),
-               '--device=/dev/fuse', '--device=/dev/net/tun', '--http-proxy=false',
+               '--device=/dev/net/tun', '--http-proxy=false',
                '--mount', 'type=tmpfs,destination=/run/secrets,ro=true',
                '--volume', STORAGE,
                '--volume', str(Path(store) / 'storage') + ':' + STORE_MOUNT + ':ro',

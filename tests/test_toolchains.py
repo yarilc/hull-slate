@@ -110,6 +110,9 @@ class Engine:
         status = 0
         if args[:2] == ['unshare', 'chown']:
             pass
+        elif args[:4] == ['unshare', 'rm', '-rf', '--']:
+            # The store's layers belong to subordinate IDs; the fake removes them as the caller.
+            shutil.rmtree(args[4], ignore_errors=True)
         elif args[:1] == ['ps']:
             # As Podman 6.2: `index .Labels` fails in ps templates; JSON works in every version.
             if args[args.index('--format') + 1] == 'json':
@@ -711,6 +714,9 @@ class ToolchainTests(unittest.TestCase):
             self.assertEqual(call[call.index('--user') + 1:call.index('--user') + 3],
                              ['podman', '--userns=keep-id:uid=1000,gid=1000'])
             self.assertEqual(call[call.index('--entrypoint') + 2], PROFILE.image('engine', 'latest'))
+            # No device: the helper writes the kernel overlay format without FUSE
+            # (use-native-overlay-in-session-engine, design D2).
+            self.assertFalse([arg for arg in call if arg.startswith('--device') or 'fuse' in arg])
         self.assertIn(['pull', '--quiet', DIGEST], [call[call.index('--entrypoint') + 3:] for call in helpers])
         manifest = json.loads((self.library / 'db/toolchain.json').read_text())
         self.assertEqual(manifest['images'], [{'image': DIGEST, 'image_id': 'd' * 64}])
@@ -765,6 +771,153 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(self.engine.store, {})
         self.assertIn(['rmi', DIGEST], [call[call.index('--entrypoint') + 3:] for call in self.store_helpers()])
         self.assertFalse((self.library / 'db').exists())
+
+    def old_store(self):
+        """Mark the library's store as an earlier Hull's helper leaves it."""
+        marker = self.library / '.images/storage/overlay/.has-mount-program'
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        marker.write_text('true')
+        return marker
+
+    def test_old_format_store_refuses_image_toolchains_only(self):
+        # toolchain-library: Old-format image store is refused / Add on an old-format store /
+        # File toolchain beside an old-format store (use-native-overlay-in-session-engine, design D6).
+        toolchains.add(self.library, self.recipe(), self.env)
+        marker = self.old_store()
+        index = (self.library / 'index.json').read_text()
+        helpers = len(self.store_helpers())
+        with self.assertRaisesRegex(common.SetupError, 'written for fuse-overlayfs.*--hull-toolchain remove'):
+            toolchains.add(self.library, self.image_recipe(), self.env)
+        self.assertEqual(len(self.store_helpers()), helpers)
+        self.assertEqual(self.engine.store, {})
+        self.assertFalse((self.library / 'db').exists())
+        self.assertEqual((self.library / 'index.json').read_text(), index)
+        self.assertEqual(self.leftovers(), [])
+        toolchains.add(self.library, self.recipe(name='other', env={}, archive_bytes=tool_archive(command='other'),
+                                                 check=['other']), self.env)
+        toolchains.verify(self.library, 'other', self.env)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['other', 'tool'])
+        self.assertEqual(len(self.store_helpers()), helpers)
+        self.assertEqual(marker.read_text(), 'true')
+
+    def test_old_format_store_refuses_verify_and_keeps_remove(self):
+        # toolchain-library: Verify on an old-format store / Remove from an old-format store.
+        toolchains.add(self.library, self.recipe(), self.env)
+        toolchains.add(self.library, self.image_recipe(), self.env)
+        marker = self.old_store()
+        started = len([call for call in self.engine.calls if '--detach' in call])
+        checks = len(self.engine.calls)
+        with self.assertRaisesRegex(common.SetupError, 'not verified: db.*written for fuse-overlayfs.*'
+                                                       'Remove the image toolchains db'):
+            toolchains.verify(self.library, None, self.env)
+        # No check engine starts; the file toolchain is still checked.
+        self.assertEqual(len([call for call in self.engine.calls if '--detach' in call]), started)
+        self.assertGreater(len(self.engine.calls), checks)
+        toolchains.remove(self.library, 'db', self.env)
+        self.assertIn(['rmi', DIGEST], [call[call.index('--entrypoint') + 3:] for call in self.store_helpers()])
+        self.assertEqual(self.engine.store, {})
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['tool'])
+        self.assertEqual(marker.read_text(), 'true')
+
+    def test_old_format_store_on_a_machine_host_restores_file_toolchains_only(self):
+        # toolchain-library: Restore on an old-format store; the guidance names the machine removal.
+        host_root = self.base / 'host-restore'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        toolchains.add(self.library, self.image_recipe(), env)
+        toolchains.add(self.library, self.recipe(name='solo', env={}, archive_bytes=tool_archive(command='solo'),
+                                                 check=['solo']), env)
+        shutil.rmtree(self.library)
+        self.engine.store.clear()
+        self.library.mkdir(mode=0o700)
+        self.old_store()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = toolchains.restore(self.library, None, env)
+        self.assertEqual(status, 1)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['solo'])
+        self.assertIn('restore db failed: The image store', err.getvalue())
+        self.assertIn('podman machine rm hull', err.getvalue())
+        self.assertEqual(self.engine.store, {})
+
+    def test_old_format_store_guidance_names_local_image_toolchains(self):
+        # container-setup: Machine host with local-image toolchains; the same guidance from add, verify
+        # and launch-env (rebuild-local-images-after-machine-recreation, design D1).
+        identity = 'sha256:' + 'e' * 64
+        self.engine.local_images[identity] = 'e' * 64
+        host_root = self.base / 'host-local'
+        host_root.mkdir(mode=0o700)
+        machine = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        toolchains.add(self.library, self.recipe(), machine)
+        toolchains.add(self.library, self.image_recipe(), machine)
+        toolchains.add(self.library, self.image_recipe(name='dev', images=[{'local': identity,
+                                                                            'name': 'localhost/runtime:dev'}]), machine)
+        self.assertEqual(toolchains.local_image_toolchains(toolchains.installed(self.library)), ['dev'])
+        self.old_store()
+        rebuild = ('lived only in the machine: dev. Build each image again in the new machine, for example with '
+                   'the kit that built it, then add the recipe that build writes with --hull-toolchain add')
+        base = toolchains.base_reference(toolchains.INSTALLATION)
+
+        def messages(env):
+            found = []
+            for call in (lambda: toolchains.add(self.library, self.image_recipe(name='db2'), env),
+                         lambda: toolchains.verify(self.library, None, env),
+                         lambda: toolchains.old_store_check(self.library, env)):
+                with self.assertRaises(common.SetupError) as raised:
+                    call()
+                found.append(str(raised.exception))
+            found += toolchains.launch_env(self.library, base, env=env)[1]
+            return found
+
+        on_machine = messages(machine)
+        self.assertEqual(len(on_machine), 4)
+        for message in on_machine:
+            self.assertIn('podman machine rm hull', message)
+            self.assertIn(rebuild, message)
+        # Native Linux keeps its images in the host engine: no rebuild step.
+        for message in messages(self.env):
+            self.assertIn('Remove the image toolchains db, dev with --hull-toolchain remove', message)
+            self.assertNotIn('lived only in the machine', message)
+        # A machine host with no local-image toolchain gets the restore steps only.
+        toolchains.remove(self.library, 'dev', machine)
+        with self.assertRaises(common.SetupError) as raised:
+            toolchains.old_store_check(self.library, machine)
+        self.assertIn('podman machine rm hull', str(raised.exception))
+        self.assertNotIn('lived only in the machine', str(raised.exception))
+
+    def test_setup_store_check_on_an_old_format_store(self):
+        # container-setup: Setup deletes an empty old-format image store / Setup stops on an
+        # old-format store with image toolchains (use-native-overlay-in-session-engine, design D5).
+        self.assertIsNone(toolchains.old_store_check(self.library, self.env))
+        toolchains.add(self.library, self.recipe(), self.env)
+        toolchains.add(self.library, self.image_recipe(), self.env)
+        self.assertIsNone(toolchains.old_store_check(self.library, self.env))
+        marker = self.old_store()
+        with self.assertRaisesRegex(common.SetupError, 'list images in an old-format image store: db.*'
+                                                       'Remove the image toolchains db with --hull-toolchain remove'):
+            toolchains.old_store_check(self.library, self.env)
+        with self.assertRaisesRegex(common.SetupError, 'podman machine stop hull, then podman machine rm hull'):
+            toolchains.old_store_check(self.library, self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(self.base / 'host')})
+        with self.assertRaisesRegex(common.SetupError, 'list images'):
+            toolchains.delete_old_store(self.library, self.env)
+        self.assertEqual(marker.read_text(), 'true')
+        toolchains.remove(self.library, 'db', self.env)
+        store = self.library / '.images'
+        self.assertEqual(toolchains.old_store_check(self.library, self.env), store)
+        # A session engine still on the store stops setup, naming it.
+        self.engine.engines = [('project-0-engine', str(store))]
+        with self.assertRaisesRegex(common.SetupError, 'still use the old-format image store.*project-0-engine'):
+            toolchains.old_store_check(self.library, self.env)
+        with self.assertRaisesRegex(common.SetupError, 'project-0-engine'):
+            toolchains.delete_old_store(self.library, self.env)
+        self.assertTrue(marker.exists())
+        self.engine.engines = []
+        self.assertEqual(toolchains.delete_old_store(self.library, self.env), store)
+        self.assertIn(['unshare', 'rm', '-rf', '--', str(store)], self.engine.calls)
+        self.assertFalse(store.exists())
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['tool'])
+        self.assertIsNone(toolchains.old_store_check(self.library, self.env))
+        self.assertIsNone(toolchains.delete_old_store(self.library, self.env))
 
     def test_shared_image_stays_until_its_last_toolchain_is_removed(self):
         # toolchain-library: Read-only image store in the library / Shared image.
@@ -877,6 +1030,19 @@ class ToolchainTests(unittest.TestCase):
         # session-container-engine: Engine for sessions with library images.
         lines, _ = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION))
         self.assertIn(('store', str(self.library / '.images')), lines)
+        # session-container-engine: Engine for sessions with library images / Store written for
+        # fuse-overlayfs: no store line, a warning with the guidance, the other lines kept.
+        self.old_store()
+        old_lines, warnings = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION),
+                                                    env=self.env)
+        self.assertEqual(old_lines, [line for line in lines if line[0] != 'store'])
+        self.assertTrue([line for line in old_lines if line[0] == 'path'])
+        self.assertEqual(len(warnings), 1)
+        self.assertRegex(warnings[0], 'no container engine.*written for fuse-overlayfs.*'
+                                      'Remove the image toolchains db, mixed with --hull-toolchain remove')
+        warned = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION),
+                                       env=self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(self.base / 'host')})[1]
+        self.assertIn('podman machine rm hull', warned[0])
 
     def test_schema_two_recipe_with_target(self):
         source = self.archive_source(tool_archive(), strip_components=1, target='opt/tool')
@@ -1587,6 +1753,23 @@ class ToolchainTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 
+    def test_launch_env_command_on_an_old_format_store(self):
+        # session-container-engine: Store written for fuse-overlayfs (use-native-overlay-in-session-engine, design D6).
+        self.add()
+        toolchains.add(self.library, self.image_recipe(), self.env)
+        command = [sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env', '--library', str(self.library)]
+        environment = {'HOME': self.env['HOME'], 'PATH': os.environ['PATH']}
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('store\t' + str(self.library / '.images'), result.stdout.splitlines())
+        self.old_store()
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ['library\t' + str(self.library), 'path\t/toolchains/tool/bin', 'env\tTOOL_HOME\t/toolchains/tool'])
+        self.assertIn('this session gets no container engine', result.stderr)
+        self.assertIn('Remove the image toolchains db with --hull-toolchain remove', result.stderr)
+
     def test_launch_env_labels_only_a_library_it_creates_on_selinux_engines(self):
         # support-enforcing-selinux-sessions, design D5: an SELinux launch labels a
         # library it creates before its index exists; an existing one is checked
@@ -1872,6 +2055,49 @@ class ToolchainTests(unittest.TestCase):
         self.assertIn('local archive not found', err.getvalue())
         self.assertIn('required toolchain failed to restore: java', err.getvalue())
 
+    def test_restore_reports_a_local_image_lost_with_the_machine(self):
+        # toolchain-library: Restore reports local images lost with the machine
+        # (rebuild-local-images-after-machine-recreation, design D2).
+        identity = 'sha256:' + 'e' * 64
+        self.engine.local_images[identity] = 'e' * 64
+        host_root = self.base / 'host-local-restore'
+        host_root.mkdir(mode=0o700)
+        env = self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(host_root)}
+        db = self.recipe(schema=2, name='db', env={}, check=['db'], default=False,
+                         sources=[self.archive_source(tool_archive(command='db'), label='db-part', strip_components=1)],
+                         images=[{'local': identity, 'name': 'localhost/runtime:dev'}])
+        solo = self.recipe(name='solo', env={}, archive_bytes=tool_archive(command='solo'), check=['solo'])
+        toolchains.add(self.library, db, env)
+        toolchains.add(self.library, solo, env)
+        # The machine is recreated: the library, the store and the local image are gone.
+        shutil.rmtree(self.library)
+        self.engine.store.clear()
+        del self.engine.local_images[identity]
+        helpers, pipelines = len(self.store_helpers()), len(self.engine.pipelines)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(toolchains, 'extract_sources', wraps=toolchains.extract_sources) as extract, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = toolchains.restore(self.library, None, env)
+        self.assertEqual(status, 1)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['solo'])
+        self.assertIn('restore db failed: local image ' + identity + ' (localhost/runtime:dev) is not in the '
+                      "machine's engine: recreating the machine loses local images; build it again there, for "
+                      'example with the kit that built it, and add the recipe that build writes', err.getvalue())
+        self.assertIn('Restored toolchain solo', out.getvalue())
+        # Nothing of db was fetched, copied or stored.
+        self.assertEqual([call.args[0]['name'] for call in extract.call_args_list], ['solo'])
+        self.assertEqual(len(self.store_helpers()), helpers)
+        self.assertEqual(len(self.engine.pipelines), pipelines)
+        self.assertEqual(self.engine.store, {})
+        # With the image still in the machine's engine, the saved recipe is restored.
+        self.engine.local_images[identity] = 'e' * 64
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = toolchains.restore(self.library, None, env)
+        self.assertEqual(status, 0)
+        self.assertEqual(sorted(toolchains.installed(self.library)), ['db', 'solo'])
+        self.assertEqual(self.engine.store['localhost/runtime:dev'], 'e' * 64)
+
     def test_restore_rejects_untrusted_symlink_or_mismatched_saved_recipes(self):
         host_root = self.base / 'host-bad-recipes'
         recipes = host_root / 'shared' / 'toolchains'
@@ -1929,6 +2155,50 @@ class ToolchainTests(unittest.TestCase):
         dup.chmod(0o600)
         with self.assertRaisesRegex(common.SetupError, 'Duplicate JSON key|Cannot read'):
             toolchains.load_recipe(dup)
+
+
+class StoreFormatTests(unittest.TestCase):
+    """toolchain-library: Old-format image store is refused (use-native-overlay-in-session-engine, design D4)."""
+
+    def setUp(self):
+        self.library = Path(tempfile.mkdtemp(dir=test_setting('TEST_TMPDIR'))).resolve()
+        self.addCleanup(shutil.rmtree, self.library, ignore_errors=True)
+        self.marker = self.library / '.images/storage/overlay/.has-mount-program'
+
+    def write(self, content):
+        self.marker.parent.mkdir(parents=True, exist_ok=True)
+        self.marker.write_bytes(content)
+
+    def test_missing_store_or_marker_is_not_old(self):
+        self.assertFalse(toolchains.store_format_old(self.library))
+        self.assertFalse((self.library / '.images').exists())
+        self.marker.parent.mkdir(parents=True)
+        self.assertFalse(toolchains.store_format_old(self.library))
+
+    def test_marker_content_decides(self):
+        for content, old in ((b'true', True), (b'true\n', True), (b' true \n', True), (b'false', False),
+                             (b'', False), (b'yes', False), (b'True', False)):
+            with self.subTest(content=content):
+                self.write(content)
+                self.assertIs(toolchains.store_format_old(self.library), old)
+
+    def test_unsafe_marker_fails_closed(self):
+        self.write(b'false' + b' ' * 64)
+        self.assertTrue(toolchains.store_format_old(self.library))
+        self.marker.unlink()
+        target = self.library / 'elsewhere'
+        target.write_bytes(b'false')
+        self.marker.symlink_to(target)
+        self.assertTrue(toolchains.store_format_old(self.library))
+        self.marker.unlink()
+        self.marker.mkdir()
+        self.assertTrue(toolchains.store_format_old(self.library))
+        self.marker.rmdir()
+        self.write(b'false')
+        self.marker.chmod(0)
+        self.addCleanup(self.marker.chmod, 0o600)
+        if os.geteuid() != 0:
+            self.assertTrue(toolchains.store_format_old(self.library))
 
 
 if __name__ == '__main__':
