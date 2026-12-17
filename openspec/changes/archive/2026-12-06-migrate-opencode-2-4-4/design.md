@@ -10,8 +10,8 @@ Because `hull-slate` has not been publicly released, no OpenCode 1.x backwards c
 
 - **Environment:** Unrestricted `hull-cobalt` session on Linux `aarch64`, Podman `6.2.0` rootless (`CONTAINER_HOST=tcp://127.0.0.1:2375`). Disposable spike image `localhost/opencode-v2-spike:2.4.4` (687 MB) built from the pinned `node:22-bookworm-slim` base and deleted after measurement; repository left clean.
 - **Publish timestamps (cutoff `2026-12-03T11:40:10Z` for 72h soak):**
-  - `opencode-ai` (legacy 1.x npm line): `latest` = `1.19.6`, maintainer `thdxr <d@ironbay.co>`.
-  - `@opencode/cli` (official 2.x npm line): same maintainer `thdxr <d@ironbay.co>`, SLSA v1 provenance workflow `anomalyco/opencode/.github/workflows/release.yml`.
+  - `opencode-ai` (legacy 1.x npm line): `latest` = `1.19.6`, maintainer `thdxr`.
+  - `@opencode/cli` (official 2.x npm line): same maintainer `thdxr`, SLSA v1 provenance workflow `anomalyco/opencode/.github/workflows/release.yml`.
     - `2.4.3`: npm `2026-11-29T19:34:46.275Z` / GitHub `2026-11-29T19:38:33Z` (`>= 72h`).
     - `2.4.4`: npm `2026-12-03T00:36:04.233Z` / GitHub `2026-12-03T00:37:51Z` (`83.1h` at spike, `91.9h` at proposal — `>= 72h`).
     - `2.4.5`: npm `2026-12-04T23:52:25.985Z` / GitHub `2026-12-04T23:55:08Z` (`< 72h`; clears `2026-12-07T23:52:26Z`).

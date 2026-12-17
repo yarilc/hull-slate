@@ -26,6 +26,11 @@ safe from cleanup.
   with its own scratch directory and log, and checks every report against its
   log.
 - Write documentation in English, and talk with the user in Italian.
+- On a pushing clone, explicitly enable the reviewed privacy hooks with
+  `python3 -I .github/scripts/privacy.py hooks install`. If hooks are absent
+  or use a custom path, run `python3 -I .github/scripts/privacy.py check --ref <ref>`
+  for every proposed branch and tag. See `hull-core/docs/propagation.md` for
+  activation, updates and manual integration.
 - Commit and merge locally; push only when the user asks.
 <!-- family-workspace:end -->
 

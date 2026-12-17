@@ -29,7 +29,7 @@ The plan's `migration:` lines are gone (`migration_notes()` returns `[]`).
 
 Follow-up after closure:
 
-- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-18 hull-ref-19` (pending). It covers the runner modes that need the wrapper's image.
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-18 hull-ref-19` (pending). It covers the runner modes that need the wrapper's image.
 - On each host where this wrapper is installed (pending): rerun `--hull-setup`, rebuild an old-format image store once as `docs/setup.md` describes, then open a OpenCode session with a library image and confirm that its engine runs on kernel overlay.
 
 ## Adoption of `hull-ref-18`: 2026-12-16
@@ -67,7 +67,7 @@ The plan's `migration:` lines are gone (`migration_notes()` returns `[]`), and `
 
 Follow-up after closure:
 
-- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-17 hull-ref-18` (pending). It covers the runner modes that need the wrapper's image.
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-17 hull-ref-18` (pending). It covers the runner modes that need the wrapper's image.
 - On a real host (pending): open a shared-state, an isolated-state and a read-only-state OpenCode session, confirming the executable `.cache/opencode` warm per project, per-session logs, OpenTUI startup from the 128 MiB `/tmp` and `HULL_SLATE_AGENTS_DIR=1` read-only, and confirm `/hull-cache`, `/hull-scratch`, the guest-scratch `/hull-home` and `--hull-cache list`.
 
 ## Adoption of `hull-ref-17`: 2026-12-14
@@ -101,7 +101,7 @@ The plan's `migration:` line for `docs/setup.md` is gone (`migration_notes()` re
 
 Follow-up after closure:
 
-- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-16 hull-ref-17` (pending).
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-16 hull-ref-17` (pending).
 - After rerunning `--hull-advanced-setup` on a real host alongside another adopted wrapper (pending): confirm distinct `io.hull.product=hull-slate` image IDs and matching wrapper tags in `podman ps`.
 
 ## Adoption of `hull-ref-16`: 2026-12-14
@@ -140,7 +140,7 @@ The plan's `migration:` line for `docs/setup.md` is gone.
 
 Follow-up after closure:
 
-- On WSL or the native Linux host, from hull-core: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-15 hull-ref-16` (pending).
+- On WSL or the native Linux host, from hull-core: `bash tools/adoption-run.sh ../hull-slate hull-ref-15 hull-ref-16` (pending).
 - After setup runs again from this checkout (pending):
   - check that the recorded proxy and toolchain images carry the new release's `setup-<release>` tag;
   - check that the guide's listing prints no tag that a `setup.json` names or records.
@@ -236,7 +236,7 @@ The `tests/test_reference_copy.py` manifest moved to the tag (`checklist map: to
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-13 hull-ref-14`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-13 hull-ref-14`: pending
 
 ## Adoption of `hull-ref-12`: 2026-12-08
 
@@ -253,7 +253,7 @@ The `tests/test_reference_copy.py` manifest moved to the tag (`checklist map: to
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-11 hull-ref-12`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-11 hull-ref-12`: pending
 
 ## Adoption of `hull-ref-5`: 2026-12-07
 
@@ -268,7 +268,7 @@ Copied from `hull-core` tag `hull-ref-5` (commit `30dc1a2`): `launcher/core.sh`,
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-4 hull-ref-5`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-4 hull-ref-5`: pending
 - verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
 - on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
 
@@ -286,7 +286,7 @@ Wrapper-specific Wave 2 alignment: Added `OVHCLOUD_API_KEY` and `STACKIT_API_KEY
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-3 hull-ref-4`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-3 hull-ref-4`: pending
 - verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
 - on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
 
@@ -304,7 +304,7 @@ The `tests/test_reference_copy.py` manifest moved to the tag (checklist map `too
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-2 hull-ref-3`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-2 hull-ref-3`: pending
 - verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
 - on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
 
@@ -2130,7 +2130,7 @@ Checklist map: `tools/test-areas.json sha256 98170a496ecc4c568f3e1e2a5c36f96191a
 | `bash tests/run-runtime.sh --setup-runtime`, `--qualification`, `--wrapper`, default, `--network` | Unavailable offline in session (no local runtime/toolchain images or network) |
 
 Follow-up after closure:
-- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-5 hull-ref-6`: pending
+- on WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-5 hull-ref-6`: pending
 - copy the Darwin dispatch from the reference Bash entry into the wrapper Bash entry, then verify setup and launch on Apple Silicon with rootless `libkrun` using the `docs/macos.md` checklist: pending
 - on a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1: pending
 
@@ -2142,9 +2142,9 @@ Wrapper-owned migrations: the verbatim `agent_help` `printf` text moved to LF/AS
 
 | Check | Result |
 | --- | --- |
-| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 61 ran, 60 passed, 1 skipped in 6.3 s. Private directory: `/Volumes/SSD1/Workspace/sandboxes/.ref13-private-tests` (0700, outside the checkout). |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 61 ran, 60 passed, 1 skipped in 6.3 s. Private directory: `<workspace>/.ref13-private-tests` (0700, outside the checkout). |
 | `python3 -I ../hull-core/tools/legacy-names.py .` | Passed (exit 0, no output). |
-| Offline schema 3 recipe check (`python3 /Volumes/SSD1/Workspace/sandboxes/.release-ref13-logs/schema3-check.py`) | Passed: a schema 3 recipe with clean state is accepted, and a `.config/acli/cache` state path is refused naming the Rovo Dev owner; 17 family reserved paths loaded from the adopted `setup/family-paths.json`. |
+| Offline schema 3 recipe check (`python3 <workspace>/.release-ref13-logs/schema3-check.py`) | Passed: a schema 3 recipe with clean state is accepted, and a `.config/acli/cache` state path is refused naming the Rovo Dev owner; 17 family reserved paths loaded from the adopted `setup/family-paths.json`. |
 | `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-13 --check` | Passed (exit 0) after re-rendering README, six guides and `help/` with the new `agent/help.txt`. |
 | `git diff --check` | Passed (exit 0). |
 | `bash -n` over all tracked `*.sh` files, including `hull-slate.sh`, `agent/launcher.sh` and `tests/run-runtime.sh` | Passed; no syntax errors. |
@@ -2164,6 +2164,6 @@ Reference evidence for the shared checks: `../hull-core/docs/validation.md`, rel
 
 Follow-up after closure:
 
-- on WSL or the native Linux host, from hull-core: bash tools/adoption-run.sh /Volumes/SSD1/Workspace/sandboxes/hull-slate hull-ref-12 hull-ref-13: pending
+- on WSL or the native Linux host, from hull-core: bash tools/adoption-run.sh ../hull-slate hull-ref-12 hull-ref-13: pending
 - copy the Darwin dispatch from the reference Bash entry into the wrapper Bash entry, then verify setup and launch on Apple Silicon with rootless libkrun using the docs/macos.md checklist: pending
 - on a Windows host, from hull-core: .\tools\windows-validate.ps1 -Checkout <the Windows checkout>, on Windows PowerShell 5.1: pending
