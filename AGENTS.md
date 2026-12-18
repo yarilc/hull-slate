@@ -18,6 +18,10 @@ safe from cleanup.
   Read its `README.md` when a session starts. Record there, through a
   `hull-core` commit, what later sessions need and no repository records;
   an agent's private memory only points to it.
+- Pinned upstream inputs (agent CLIs, images, kit components, locked
+  packages, GitHub Actions) change only to a release that the update
+  admission policy admits: see "Updating pinned upstream inputs" in
+  `hull-core/docs/propagation.md`.
 - Session scratch (logs, check scripts, test temporary directories, disposable
   clones) goes under `.scratch/<topic>/` in the workspace root, never in a
   repository or in a new directory at the root, and is removed once its
