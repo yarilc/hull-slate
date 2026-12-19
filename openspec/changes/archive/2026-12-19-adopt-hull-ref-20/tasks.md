@@ -8,8 +8,8 @@
 
 ## 2. Verify adoption in the working session
 
-- [ ] 2.1 Run the printed checklist (the unit triad, `legacy-names.py` and the runner modes), the tagged `render_docs.py --check` and `git diff --check`.
-- [ ] 2.2 Record the results, the checklist map digest, the reference citation and the pending follow-up in `docs/validation.md` under `Adoption of hull-ref-20`, then run and record the CI-equivalent packaging dry-run on the adoption commit.
+- [x] 2.1 Run the printed checklist (the unit triad, `legacy-names.py` and the runner modes), the tagged `render_docs.py --check` and `git diff --check`.
+- [x] 2.2 Record the results, the checklist map digest, the reference citation and the pending follow-up in `docs/validation.md` under `Adoption of hull-ref-20`, then run and record the CI-equivalent packaging dry-run on the adoption commit.
 
 ## Follow-up after closure
 
