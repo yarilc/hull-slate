@@ -1326,7 +1326,7 @@ class LauncherHostStateTests(LauncherCase):
                    '/mnt/c/Users/me/OneDrive - Example/Documents', '/mnt/c/Users/me/AppData/Local/project',
                    '/mnt/c/Users/me/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup']
         cases = [(path, ()) for path in refused] + [(path.upper().replace('/MNT/', '/mnt/'), ()) for path in refused]
-        cases += [('/mnt/c/users/YARI', ()), ('/mnt/C/PROGRAM FILES', ()),
+        cases += [('/mnt/c/users/operator', ()), ('/mnt/C/PROGRAM FILES', ()),
                   ('/mnt/c/Users/me/app', ('--hull-git-worktree',))]
         for cwd, flags in cases:
             with self.subTest(cwd=cwd, flags=flags):

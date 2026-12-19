@@ -4,7 +4,7 @@
 # Pin an -immutable tag: quay.io rebuilds the other podman/stable tags daily and
 # deletes their earlier manifests, so a digest taken from them stops resolving.
 # The digest is the multi-architecture index.
-FROM quay.io/podman/stable:v6.2.0-immutable@sha256:e0da0a3aba6b332587c693dc206efa2dd2888dde286c280ef852cbad72c0e701
+FROM quay.io/podman/stable:v6.2.1-immutable@sha256:1e0371fee6f525d3cc961036a1b5bfe664a2932218aebc461f8264004f7a6896
 
 # Rootless engine defaults with private namespaces for nested containers.
 COPY containers.conf /etc/containers/containers.conf

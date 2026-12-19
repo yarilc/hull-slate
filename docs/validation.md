@@ -1,5 +1,46 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-20`: 2026-12-19
+
+**Adopted.** `hull-core` tag `hull-ref-20`, commit `1c2859840711160633d319274258df359e025ba0`, from `hull-ref-19`. `tools/propagate.py` copied 15 shared files: `.github/scripts/package_release.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `launcher/engine/Containerfile`, `network/Containerfile`, `network/README.md`, `network/control.py`, `network/guard-build.Containerfile`, `tests/test_alignment.py`, `tests/test_guard.py`, `tests/test_launcher.py`, `tests/test_platform.py`, `tests/test_release_packaging.py`, `tests/test_setup.py` and `.github/scripts/privacy.py`. The privacy gate `.github/scripts/privacy.py` is new in this wrapper. The `tests/test_reference_copy.py` manifest moved to the tag, `README.md` was re-rendered from `hull-core`'s templates, and the tag references in `AGENTS.md`, `docs/setup.md` and `docs/network-contract.md` moved to `hull-ref-20`. The 39 commit-pinned record links of `docs/network-contract.md` were kept unchanged.
+
+**Evidence.** The [reference validation](https://github.com/yarilc/hull-core/blob/1c2859840711160633d319274258df359e025ba0/docs/validation.md#release-hull-ref-20-2026-12-19) lists the changes the tag carries and holds the reference's checks of the shared files, with its runner modes. The adoption checklist used map SHA-256 `8e60056d2c74cb7972deb8b04dd2b4ca11e539e7bdb2d389dc411dea8ac7c608`.
+
+**Wrapper edits.** None. The two `AGENTS.md` lines that name `.github/scripts/privacy.py` belong to the family block, and they are correct now that the file exists. `migration_notes()` returns `[]`.
+
+**Specs.** The archived change `2026-12-19-adopt-hull-ref-20` synced `network-egress` with `fix-non-dumpable-guard-tests`. In "Restricted sessions run the application under a confined init", the waiting guard is non-dumpable, and the "Confined supervisor" scenario adds that the application cannot list the waiting guard's descriptors or open its memory. The block starts from this wrapper's text, which already carried the reference's wording, and keeps every scenario.
+
+**Session.** Linux `aarch64`, Python 3.11.2, private `0700` workspace-mounted `HULL_TEST_TMPDIR` (`/tmp` is `noexec`). One Claude Haiku subagent ran a prepared script with its own log: the unit triad, `legacy-names.py`, `git diff --check`, the tagged render check, `openspec validate --specs --strict` against `main`'s warnings, the packaging dry-run at the adoption commit and the privacy check of the branch. Its report was checked against its log, and none of these checks used the container engine.
+
+The runner modes ran serially in the main session, on the session's TCP-connected Podman 6.2.0 engine, by the method of the reference's "Release `hull-ref-20`" record:
+
+- `--hull-build` refuses a TCP engine, so `localhost/hull-slate:latest` was built with `podman build --format docker` and the launcher's `build-inputs-hash` label `318052d200d5e389d8c1e2d8f55610aaf5909a016bc4c66a68dc07731cc6a781`: image `214e2d220bfa008b30312115fcab7c560e047cf1e78e26cb31780f0e49c580fa`, `arm64`. The guard toolchain `localhost/hull-slate-guard-toolchain:development` was built from `network/guard-build.Containerfile` on Alpine 3.25.1: image `4dcdcb7b36995d7e7bf69f8de738ec627599fac002081496fe102d461f7c0964`.
+- A scratch copy of `tests/run-runtime.sh` ran from the checkout's absolute path and as the engine user (`--user 1000:1000`), because the session UID 501 cannot write the engine-owned test volume. It also bound the engine's own Unix socket, `/run/user/1000/podman/podman.sock`: the runner reads only a Unix `CONTAINER_HOST` or the session user's socket, and the session reaches its engine over TCP. No other line changed.
+- A sampler counted the running containers every second. No run had more than two: the runner and one test container.
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile` | Passed: 63 tests, none skipped. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed. |
+| `bash tests/run-runtime.sh --setup-runtime`, the unrestricted cases | `test_unrestricted_fresh_setup_and_shell` passed. |
+| `bash tests/run-runtime.sh --qualification`, 50 of 56 cases | Passed, none skipped: the 48 `QualificationContracts` cases, and `test_ordinary_report_check_interruption_preserves_shutdown_budget` and `test_record_publication_is_atomic_and_refuses_unsafe_paths`, the two `QualificationRuntime` cases the reference ran. |
+| `bash tests/run-runtime.sh --wrapper` | Passed: 16 tests, none skipped. |
+| `bash tests/run-runtime.sh --network`, `NetworkRuntimeInstallation` | `test_checkout_installation_holds_every_qualified_file` passed. |
+| Unavailable in the session | `bash tests/run-runtime.sh -k SessionEngineTests` (6 cases), the other `--setup-runtime` cases (`test_fresh_provider_new_terminal_rerun_offline_and_failed_update`), the other six `QualificationRuntime` cases of `--qualification` and the 6 `NetworkRuntime` cases of `--network`. They need at least three containers at once, and the session runs at most two: the runner beside a session and its engine, the restricted setup's qualification, the qualification peer and probe, and the guarded proxy and agent. The session engine also never reached readiness in this session (`newuidmap`), as the reference's record states. |
+| Beyond the checklist: `bash tests/run-runtime.sh`, 19 of 23 `RuntimeTests` cases | 18 passed and none skipped. `test_tools_without_capabilities` failed for the session's reason: `bwrap: Can't mount proc on /newroot/proc: Operation not permitted` inside the nested session engine, where this session refuses a new `proc` mount. Not run, because each needs a third container at once: `test_concurrent_reservation_with_stopped_container`, `test_process_rlimit_counts_per_container`, `test_containerized_caller_with_remapped_socket` and `test_toolchain_library_sources_environment_and_read_only_mount`. |
+| Reference renderer, `--check --target ../hull-slate --tag hull-ref-20` | Passed. |
+| `git diff --check` | Passed, between `main` and the adoption commit, and on the working tree. |
+| Strict validation of `adopt-hull-ref-20` | Valid, with no warnings. The archive's proposal check warned that the Why section exceeded 1000 characters, and it was shortened to 745 characters before the commit. |
+| `openspec validate --specs --strict` after the archive | No errors. 21 warnings in 10 of 17 specs, the same requirements and messages as on `main`: all for requirement text that already exceeded 500 characters. |
+| CI-equivalent packaging dry-run at adoption commit `bf36af8e256b43d297dc8cddb28dfed431e44ce9` | Passed (`--source-repository yarilc/hull-slate`, `--source-revision bf36af8e256b43d297dc8cddb28dfed431e44ce9`, `SOURCE_DATE_EPOCH=1797715844`, `sha256sum -c SHA256SUMS` OK). `Verified hull-slate-v1.1.0.tar.gz and hull-slate-v1.1.0.zip (91 files): identical trees, manifest complete, --hull-version and --hull-help passed`. The temporary archives were removed. |
+| `python3 -I .github/scripts/privacy.py check --ref refs/heads/adopt-hull-ref-20` | Passed. |
+
+Follow-up after closure:
+
+- Push this adoption only after the reference's push gate holds: the recheck of the proxy base at or after 2026-12-20T23:07:22Z (pending). If the recheck fails, the adoption is repeated with the corrected reference, as `hull-core`'s "Release `hull-ref-20`" record describes.
+- On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-19 hull-ref-20` (pending). It runs the runner modes in full, including those unavailable here.
+- On each host where this wrapper is installed (pending): rerun `--hull-setup`, because the proxy, engine and guard images change, then confirm restricted qualification.
+
 ## Adoption of `hull-ref-19`: 2026-12-17
 
 **Adopted.** `hull-core` tag `hull-ref-19`, commit `7d06d4ec04ba8ab26c66ad04331ae48375f28502`, from `hull-ref-18`. `tools/propagate.py` copied 10 shared files: `launcher/engine/Containerfile`, `launcher/engine/storage.conf`, `network/qualify.py`, `setup/engine.py`, `setup/setup.py`, `setup/toolchains.py`, `tests/test_engine.py`, `tests/test_qualification.py`, `tests/test_setup.py` and `tests/test_toolchains.py`. The `tests/test_reference_copy.py` manifest moved to the tag, `README.md` and `docs/toolchains.md` were re-rendered from `hull-core`'s templates, and the tag references in `AGENTS.md`, `docs/setup.md` and `docs/network-contract.md` moved to `hull-ref-19`. The 13 commit-pinned record links of `docs/network-contract.md` were kept unchanged.

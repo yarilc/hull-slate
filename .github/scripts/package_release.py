@@ -10,6 +10,7 @@ import ast
 import gzip
 import hashlib
 import html
+import importlib.util
 import io
 import json
 import os
@@ -81,17 +82,40 @@ class PackagingError(Exception):
     """Raised when release metadata or archive inputs fail validation."""
 
 
+class MissingChangelogSection(PackagingError):
+    """The untagged development version has no matching changelog section."""
+
+
+def load_privacy():
+    path = Path(__file__).with_name('privacy.py')
+    spec = importlib.util.spec_from_file_location('release_privacy', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+privacy = load_privacy()
+
+
+def enforce_privacy(check, *args):
+    try:
+        check(*args)
+    except privacy.PrivacyError as error:
+        raise PackagingError(f'publication privacy: {error}') from None
+
+
 def read_text_lf(path):
     """Read a required UTF-8 file and refuse missing files or CR bytes."""
+    location = privacy.safe_location(path.name)
     if not path.is_file():
-        raise PackagingError(f'missing required file: {path}')
+        raise PackagingError(f'missing required file: {location}')
     raw = path.read_bytes()
     if b'\r' in raw:
-        raise PackagingError(f'CRLF line endings found in {path}; use LF')
+        raise PackagingError(f'CRLF line endings found in {location}; use LF')
     try:
         return raw.decode('utf-8')
-    except UnicodeDecodeError as error:
-        raise PackagingError(f'invalid UTF-8 in {path}: {error}') from None
+    except UnicodeDecodeError:
+        raise PackagingError(f'invalid UTF-8 in {location}') from None
 
 
 def read_version(root):
@@ -128,7 +152,7 @@ def extract_changelog_section(root, version):
             start = idx + 1
             break
     if start is None:
-        raise PackagingError(f'CHANGELOG.md is missing a "## [{version}]" section')
+        raise MissingChangelogSection(f'CHANGELOG.md is missing a "## [{version}]" section')
     body = []
     for line in lines[start:]:
         if next_re.match(line):
@@ -166,11 +190,17 @@ def pinned_components_markdown(root):
     return '\n### Pinned runtime components\n\n' + '\n'.join(items) + '\n'
 
 
-def build_release_notes(root, version):
+def build_release_notes(root, version, *, required=True):
     """Build GitHub Release Markdown notes from CHANGELOG.md and pinned components."""
-    section = extract_changelog_section(root, version)
-    pins = pinned_components_markdown(root)
-    return section + pins
+    try:
+        section = extract_changelog_section(root, version)
+    except MissingChangelogSection:
+        if required:
+            raise
+        section = ''
+    notes = section + pinned_components_markdown(root)
+    enforce_privacy(privacy.require_document, notes.encode('utf-8'), 'release-notes.md')
+    return notes
 
 
 def markdown_without_fences(markdown):
@@ -235,7 +265,7 @@ def markdown_headings(markdown):
 
 
 def repository_only(path):
-    return (path in SOURCE_DOCS or SOURCE_SPIKE.fullmatch(path) is not None
+    return (privacy.repository_record(path) or path in SOURCE_DOCS or SOURCE_SPIKE.fullmatch(path) is not None
             or path == 'openspec' or path.startswith('openspec/'))
 
 
@@ -315,6 +345,7 @@ def render_documentation(root, files, source_repository, source_revision):
         if not document.endswith('.md'):
             continue
         markdown = read_text_lf(root / document)
+        enforce_privacy(privacy.require_document, markdown.encode('utf-8'), document)
         chunks = []
         cursor = 0
         for (start, end), destination, parts, target in local_links(document, markdown):
@@ -358,7 +389,9 @@ def collect_release_files(root):
     for doc in USER_DOCS:
         if (root / doc).is_file():
             files.add(doc)
-    for _, destination, _, target in local_links('README.md', read_text_lf(root / 'README.md')):
+    readme = read_text_lf(root / 'README.md')
+    enforce_privacy(privacy.require_document, readme.encode('utf-8'), 'README.md')
+    for _, destination, _, target in local_links('README.md', readme):
         if posixpath.dirname(target) == 'docs' and target.endswith('.md') and not repository_only(target):
             guide = root / target
             if not guide.is_file() or not guide.resolve().is_relative_to(root):
@@ -367,8 +400,9 @@ def collect_release_files(root):
 
     ordered = sorted(files)
     for rel in ordered:
+        enforce_privacy(privacy.require_payload_path, rel)
         if rel.startswith(FORBIDDEN_PREFIXES):
-            raise PackagingError(f'forbidden path in release payload: {rel}')
+            raise PackagingError(f'forbidden path in release payload: {privacy.safe_location(rel)}')
         full = root / rel
         if not full.is_file():
             raise PackagingError(f'missing release payload file: {rel}')
@@ -446,6 +480,7 @@ def _sha256_file(path):
 
 def check_archive_documents(archive, members, read, stem, files):
     """Validate path and heading targets against the members of this archive."""
+    enforce_privacy(privacy.check_archive_members, members, read, stem)
     prefix = stem + '/'
     if sorted(members) != [prefix + path for path in files]:
         raise PackagingError(f'{archive}: archive members differ from the release payload')
@@ -505,12 +540,21 @@ def write_archives(root, output_dir, stem, files, documents, epoch):
 
     with tarfile.open(tar_path, 'r:gz') as tar:
         def read_member(name):
-            with tar.extractfile(name) as item:
+            member = tar.getmember(name)
+            if not member.isfile():
+                raise OSError('Expected a regular tar member')
+            with tar.extractfile(member) as item:
                 return item.read()
 
         tar_documents = check_archive_documents(tar_path.name, tar.getnames(), read_member, stem, files)
     with zipfile.ZipFile(zip_path) as zf:
-        zip_documents = check_archive_documents(zip_path.name, zf.namelist(), zf.read, stem, files)
+        def read_member(name):
+            member = zf.getinfo(name)
+            if not stat.S_ISREG(member.external_attr >> 16):
+                raise OSError('Expected a regular ZIP member')
+            return zf.read(member)
+
+        zip_documents = check_archive_documents(zip_path.name, zf.namelist(), read_member, stem, files)
     if tar_documents != zip_documents:
         raise PackagingError('documentation differs between the tar and ZIP archives')
     return tar_path, zip_path
@@ -528,7 +572,7 @@ def package_release(root, output_dir, *, tag=None, source_date_epoch=None, sourc
             raise PackagingError(f'invalid release tag {tag!r}; expected v<X.Y.Z>')
         if match.group(1) != version:
             raise PackagingError(f'tag {tag} does not match VERSION {version}')
-        extract_changelog_section(root, version)
+    build_release_notes(root, version, required=tag is not None)
 
     name, files = collect_release_files(root)
     epoch_raw = source_date_epoch if source_date_epoch is not None else os.environ.get('SOURCE_DATE_EPOCH')
@@ -793,7 +837,8 @@ def check_smoke(root, tag):
                        if item]
             others = [item for item in changed if item != SMOKE_RECORD]
             if others:
-                reasons.append(f'run at {commit[:12]} predates changes to {", ".join(others[:5])}')
+                paths = ', '.join(map(privacy.safe_location, others[:5]))
+                reasons.append(f'run at {commit[:12]} predates changes to {paths}')
                 continue
             accepted[arch] = run
             break
@@ -843,7 +888,7 @@ def main(argv=None):
             return 0
         if args.check_smoke:
             for arch, run in check_smoke(root, args.check_smoke).items():
-                print(f'{arch}: confirmed at {run["commit"]} by {run["operator"]} on {run["date"]}')
+                print(f'{arch}: confirmed at {run["commit"]}')
             return 0
         if args.report_smoke:
             tag = f'v{read_version(root)}'

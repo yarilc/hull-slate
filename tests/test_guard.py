@@ -14,10 +14,47 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import AGENT_COMMAND, AGENT_HOME, AGENT_IMAGE, PROFILE, ROOT, env as profile_env
+from control import verify_guard_elf
 from revisions import ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_REVISION, MUX_PROTOCOL, TLS_ENFORCEMENT
 from qualification_records import ipv6_state
 from guard_terminal_probe import terminal_skip_reason
 ENABLED = os.environ.get('HULL_GUARD_TESTS') == '1'
+# The observer's program: the descriptors of the container's PID 1, the guard.
+OBSERVER = 'import json, os; print(json.dumps(sorted(os.listdir("/proc/1/fd"))))'
+# Application side: the guard is non-dumpable, so its descriptors and memory are refused.
+GUARD_DENIALS = ('import errno, os\n'
+                 'for path, action in (("/proc/1/fd", os.listdir), ("/proc/1/mem", lambda path: open(path, "rb"))):\n'
+                 '    try:\n'
+                 '        action(path)\n'
+                 '    except PermissionError as error:\n'
+                 '        assert error.errno == errno.EACCES, (path, error)\n'
+                 '    else:\n'
+                 '        raise AssertionError(path + " is readable from the application")\n')
+
+
+def guard_descriptors(name, timeout=5, interval=0.1):
+    """Return the waiting guard's descriptors in container name, and the observer's standard error.
+
+    The guard is non-dumpable, so the kernel lists /proc/1/fd only for a caller with
+    CAP_SYS_PTRACE in the container's user namespace. The observer is a process exec'd
+    privileged as that namespace's root: it is not the guard's descendant, so the guard's
+    Landlock domain and seccomp filter do not apply to it, and it only reads. The guard
+    closes its descriptors right after fork(), so the listing repeats until it reads
+    exactly ['2'] or the bound passes; the last listing is None if the observer failed.
+    """
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        result = subprocess.run(['podman', 'exec', '--privileged', '--user', '0', name,
+                                 '/usr/bin/python3', '-I', '-c', OBSERVER],
+                                capture_output=True, text=True, timeout=20)
+        try:
+            listing = json.loads(result.stdout) if result.returncode == 0 else None
+        except ValueError:
+            listing = None
+        if listing == ['2'] or time.monotonic() >= deadline:
+            return listing, result.stderr
+        time.sleep(interval)
 
 
 class GuardRevisionSource(unittest.TestCase):
@@ -99,12 +136,11 @@ class GuardTests(unittest.TestCase):
 
     def test_static_identity_and_repeatable_build(self):
         data = self.binary.read_bytes()
-        self.assertEqual(data[:6], b'\x7fELF\x02\x01')
-        self.assertEqual(struct.unpack_from('<H', data, 18)[0], ELF_MACHINES[os.uname().machine])
+        verify_guard_elf(data, os.uname().machine)
         phoff = struct.unpack_from('<Q', data, 32)[0]
         phentsize, phnum = struct.unpack_from('<HH', data, 54)
         types = {struct.unpack_from('<I', data, phoff + i * phentsize)[0] for i in range(phnum)}
-        self.assertTrue(types.isdisjoint({2, 3}), 'dynamic or interpreter program header')
+        self.assertNotIn(3, types, 'interpreter program header')
         self.assertNotIn(b'HULL_GUARD_TEST_', data)
         repeated = self.base / 'guard-repeat'
         self.compile(repeated)
@@ -323,19 +359,49 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 37, result.stderr)
         self.assertLess(time.monotonic() - started, 20)
 
+    def observed_container(self, script, mode='offline', extra=()):
+        # The script prints 'ready' and waits for one line on standard input; meanwhile
+        # an observer outside the guard's confinement reads its descriptors.
+        name = 'guard-observed-' + os.urandom(6).hex()
+        process = subprocess.Popen(self.production_command(script, mode, ('--name', name, *extra)),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        try:
+            ready = process.stdout.readline()
+            if ready.strip() != 'ready':
+                process.stdin.close()
+                process.wait(timeout=60)
+                self.fail('application not ready: ' + ready + process.stdout.read() + process.stderr.read())
+            descriptors, observer_error = guard_descriptors(name)
+            self.assertEqual(descriptors, ['2'], 'waiting guard descriptors; observer: ' + observer_error)
+            process.stdin.write('observed\n')
+            process.stdin.close()
+            process.wait(timeout=60)
+            return process.returncode, process.stdout.read(), process.stderr.read()
+        finally:
+            if process.poll() is None:
+                subprocess.run(['podman', 'rm', '--force', '--time', '0', name], capture_output=True, timeout=30)
+                process.kill()
+                process.wait()
+            for stream in (process.stdin, process.stdout, process.stderr):
+                stream.close()
+
     def test_waiting_guard_is_confined_and_keeps_only_standard_error(self):
-        script = ('import os\n'
+        # The guard is non-dumpable: the application sees the denials, and the
+        # observer reads the guard's descriptors (guard_descriptors).
+        script = (GUARD_DENIALS + 'import sys\n'
                   'def status(pid):\n'
                   '    fields = dict(line.split(":\\t", 1) for line in open("/proc/%s/status" % pid).read().splitlines() if ":\\t" in line)\n'
                   '    return fields["NoNewPrivs"], fields["Seccomp"], fields["Seccomp_filters"]\n'
-                  'assert sorted(os.listdir("/proc/1/fd")) == ["2"], os.listdir("/proc/1/fd")\n'
                   'assert open("/proc/1/comm").read().strip() == "guard", open("/proc/1/comm").read()\n'
                   'assert status(1) == status("self"), (status(1), status("self"))\n'
                   'assert status(1)[0] == "1" and status(1)[1] == "2"\n'
+                  'print("ready", flush=True)\n'
+                  'sys.stdin.readline()\n'
                   'print("supervisor-confined")\n')
-        result = self.production_container(script)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('supervisor-confined', result.stdout)
+        code, output, error = self.observed_container(script)
+        self.assertEqual(code, 0, output + error)
+        self.assertIn('supervisor-confined', output)
 
     def test_production_filter_and_landlock_on_real_rootless_kernel(self):
         endpoint = self.fixture / 'external.sock'
@@ -474,22 +540,32 @@ class GuardTests(unittest.TestCase):
             os.close(directory)
         endpoint.chmod(0o700)
         listener.listen(4)
-        listener.settimeout(10)
+        # The timeouts cover the observer step between the guard's connection and the exchange.
+        listener.settimeout(20)
         received = []
         def peer():
             connection, _ = listener.accept()
             with connection:
-                connection.settimeout(10)
+                connection.settimeout(20)
                 received.append(connection.recv(32))
                 connection.sendall(b'policy-channel-only')
         worker = threading.Thread(target=peer)
         worker.start()
-        # The waiting guard keeps only standard error: fd 3 belongs to the application.
-        script = "import os,socket; assert sorted(os.listdir('/proc/1/fd'))==['2'], os.listdir('/proc/1/fd'); s=socket.socket(fileno=3); s.setblocking(True); s.sendall(b'approved-channel'); assert s.recv(32)==b'policy-channel-only'; print('provider-channel-ok')"
-        result = self.production_container(script, mode='provider', extra=(
+        # The waiting guard keeps only standard error: fd 3 belongs to the application,
+        # which uses it only after the observer has read the guard's descriptors.
+        script = (GUARD_DENIALS + 'import socket, sys\n'
+                  'print("ready", flush=True)\n'
+                  'sys.stdin.readline()\n'
+                  's = socket.socket(fileno=3)\n'
+                  's.setblocking(True)\n'
+                  's.sendall(b"approved-channel")\n'
+                  'assert s.recv(32) == b"policy-channel-only"\n'
+                  'print("provider-channel-ok")\n')
+        code, output, error = self.observed_container(script, mode='provider', extra=(
             '--volume', f'{endpoint.parent}:/run/hull-egress:ro'))
-        worker.join(12)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        worker.join(25)
+        self.assertEqual(code, 0, output + error)
+        self.assertIn('provider-channel-ok', output)
         self.assertEqual(received, [b'approved-channel'])
 
     def test_guarded_multiplex_proxy_tls_streaming_and_websocket(self):
