@@ -1,4 +1,4 @@
-FROM docker.io/library/python@sha256:94a8fee35252d06ab75856f15f12c7bae67b10e8a6da93c7fded82b2610926cd
+FROM docker.io/library/python@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
 
 # Standard library only; no dependency installation at agent startup.
 COPY policy.py proxy.py mux.py mirror.py mirror_policy.py mirror_cache.py mirror_metadata.py tls_client_hello.py revisions.py /opt/hull-egress/

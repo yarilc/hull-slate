@@ -253,9 +253,66 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def test_gitless_checkout_packages_without_repository_links(self):
         repo = build_synthetic_repo(self.base)
+        self.assertFalse((repo / '.git').exists())
         result = packager.package_release(repo, self.base / 'gitless-out', tag='v1.0.0', source_date_epoch=1700000123)
         self.assertTrue(result['tarball'].is_file())
         self.assertTrue(result['zipfile'].is_file())
+
+    def test_privacy_checks_the_finished_tar_and_zip_independently(self):
+        repo = build_synthetic_repo(self.base)
+        sentinel = b'/Users/sentinel-profile/checkout\n'
+        addfile = tarfile.TarFile.addfile
+        writestr = zipfile.ZipFile.writestr
+
+        def tar_only(archive, member, stream):
+            if member.name.endswith('/help/main.txt'):
+                member.size = len(sentinel)
+                stream = io.BytesIO(sentinel)
+            return addfile(archive, member, stream)
+
+        def zip_only(archive, member, data):
+            if member.filename.endswith('/help/main.txt'):
+                data = sentinel
+            return writestr(archive, member, data)
+
+        for owner, method, inject in ((tarfile.TarFile, 'addfile', tar_only),
+                                      (zipfile.ZipFile, 'writestr', zip_only)):
+            with self.subTest(format=owner.__name__), patch.object(owner, method, inject):
+                out = self.base / owner.__name__
+                with self.assertRaisesRegex(packager.PackagingError, 'personal profile path at help/main.txt') as ctx:
+                    packager.package_release(repo, out)
+                self.assertNotIn(sentinel.decode().strip(), str(ctx.exception))
+                self.assertEqual(list(out.iterdir()), [])
+
+    def test_repository_records_in_the_product_manifest_are_refused(self):
+        repo = build_synthetic_repo(self.base)
+        manifest = repo / 'setup/common.py'
+        for forbidden in sorted(packager.privacy.REPOSITORY_RECORDS):
+            with self.subTest(forbidden=forbidden):
+                (repo / forbidden).write_text('Repository record\n')
+                manifest.write_text(f'import sys\nsys.stdout.buffer.write({(forbidden + chr(0)).encode()!r})\n')
+                with self.assertRaisesRegex(packager.PackagingError, 'Forbidden repository record'):
+                    packager.package_release(repo, self.base / 'out')
+        self.assertFalse((self.base / 'out').exists())
+
+    def test_generated_pins_are_checked_before_writing_notes_or_archives(self):
+        sentinel = 'sentinel-mailbox@invalid-contact.demo'
+        repo = build_synthetic_repo(self.base, extra_files={'.version': sentinel + '\n'})
+        cli = [sys.executable, '-I', '-B', str(PACKAGER_PATH), '--root', str(repo)]
+        for command in (['--extract-notes', '1.0.0'], ['--output-dir', str(self.base / 'out')]):
+            result = subprocess.run(cli + command, capture_output=True, text=True, check=False)
+            self.assertNotIn(sentinel, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('personal mailbox at release-notes.md', result.stderr)
+        self.assertFalse((self.base / 'out').exists())
+
+    def test_development_dry_run_allows_missing_release_section(self):
+        repo = build_synthetic_repo(self.base)
+        (repo / 'VERSION').write_text('1.0.1\n')
+        result = packager.package_release(repo, self.base / 'development')
+        self.assertTrue(result['tarball'].is_file())
+        with self.assertRaisesRegex(packager.PackagingError, 'missing a "## \\[1.0.1\\]" section'):
+            packager.package_release(repo, self.base / 'tagged', tag='v1.0.1')
 
     def test_gitless_export_uses_explicit_source_identity(self):
         repo = build_synthetic_repo(self.base, extra_files={
@@ -504,11 +561,16 @@ class SmokeRecordTests(unittest.TestCase):
                               capture_output=True, text=True, check=False)
 
     def test_valid_record_is_accepted(self):
-        self.record(self.valid_runs())
+        private_operator = 'sentinel-mailbox@invalid-contact.demo'
+        private_date = 'private-date-placeholder'
+        self.record([self.run_entry(operator=private_operator, date=private_date),
+                     self.run_entry(arch='aarch64')])
         run = self.cli('--check-smoke', 'v1.0.0')
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertIn(f'x86_64: confirmed at {self.candidate} by operator on 2026-12-13', run.stdout)
+        self.assertIn(f'x86_64: confirmed at {self.candidate}', run.stdout)
         self.assertIn('aarch64: confirmed at', run.stdout)
+        self.assertNotIn(private_operator, run.stdout + run.stderr)
+        self.assertNotIn(private_date, run.stdout + run.stderr)
         report = self.cli('--report-smoke')
         self.assertEqual((report.returncode, report.stdout), (0, 'release-smoke.json confirms v1.0.0\n'))
 

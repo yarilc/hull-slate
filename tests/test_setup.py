@@ -1260,7 +1260,7 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         self.assertEqual(identity, 'sha256:' + 'b' * 64)
         calls = self.calls()
         pull = next(c for c in calls if c['args'][0] == 'pull')
-        self.assertEqual(pull['args'][1], 'docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc')
+        self.assertEqual(pull['args'][1], 'docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e')
         build = next(c for c in calls if c['args'][0] == 'build')
         self.assertIn('--pull=never', build['args'])
         self.assertTrue(all(c['maintenance'] == '1' for c in calls))

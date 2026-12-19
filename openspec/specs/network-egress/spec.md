@@ -688,7 +688,7 @@ When the verified engine does not delegate the `pids` controller and the engine 
 - **THEN** the proxy starts, passes its effective-limit check, and serves the session
 
 ### Requirement: Restricted sessions run the application under a confined init
-After confinement, the guard SHALL run the application as its child in a new process group that becomes the controlling terminal's foreground group, forward the termination and user signals it receives to the application, reap orphaned processes, and exit with the application's status, or 128 plus the signal number when a signal ended it. The waiting guard SHALL keep no proxy channel and no standard input or output.
+After confinement, the guard SHALL run the application as its child in a new process group that becomes the controlling terminal's foreground group, forward the termination and user signals it receives to the application, reap orphaned processes, and exit with the application's status, or 128 plus the signal number when a signal ended it. The waiting guard SHALL be non-dumpable and SHALL keep no proxy channel and no standard input or output.
 
 #### Scenario: Interrupt from the terminal
 - **WHEN** the user presses Ctrl+C during a restricted session whose command, such as `sleep 60`, installs no SIGINT handler
@@ -709,6 +709,7 @@ After confinement, the guard SHALL run the application as its child in a new pro
 #### Scenario: Confined supervisor
 - **WHEN** the application runs
 - **THEN** the waiting guard runs under the same Landlock and seccomp restrictions and holds neither the provider's proxy channel nor standard input and output
+- **AND** the application cannot list the waiting guard's descriptors or open its memory
 
 ### Requirement: Mirror request visibility disclosure
 Shared help, setup guidance and the network contract SHALL disclose that approved upstreams can observe allowed request paths and timing. They SHALL describe HTTP on the confined loopback endpoint and verified HTTPS from the trusted mirror to each upstream. Documentation SHALL identify offline mode as the option with no external channel.

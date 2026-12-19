@@ -20,6 +20,40 @@ from revisions import (ELF_MACHINES, GUARD_FILTERS, GUARD_REQUIRED_ABI, GUARD_RE
                        TLS_ENFORCEMENT, linux_architecture)
 
 GUARD = 'hull-egress-guard'
+# Self-relocating static-PIE dynamic tags only; external loader/library tags
+# (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, DT_AUXILIARY, DT_FILTER, DT_AUDIT,
+# DT_VERNEED, DT_JMPREL, etc.) remain rejected.
+STATIC_PIE_DYNAMIC_TAGS = frozenset({
+    4,           # DT_HASH
+    5,           # DT_STRTAB
+    6,           # DT_SYMTAB
+    7,           # DT_RELA
+    8,           # DT_RELASZ
+    9,           # DT_RELAENT
+    10,          # DT_STRSZ
+    11,          # DT_SYMENT
+    12,          # DT_INIT
+    13,          # DT_FINI
+    17,          # DT_REL
+    18,          # DT_RELSZ
+    19,          # DT_RELENT
+    21,          # DT_DEBUG
+    24,          # DT_BIND_NOW
+    25,          # DT_INIT_ARRAY
+    26,          # DT_FINI_ARRAY
+    27,          # DT_INIT_ARRAYSZ
+    28,          # DT_FINI_ARRAYSZ
+    30,          # DT_FLAGS
+    35,          # DT_RELRSZ
+    36,          # DT_RELR
+    37,          # DT_RELRENT
+    0x6ffffef5,  # DT_GNU_HASH
+    0x6ffffff9,  # DT_RELACOUNT
+    0x6ffffffa,  # DT_RELCOUNT
+    0x6ffffffb,  # DT_FLAGS_1
+})
+DF_DISALLOWED = 0x1 | 0x2 | 0x4  # DF_ORIGIN | DF_SYMBOLIC | DF_TEXTREL
+DF_1_PIE = 0x08000000
 
 
 def verify_guard_elf(data, arch):
@@ -27,11 +61,41 @@ def verify_guard_elf(data, arch):
         raise PolicyError('native bootstrap must be an executable static 64-bit ELF')
     if arch not in ELF_MACHINES or struct.unpack_from('<H', data, 18)[0] != ELF_MACHINES[arch]:
         raise PolicyError('native bootstrap architecture mismatch')
+    elf_type = struct.unpack_from('<H', data, 16)[0]
     offset = struct.unpack_from('<Q', data, 32)[0]
     size, count = struct.unpack_from('<HH', data, 54)
     if size != 56 or offset + size * count > len(data):
         raise PolicyError('native bootstrap ELF layout invalid')
-    if any(struct.unpack_from('<I', data, offset + i * size)[0] in (2, 3) for i in range(count)):
+    dynamic_segments = []
+    for index in range(count):
+        p_type, _, p_offset, _, _, p_filesz, _, _ = struct.unpack_from('<IIQQQQQQ', data, offset + index * size)
+        if p_type == 3:
+            raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
+        if p_type == 2:
+            dynamic_segments.append((p_offset, p_filesz))
+    if not dynamic_segments:
+        return
+    if len(dynamic_segments) != 1 or elf_type != 3:
+        raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
+    dyn_offset, dyn_size = dynamic_segments[0]
+    if dyn_size == 0 or dyn_size % 16 != 0 or dyn_offset + dyn_size > len(data):
+        raise PolicyError('native bootstrap ELF layout invalid')
+    terminated = False
+    is_pie = False
+    for pos in range(dyn_offset, dyn_offset + dyn_size, 16):
+        tag, value = struct.unpack_from('<QQ', data, pos)
+        if tag == 0:
+            terminated = True
+            break
+        if tag not in STATIC_PIE_DYNAMIC_TAGS:
+            raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
+        if tag == 30 and (value & DF_DISALLOWED):
+            raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
+        if tag == 0x6ffffffb and (value & DF_1_PIE):
+            is_pie = True
+    if not terminated:
+        raise PolicyError('native bootstrap ELF layout invalid')
+    if not is_pie:
         raise PolicyError('native bootstrap must not have dynamic loading or an interpreter')
 
 

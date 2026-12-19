@@ -139,7 +139,8 @@ input, standard output and the provider's FD 3, forwards HUP, INT, QUIT, TERM,
 USR1, USR2 and WINCH sent to it, reaps orphans, and exits with the
 application's status, or 128 plus the signal number. The kernel then ends the
 rest of the PID namespace. The waiting guard keeps the same Landlock, seccomp
-and no_new_privs restrictions as the application.
+and no_new_privs restrictions as the application. It is also non-dumpable, so
+the application cannot list its descriptors or open its memory.
 
 `guard_landlock.h` contains minimal Linux v6.6 UAPI declarations (MAKE_SOCK is bit
 9; bit 7 is MAKE_DIR). REFER is granted at the root to retain ordinary file
@@ -289,9 +290,14 @@ native output directory, using the operator packaging script:
 LC_ALL=C SOURCE_DATE_EPOCH=0
 ```
 
-The measured toolchain image ID is
-`0b69ba43c894c4599fcfc0fa7b5e3c150ec26fcf7a2690e3c83708688ff9402c`,
-with GCC 13.2.1, musl 1.2.5-r4 and binutils 2.42-r1. The exact image ID pins its
+The measured toolchain image IDs are
+`a7aa5bad98584f6da5b15dc44ac7e96e1cc31e863dab8837ab7fcdbd94dcca26` on `aarch64`
+and `9f49ace2a2652bb8454595f19673653acab19fc6a06e84985d958cd3d51172f9` on
+`x86_64`, with Alpine 3.25.1, GCC 15.2.0-r9, musl 1.2.6-r7 and binutils
+2.45.1-r1. This GCC builds position-independent executables by default, so
+`-static` yields a self-relocating static-PIE executable: it has a dynamic
+segment for its own relocations, but no interpreter and no external library.
+The exact image ID pins its
 transitive packages. Rebuilding the toolchain image against a later package index
 is a new input and needs revalidation; do not infer cross-image reproducibility.
 Record executable SHA-256 and guard revision separately from policy revision.
@@ -303,7 +309,9 @@ then run `<PREFIX>_MAINTENANCE=1 bash network/build-guard.sh /absolute/installed
 prints the exact name).
 The script uses the prepared immutable toolchain without network, atomically
 installs the static executable and writes its SHA-256 manifest. Startup validates
-trusted ownership/ancestors, digest, executable mode and static ELF layout for the verified native architecture.
+trusted ownership/ancestors, digest, executable mode and static ELF layout for the verified native architecture:
+no interpreter, and a dynamic segment only in a static-PIE executable that carries
+self-relocation entries and no external loading entry.
 Builds remain operator maintenance; no compiler or socket is delegated to the agent.
 
 ## Component tests and enforcement evidence
