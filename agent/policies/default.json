@@ -9,7 +9,7 @@
   ],
   "tested": {
     "cli": "2.4.4 (version query, bundled provider metadata, static endpoint inventory and logging-proxy runs on 2026-12-06)",
-    "node": "22 (image base; OpenCode runs on its bundled Bun runtime)",
+    "node": "24 (image base; OpenCode runs on its bundled Bun runtime)",
     "authentication": "opencode-zen free model verified live; API-key requests for remaining providers pending operator verification"
   },
   "profiles": {

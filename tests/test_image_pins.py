@@ -215,7 +215,7 @@ class ImagePinTests(unittest.TestCase):
                 '\n# Official anomalyco/opencode', '\nARG OPENSPEC_VERSION=2.3.0\n# Official anomalyco/opencode', 1),
             'openspec ca export': self.recipe.replace(
                 anchor, '    && export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca \\\n' + anchor, 1),
-            'third-party image': self.recipe.replace('docker.io/library/node:22-bookworm-slim',
+            'third-party image': self.recipe.replace('docker.io/library/node:24-bookworm-slim',
                                                      'ghcr.io/anomalyco/opencode'),
             'install script': self.recipe.replace('# Install the recorded official OpenCode',
                                                   'RUN curl -fsSL https://opencode.ai/v2/install | bash\n# Install the recorded official OpenCode'),

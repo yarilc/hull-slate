@@ -7,7 +7,7 @@ Provide one generic, reproducible OpenCode runtime image with the common toolset
 ## Requirements
 
 ### Requirement: Generic image with the common toolset
-The image SHALL be built on `docker.io/library/node:22-bookworm-slim` referenced by digest and SHALL provide OpenCode and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
+The image SHALL be built on `docker.io/library/node:24-bookworm-slim` referenced by digest and SHALL provide OpenCode and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
 
 #### Scenario: Common toolset
 - **WHEN** the recipe is inspected
