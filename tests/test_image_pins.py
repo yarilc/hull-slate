@@ -195,6 +195,11 @@ class ImagePinTests(unittest.TestCase):
 
     def test_mutated_recipes_are_rejected(self):
         _, args, _ = pins(self.recipe)
+        cli_version = args['OPENCODE_VERSION']
+        series, _, patch = cli_version.rpartition('.')
+        diverging_version = f'{series}.{int(patch) + 1}'
+        version_arg = f'ARG OPENCODE_VERSION={cli_version}'
+        changed_version = self.recipe.replace(version_arg, f'ARG OPENCODE_VERSION={diverging_version}')
         digest = re.search(r'@sha256:[a-f0-9]{64}', self.recipe)
         anchor = '    && rm -f /tmp/apt-bootstrap-ca.pem \\\n'
 
@@ -222,11 +227,10 @@ class ImagePinTests(unittest.TestCase):
             'malformed checksum': self.recipe.replace(args['OPENCODE_SHA256_AMD64'], args['OPENCODE_SHA256_AMD64'][:32]),
             'missing architecture': self.recipe.replace('ARG OPENCODE_URL_ARM64=' + args['OPENCODE_URL_ARM64'] + '\n', ''),
             'wrong architecture url': self.recipe.replace(args['OPENCODE_URL_ARM64'], args['OPENCODE_URL_AMD64']),
-            'url version mismatch': self.recipe.replace('ARG OPENCODE_VERSION=2.4.4', 'ARG OPENCODE_VERSION=2.4.5'),
+            'url version mismatch': changed_version,
             'no checksum verification': self.recipe.replace('sha256sum --check --strict -', 'cat >/dev/null'),
             'missing toolset package': self.recipe.replace('        nano \\\n', ''),
-            'diverging cli': self.recipe.replace('ARG OPENCODE_VERSION=2.4.4', 'ARG OPENCODE_VERSION=2.4.5').replace(
-                '/download/v2.4.4/', '/download/v2.4.5/'),
+            'diverging cli': changed_version.replace(f'/download/v{cli_version}/', f'/download/v{diverging_version}/'),
         }
         for name, recipe in cases.items():
             with self.subTest(name=name):
@@ -236,8 +240,8 @@ class ImagePinTests(unittest.TestCase):
         self.assertTrue(any('OpenSpec' in item for item in message), message)
         message = violations(cases['diverging cli'], self.tested_cli)
         self.assertEqual(len(message), 1)
-        self.assertIn('2.4.5', message[0])
-        self.assertIn('2.4.4', message[0])
+        self.assertIn(diverging_version, message[0])
+        self.assertIn(cli_version, message[0])
 
     def test_artifact_download_honors_the_optional_host_ca(self):
         self.assertEqual(artifact_violations(self.recipe), [])

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import shlex
 import shutil
@@ -21,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'network'))
 import agent_budgets  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+OPENCODE_VERSION = re.search(r'^ARG OPENCODE_VERSION=(\S+)$',
+                             (ROOT / 'Containerfile').read_text(), re.MULTILINE)[1]
 WRAPPER = ROOT / 'hull-slate.sh'
 USER_NAME = subprocess.check_output(['id', '-un'], text=True).strip()
 IMAGE = os.environ.get('HULL_SLATE_IMAGE', 'localhost/hull-slate:latest')
@@ -332,7 +335,8 @@ test -z "${UNLISTED_SECRET+x}"
         self.assert_success(result)
         self.assertNotIn('synthetic-acceptance',result.stderr)
         shutil.copyfile(ROOT/'tests/image-smoke.sh',self.project/'image-smoke.sh')
-        result=self.shell(f'EXPECTED_UID={os.getuid()} EXPECTED_GID={os.getgid()} bash -x ./image-smoke.sh')
+        result = self.shell(f'EXPECTED_UID={os.getuid()} EXPECTED_GID={os.getgid()} '
+                            f'EXPECTED_OPENCODE_VERSION={shlex.quote(OPENCODE_VERSION)} bash -x ./image-smoke.sh')
         self.assert_success(result)
         for relative in ('.config','.local/share','.local/state'):
             self.assertEqual((self.home/relative/'opencode/sentinel').read_text(),'persistent')
@@ -554,7 +558,7 @@ bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true && echo BWRAP_OK
         result=subprocess.run([str(WRAPPER),'--version'],env=self.env,cwd=self.project,
                               capture_output=True,text=True,timeout=60)
         self.assert_success(result)
-        self.assertEqual(result.stdout.strip(),'opencode v2.4.4')
+        self.assertEqual(result.stdout.strip(), f'opencode v{OPENCODE_VERSION}')
 
     def resolved_permissions(self, **env):
         result=subprocess.run([str(WRAPPER),'debug','agents'],env=self.env|{'OPENCODE_DISABLE_AUTOUPDATE':'1',

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import select
 import subprocess
@@ -372,7 +373,9 @@ sys.exit(37)
                                             env=values | {'HULL_SLATE_YOLO': yolo}, input='',
                                             text=True, capture_output=True, timeout=60)
                     self.assert_success(result)
-                    self.assertEqual(result.stdout.strip(), 'opencode v2.4.4')
+                    cli_version = re.search(r'^ARG OPENCODE_VERSION=(\S+)$',
+                                            (ROOT / 'Containerfile').read_text(), re.MULTILINE)[1]
+                    self.assertEqual(result.stdout.strip(), f'opencode v{cli_version}')
             self.assertFalse(list(self.runtime.iterdir()))
 
     def test_actual_opencode_shell_tool_with_synthetic_chat_api(self):
