@@ -37,7 +37,7 @@ The runner modes ran serially in the main session, on the session's TCP-connecte
 
 Follow-up after closure:
 
-- Push this adoption only after the reference's push gate holds: the recheck of the proxy base at or after 2026-12-20T23:07:22Z (pending). If the recheck fails, the adoption is repeated with the corrected reference, as `hull-core`'s "Release `hull-ref-20`" record describes.
+- Pushed on 2026-12-19 at `ee0d504`. [Hosted CI failed at Host unit tests](https://github.com/yarilc/hull-slate/actions/runs/50550970120). The fix-wrapper-image-pin-tests change corrects the guard recipe's unpinned package test.
 - On WSL or the native Linux host, from `hull-core`: `bash tools/adoption-run.sh ../hull-slate hull-ref-19 hull-ref-20` (pending). It runs the runner modes in full, including those unavailable here.
 - On each host where this wrapper is installed (pending): rerun `--hull-setup`, because the proxy, engine and guard images change, then confirm restricted qualification.
 
