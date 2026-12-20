@@ -6,7 +6,7 @@ set -euo pipefail
 [[ $HOME == /hull-home && -n $USER ]]
 for tool in opencode bash bwrap bzip2 curl diff file find gawk git grep jq less nano \
     patch podman ps python3 rg sed tar unzip xz zip; do command -v "$tool" >/dev/null; done
-[[ $(opencode --version) == "opencode v2.4.4" ]]
+[[ $(opencode --version) == "opencode v$EXPECTED_OPENCODE_VERSION" ]]
 # OpenSpec comes from the operator toolchain library, not the image.
 ! command -v openspec >/dev/null
 [[ -z ${CONTAINER_HOST+x} ]]

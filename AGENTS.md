@@ -16,8 +16,9 @@ safe from cleanup.
   `hull-core` commit.
 - Shared agent memory lives in `hull-core/openspec/workspace-history/memory/`.
   Read its `README.md` when a session starts. Record there, through a
-  `hull-core` commit, what later sessions need and no repository records;
-  an agent's private memory only points to it.
+  `hull-core` commit, what later sessions need and no repository records.
+  Agents keep no harness-private memory. Keep every instruction and note
+  for agents in `AGENTS.md` or in the shared memory.
 - Pinned upstream inputs (agent CLIs, images, kit components, locked
   packages, GitHub Actions) change only to a release that the update
   admission policy admits: see "Updating pinned upstream inputs" in
@@ -43,7 +44,7 @@ safe from cleanup.
 - `hull-slate.sh` is the thin entry script shared by every wrapper: it only sources `launcher/core.sh` with `agent/launcher.sh`. The shared launcher core owns runtime policy: network mode admission, mounts, hardening, environment forwarding, legacy delegation refusal, private session container engine wiring (`launcher/engine/` and `setup/engine.py`), naming, labels and cleanup; restricted preparation, proxy lifecycle and restricted container arguments come from `network/session.py`. `agent/launcher.sh` holds OpenCode's profile data for the core (checked against `agent/profile.json` by `tests/test_alignment.py`), the fixed XDG bases, the restricted `OPENCODE_DISABLE_*` switches (`OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1`) and six hooks: `agent_validate` (`HULL_SLATE_PROVIDER`, the `HULL_SLATE_SYSTEM_CONFIG` opt-in, YOLO with a host `OPENCODE_CONFIG_CONTENT`), `agent_mounts` (the read-only `/etc/opencode`; the shared core owns the read-only `HULL_SLATE_AGENTS_DIR` skills mount), `agent_environment` (v2 native variables, optional-traffic switches and the provider set in unrestricted mode), `agent_command_args` (`--standalone` on server-backed invocations), `agent_approval_bypass` (`OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`). The old `agent_help` hook is gone: its verbatim text lives in `agent/help.txt` and is rendered into `help/` by `python3 -I ../hull-core/tools/render_docs.py --target . --tag hull-ref-20`. Launcher behavior belongs in the core: change it in `hull-core` and adopt the new tag, never here.
 - `hull-slate.ps1` is the thin Windows entry, identical in every wrapper under the wrapper's name: it runs the shared shim `launcher/windows/core.ps1`, which starts the managed installation inside a Podman machine's WSL distribution through `launcher/windows/bootstrap.sh`, and runs sessions and setup in the machine's systemd namespaces through `launcher/windows/enter.sh`. Windows supports every network mode that setup prepared, without host Podman delegation; sessions with image toolchains get their private container engine in the machine. See the README's Windows section. `launcher/windows/` is shared like `launcher/core.sh`.
 - `agent/profile.json` and `agent/policies/default.json` hold every OpenCode-specific value used by the shared network code: identity, images, state layout and the unified `opencode` provider profile (32 fixed-host HTTPS providers; see `docs/providers.md`).
-- `Containerfile` owns the generic image: the digest-pinned base, the common toolset and OpenCode (`2.4.4`, installed from official per-architecture GitHub Release tarballs verified against recorded SHA-256 checksums). OpenSpec is not bundled; it comes from the operator toolchain library. `.containerignore` is its default-deny build-context allowlist. The image contains no caller identity and its entrypoint is `opencode`.
+- `Containerfile` owns the generic image: the digest-pinned base, the common toolset and OpenCode (pinned by `OPENCODE_VERSION`, installed from official per-architecture GitHub Release tarballs verified against recorded SHA-256 checksums). OpenSpec is not bundled; it comes from the operator toolchain library. `.containerignore` is its default-deny build-context allowlist. The image contains no caller identity and its entrypoint is `opencode`.
 - `tests/test_image_pins.py` rejects floating image inputs, a missing toolset package, a bundled OpenSpec and an OpenCode version that differs from the policy's `tested.cli`.
 - `README.md` documents setup, usage and security; keep it synchronized with runtime behavior and trust the scripts when they disagree.
 - `openspec/specs/` contains current behavior contracts; `openspec/changes/` holds active proposals and dated archives.
@@ -120,7 +121,7 @@ export HULL_SLATE_NETWORK=unrestricted
 podman ps --all --filter label=io.hull-slate.session
 ```
 
-The first command must print `opencode v2.4.4`. Start and quit the second command interactively; `--version` does not initialize OpenTUI and cannot catch renderer failures. The final command must show no test-owned wrapper container; preserve any preexisting sessions. ShellCheck may be run through Podman when unavailable on the host.
+The first command must print `opencode v<version>` with the `OPENCODE_VERSION` pin from `Containerfile`. Start and quit the second command interactively; `--version` does not initialize OpenTUI and cannot catch renderer failures. The final command must show no test-owned wrapper container; preserve any preexisting sessions. ShellCheck may be run through Podman when unavailable on the host.
 
 ## Coding Style & Naming Conventions
 
@@ -128,11 +129,14 @@ Use Bash with `set -euo pipefail`, quoted variables, and command arrays for user
 
 ## Change workflow and validation environments
 
-A change is validated and closed in the environment where it is developed:
-the session the work runs in. Once a change is applied, no task waits for
-another environment or for the operator: not the WSL host outside the
-session, a native Linux host, a Windows host, nor a real installation.
+Validate and close work in the session where it is developed, whether it is
+a planned change or a maintenance update. Checks on other hosts, a real
+installation or with the operator belong to the follow-up after closure.
 
+- **Two cycles:** the continuous cycle takes planned changes and maintenance
+  updates to `main`. The periodic cycle publishes a product release when
+  the user asks. Use `hull-core` `docs/release-cycles.md` to choose the kind
+  of work and follow the steps for each cycle.
 - **Before the change starts:** while exploring, proposing or designing, a
   spike may run on another environment to answer one specific question. The
   design records the question, the environment, the command and the result.
@@ -165,11 +169,11 @@ session, a native Linux host, a Windows host, nor a real installation.
   `tools/windows-validate.ps1` on Windows PowerShell 5.1, sessions opened on
   another host, and operator checks with real accounts. `tasks.md` lists
   them as plain bullets under "Follow-up after closure", never as
-  checkboxes. `docs/validation.md` lists them as pending, then their
-  results. Host runner modes run once per release, the reference tag the
-  operator picks for the wrappers' next adoption; its runs cover the tags
-  since the previous release, whose host follow-ups resolve to it. A defect
-  they find opens a new change.
+  checkboxes. `docs/validation.md` lists them as pending, then their results.
+  Host runner modes run once per product release, after its `vX.Y.Z` tags,
+  at the reference tag every wrapper pins. Its runs cover the reference
+  tags since the previous product release. Their host follow-ups resolve to
+  the product release record. Fix defects through the continuous cycle.
 
 `CLAUDE.md` imports this file for Claude Code and holds nothing else: edit
 only `AGENTS.md`.
@@ -232,7 +236,7 @@ The host must provide GNU coreutils `timeout` for bounded session cleanup. Use `
 
 ### Image inspection and build context
 
-Keep the pinned versions in `Containerfile` (`OPENCODE_VERSION=2.4.4` with its per-architecture `OPENCODE_URL_*` and `OPENCODE_SHA256_*` values) and the base digest; change them only through the documented update procedure, re-reading the OpenCode provider metadata, active `OPENCODE_DISABLE_*` switches and v2 `permissions` merge behavior. `HULL_SLATE_IMAGE` overrides the image name; builds pass no build arguments. Only image-exists status 1 triggers an automatic build, and only under exact `HULL_SLATE_MAINTENANCE=1`; other engine/storage errors stop startup. Explicit refresh still performs all preflights first. Builds use the wrapper's physical recipe directory. The sole `.containerignore` defaults to denying all inputs and allows only root `Containerfile`, `.containerignore`, `network/relay.py`, `network/mux.py` and `network/revisions.py`. Update this allowlist deliberately for any future local COPY input; nested lookalikes, credentials, state and unrelated files must remain excluded.
+Keep the pinned versions in `Containerfile` (`OPENCODE_VERSION` with its per-architecture `OPENCODE_URL_*` and `OPENCODE_SHA256_*` values) and the base digest; change them only through the documented update procedure, re-reading the OpenCode provider metadata, active `OPENCODE_DISABLE_*` switches and v2 `permissions` merge behavior. `HULL_SLATE_IMAGE` overrides the image name; builds pass no build arguments. Only image-exists status 1 triggers an automatic build, and only under exact `HULL_SLATE_MAINTENANCE=1`; other engine/storage errors stop startup. Explicit refresh still performs all preflights first. Builds use the wrapper's physical recipe directory. The sole `.containerignore` defaults to denying all inputs and allows only root `Containerfile`, `.containerignore`, `network/relay.py`, `network/mux.py` and `network/revisions.py`. Update this allowlist deliberately for any future local COPY input; nested lookalikes, credentials, state and unrelated files must remain excluded.
 
 ### Session lifecycle
 

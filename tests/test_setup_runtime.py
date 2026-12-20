@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ from sandbox_profile import REAL_PROFILE
 from test_setup import pty_run
 
 ROOT = Path(__file__).resolve().parents[1]
+OPENCODE_VERSION = re.search(r'^ARG OPENCODE_VERSION=(\S+)$',
+                             (ROOT / 'Containerfile').read_text(), re.MULTILINE)[1]
 
 
 @unittest.skipUnless(os.environ.get('HULL_RUNTIME_TESTS') == '1', 'requires real rootless WSL engine')
@@ -147,7 +150,7 @@ class SetupRuntime(unittest.TestCase):
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('opencode v2.4.4', result.stdout)
+        self.assertIn(f'opencode v{OPENCODE_VERSION}', result.stdout)
         self.assertIn('enforced revision=abi3-seccomp-mux-v2', result.stderr)
         self.assertRegex(result.stderr, r'(INFO\[\d+\] Should restart: false|level=info msg="Should restart: false")')
         self.assertNotRegex(result.stderr, r'ERRO\[\d+\] Should restart: false')
@@ -231,4 +234,4 @@ class SetupRuntime(unittest.TestCase):
                                 env={'PATH': self.env['PATH'], 'HOME': self.env['HOME']},
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('opencode v2.4.4', result.stdout)
+        self.assertIn(f'opencode v{OPENCODE_VERSION}', result.stdout)
