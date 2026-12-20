@@ -16,8 +16,9 @@ safe from cleanup.
   `hull-core` commit.
 - Shared agent memory lives in `hull-core/openspec/workspace-history/memory/`.
   Read its `README.md` when a session starts. Record there, through a
-  `hull-core` commit, what later sessions need and no repository records;
-  an agent's private memory only points to it.
+  `hull-core` commit, what later sessions need and no repository records.
+  Agents keep no harness-private memory. Keep every instruction and note
+  for agents in `AGENTS.md` or in the shared memory.
 - Pinned upstream inputs (agent CLIs, images, kit components, locked
   packages, GitHub Actions) change only to a release that the update
   admission policy admits: see "Updating pinned upstream inputs" in
@@ -128,11 +129,14 @@ Use Bash with `set -euo pipefail`, quoted variables, and command arrays for user
 
 ## Change workflow and validation environments
 
-A change is validated and closed in the environment where it is developed:
-the session the work runs in. Once a change is applied, no task waits for
-another environment or for the operator: not the WSL host outside the
-session, a native Linux host, a Windows host, nor a real installation.
+Validate and close work in the session where it is developed, whether it is
+a planned change or a maintenance update. Checks on other hosts, a real
+installation or with the operator belong to the follow-up after closure.
 
+- **Two cycles:** the continuous cycle takes planned changes and maintenance
+  updates to `main`. The periodic cycle publishes a product release when
+  the user asks. Use `hull-core` `docs/release-cycles.md` to choose the kind
+  of work and follow the steps for each cycle.
 - **Before the change starts:** while exploring, proposing or designing, a
   spike may run on another environment to answer one specific question. The
   design records the question, the environment, the command and the result.
@@ -165,11 +169,11 @@ session, a native Linux host, a Windows host, nor a real installation.
   `tools/windows-validate.ps1` on Windows PowerShell 5.1, sessions opened on
   another host, and operator checks with real accounts. `tasks.md` lists
   them as plain bullets under "Follow-up after closure", never as
-  checkboxes. `docs/validation.md` lists them as pending, then their
-  results. Host runner modes run once per release, the reference tag the
-  operator picks for the wrappers' next adoption; its runs cover the tags
-  since the previous release, whose host follow-ups resolve to it. A defect
-  they find opens a new change.
+  checkboxes. `docs/validation.md` lists them as pending, then their results.
+  Host runner modes run once per product release, after its `vX.Y.Z` tags,
+  at the reference tag every wrapper pins. Its runs cover the reference
+  tags since the previous product release. Their host follow-ups resolve to
+  the product release record. Fix defects through the continuous cycle.
 
 `CLAUDE.md` imports this file for Claude Code and holds nothing else: edit
 only `AGENTS.md`.
