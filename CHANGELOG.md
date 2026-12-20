@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `state` below `.cache/`; only `.config/`, `.local/share/` and
   `.local/state/` remain. `--hull-toolchain check` and `add` refuse such a
   recipe. See `docs/toolchains.md`.
+- Move the runtime base to Node.js 24.24.0 (`node:24-bookworm-slim`,
+  Debian 12.15), supported until 2028-04-30 (previously Node.js 22.24.0 on
+  `node:22-bookworm-slim`, supported until 2027-04-30), with the reference
+  change `migrate-hull-runtime-node24`. The image carries the glibc fix of
+  DLA 4975-1. Rerun `--hull-setup` after the update, because the image
+  identity changes.
 - Pin the guard compiler image to Alpine Linux 3.25.1 with gcc 15.2.0-r9,
   musl-dev 1.2.6-r7 and binutils 2.45.1-r1 (previously Alpine 3.20, out of
   support since 2026-04-01, with gcc 13.2.1). Setup builds the guard again.
