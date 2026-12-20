@@ -1,5 +1,20 @@
 # Sandbox Alignment Acceptance
 
+## Tests read the agent CLI pin (2026-12-20)
+
+The version assertions and image smoke test read the `Containerfile` pin
+`2.4.4`. All 89 host unit tests passed on `main`, the change branch, and
+a disposable copy with pin `2.4.5`. The runtime expectations matched the
+version evidence and the changed Python modules passed `py_compile`.
+The image smoke script passed Bash syntax checking and ShellCheck. Both
+release archives passed the packaging dry-run, checksum and extracted-tree
+checks. The legacy-name scan and branch diff check passed.
+
+Pending after the next product release: the default runtime mode,
+`--network` and `--setup-runtime`, via `tools/adoption-run.sh` on WSL
+or the native Linux host. The session had a TCP Podman service and lacked
+the wrapper runtime image. See the [family validation record](https://github.com/yarilc/hull-core/blob/b598dc2b46b721ca6600df147e8d2928caafa777/docs/validation.md#change-define-two-cycle-process-2026-12-20).
+
 ## Adoption of `hull-ref-20`: 2026-12-19
 
 **Adopted.** `hull-core` tag `hull-ref-20`, commit `1c2859840711160633d319274258df359e025ba0`, from `hull-ref-19`. `tools/propagate.py` copied 15 shared files: `.github/scripts/package_release.py`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `launcher/engine/Containerfile`, `network/Containerfile`, `network/README.md`, `network/control.py`, `network/guard-build.Containerfile`, `tests/test_alignment.py`, `tests/test_guard.py`, `tests/test_launcher.py`, `tests/test_platform.py`, `tests/test_release_packaging.py`, `tests/test_setup.py` and `.github/scripts/privacy.py`. The privacy gate `.github/scripts/privacy.py` is new in this wrapper. The `tests/test_reference_copy.py` manifest moved to the tag, `README.md` was re-rendered from `hull-core`'s templates, and the tag references in `AGENTS.md`, `docs/setup.md` and `docs/network-contract.md` moved to `hull-ref-20`. The 39 commit-pinned record links of `docs/network-contract.md` were kept unchanged.
