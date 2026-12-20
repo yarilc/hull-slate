@@ -5,6 +5,59 @@ All notable changes to `hull-slate` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Storage classes.** Sessions get two native Linux guest stores. `/hull-cache`
+  (`HULL_CACHE_DIR`) is a per-project cache, kept across sessions and separate
+  for each project and state scope. `/hull-scratch` (`HULL_SCRATCH_DIR`) is an
+  executable scratch directory removed when the session ends. Both are cleared
+  when a Podman Machine is recreated. The ephemeral home moves from `tmpfs` to
+  guest scratch, and `/tmp`, `/var/tmp` and `/run` are capped at 128, 64 and
+  32 MiB. Exact `HULL_SLATE_AGENTS_DIR=1` mounts the operator's global skills
+  read-only at `/hull-home/.agents`. See `docs/security.md`.
+- **Trusted mirror cache.** The dependency mirror keeps a cache across
+  sessions, projects and wrappers in `~/.cache/hull/mirror/` on the guest,
+  mounted only into the egress proxy. Entries are bound to the policy revision
+  and the CA bundle, and mutable repository indexes stay uncached. The defaults
+  are 2 GiB, 128 MiB per object, 4096 entries and 7 days. With
+  `HULL_SLATE_READONLY_STATE=1` an existing cache is mounted read-only. See
+  `docs/mirrors.md`.
+- **`--hull-cache`** shows and prunes the guest stores: `list [--json]` and
+  `prune` with `--project`, `--all-projects`, `--orphaned`, `--mirror`,
+  `--scratch`, `--netlog`, `--all`, `--older-than <days>` and `--dry-run`.
+  It skips the caches of live sessions and never touches Podman images.
+  `--hull-cache help` prints its help.
+
+### Changed
+
+- Adopt shared reference `hull-ref-20` (previously `hull-ref-15`), which
+  brings the shared storage, cache, setup and image changes in this section.
+- **Toolchain state (breaking).** A schema 3 recipe can no longer declare
+  `state` below `.cache/`; only `.config/`, `.local/share/` and
+  `.local/state/` remain. `--hull-toolchain check` and `add` refuse such a
+  recipe. See `docs/toolchains.md`.
+- Pin the guard compiler image to Alpine Linux 3.25.1 with gcc 15.2.0-r9,
+  musl-dev 1.2.6-r7 and binutils 2.45.1-r1 (previously Alpine 3.20, out of
+  support since 2026-04-01, with gcc 13.2.1). Setup builds the guard again.
+- Pin the egress proxy base to the 2026-12-19 rebuild of
+  `python:3.11-slim-bookworm` (`239247b4474b`, Python 3.11.18), which carries
+  the glibc fix of DLA 4975-1 (previously `94a8fee35252`).
+- Pin the session engine to Podman 6.2.1 (`quay.io/podman/stable:v6.2.1-immutable`,
+  previously 6.2.0).
+- The toolchains guide points to each kit's GitHub Releases for verified
+  archives, and no longer lists a nonexistent Ubuntu kit.
+- **Session engine on kernel overlay (breaking for image toolchains).** The session engine and the toolchain store helper run nested containers and image builds on the kernel's overlay file system instead of fuse-overlayfs, and no longer get the FUSE device; the engine's hardening exceptions and its qualification follow. Two parallel systemd test targets ran 2.8 times faster in the measurements. An image store written by an earlier release must be rebuilt once: setup deletes it when no toolchain lists an image, and otherwise stops with the steps for macOS and Windows (recreate the machine and restore) or native Linux (remove, rerun setup, add). Until then, `--hull-toolchain add`, `restore` and `verify` refuse image toolchains, and sessions start without an engine. Nested containers started with `--userns=keep-id` take about 1.5 s longer to start. See `docs/setup.md`.
+- On macOS and Windows, the guidance for an image store written by an earlier release also names the toolchains with local images, which the restore after the machine recreation cannot bring back, with their rebuild: build the image again in the new machine, for example with its kit, and add the recipe that build writes. `--hull-toolchain restore` reports a saved recipe whose local image is missing from the machine before it fetches anything, instead of failing after the download with a step that cannot work. See `docs/setup.md` and `docs/toolchains.md`.
+- Documented in `docs/setup.md`, `docs/toolchains.md`, and `docs/mirrors.md` (via `docs/templates/`) that shared host stores (`hull-toolchains` and host-saved recipe snapshots, `hull-mirrors`, and `hull-acl`) are not guaranteed backward-compatible across Hull upgrades, with pre-upgrade removal and post-upgrade reload instructions using `--hull-toolchain`, `--hull-mirror`, and `--hull-acl` while preserving wrapper credentials and persistent toolchain state.
+- Setup labels every session engine, egress proxy, and guard toolchain image it builds with `io.hull.product=<wrapper>` and requires a matching product label before reusing an existing image. Different wrappers on the same Podman engine therefore get distinct immutable image IDs while sharing filesystem layers on disk, so `podman ps` lists each session under its own wrapper's tags and rerunning `--hull-advanced-setup` without refresh migrates off pre-existing unlabeled shared images.
+- Setup tags a reused proxy image, and an existing toolchain image that compiles the guard, with the release's `setup-<release>` tag, as it already did for the runtime and engine images. The tags of a release now name every image it uses, and a setup that does not activate its candidate removes these tags too.
+
+### Fixed
+
+- The setup guide's manual removal of old `setup-*` tags no longer untags images that installations still use. The proxy, engine and toolchain images are shared by every wrapper whose build inputs are identical, and setup records them by ID, which the previous steps did not check. The new commands keep every tag that a release names or whose image ID a release records, in every installation root of every wrapper on the same engine, and only print the removable tags. The guide also explains why `podman ps` can show another wrapper's tag for the egress and engine containers.
+
 ## [1.1.0]
 
 ### Added
