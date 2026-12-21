@@ -1,5 +1,105 @@
 # Sandbox Alignment Acceptance
 
+## OpenCode update (2026-12-21)
+
+An update check at 2026-12-21T10:27Z, under the admission policy in `hull-core`
+`docs/propagation.md` ("Updating pinned upstream inputs"), admits OpenCode
+2.6.5. The checks of 2026-12-20 had held this input until 2.6.5 reached 36
+hours. Product release `v1.2.0` ships 2.4.4; this update is outside it.
+
+| Input | Current pin | Releases after the pin (publication time, source) | Excluded (condition, source read) | Decision | Pending (candidate at) |
+| --- | --- | --- | --- | --- | --- |
+| OpenCode | `2.4.4` | 2.4.5 (12-04T23:55Z), 2.4.6 (12-08T06:21Z), 2.5.0 (12-09T05:18Z), 2.5.1 (12-09T20:39Z), 2.6.0 (12-17T08:44Z), 2.6.1 (12-17T12:59Z), 2.6.3 (12-17T20:43Z), 2.6.4 (12-18T11:30Z), 2.6.5 (12-19T21:22Z), 2.6.6 (12-20T07:28Z); GitHub `published_at` of `anomalyco/opencode` | 2.6.6: under 36 hours. `cli-rs-v0.1.0-preview.*`: pre-releases of another component | admit `2.6.5` | 2.6.6 at 12-21T19:28Z |
+
+- **Review:** 2.6.5 was 37 hours old at the check. The release notes from 2.4.5
+  to 2.6.5 were read except their Desktop sections, which are outside the
+  family's use, and those of 2.6.6 in full. 2.6.6 changes the Desktop and Web applications and adds
+  optional parameters to the GUI plugin API; it fixes nothing in the CLI, the
+  TUI or the server, so it does not exclude 2.6.5.
+- **Advisories:** the newest, GHSA-6rrh-crf8-pfvx, affects 2.0.0 up to 2.2.6,
+  before the previous pin.
+- **Known issues read:** #72070 (`opencode run` can stay open after its answer
+  when an item reaches the session's inbox without waking it) was reported on
+  2.5.1. Its fix, #74358, was merged on 2026-12-21 and is in no release.
+  #74203 (a background TUI tab waits for a permission request) was closed as a
+  duplicate of the older #44007. Neither is a fix in a younger release.
+- **Artifacts:** the `x64` and `arm64` archives match upstream's `SHA256SUMS`
+  and the digests of the GitHub API. The `x64` and `x64-baseline` entries are
+  still identical. The 2.4.4 `arm64` archive still matches the previous pin.
+- **Static inventory** (`arm64` binaries): 2.6.5 adds the service hosts
+  `api.perplexity.ai`, `api.deepgram.com` and `api.portkey.ai`, plus links to
+  documentation and Google AI pages. It drops two notification relay hosts,
+  `json.schemastore.org`, `one.google.com` and `psychoscript.com`. No profile
+  allows the new hosts, so provider sessions deny them.
+- **Provider metadata** (`https://models.opencode.ai/api.json`, read again): the
+  32 providers keep the hosts and variables of `docs/providers.md`. Single models
+  of three providers use another host, which the policy does not allow:
+  `api.cohere.ai` (two Cohere models, in the metadata since 2026-10-22),
+  `us.api.fireworks.ai` and `ai.api.nvidia.com`. The policy revision stays
+  `opencode-2026-12-06-v2`.
+- **Launcher:** `opencode -p` is the short form of `--prompt` since 2.4.5.
+  `agent/launcher.sh` now reads it as an option with a value; before, a one-word
+  prompt that names a subcommand (`-p serve`) lost `--standalone`.
+  `test_standalone_flag_injection_and_exclusions` covers both forms.
+- **Other edits:** `Containerfile` (version, both URLs and SHA-256 values),
+  `tested.cli` in `agent/policies/default.json`, the version in `AGENTS.md`,
+  `docs/network-contract.md` and `docs/providers.md`, and the `CHANGELOG.md`
+  entry. `docs/opencode.md` gains "Updating pinned image inputs", which the
+  `Containerfile` named in a `README.md` section that did not exist. The
+  superseded `upgrade-opencode` plan is removed.
+
+Session checks (Linux `aarch64`, Python 3.11.2, session engine Podman 6.2.1), on
+the pin commit `d279849`:
+
+- **Image build:** `podman build --pull=never` from the pinned
+  `node:24-bookworm-slim` base built image `53450349b947`. In a container with no
+  network, a read-only root, all capabilities dropped and user 1000,
+  `opencode --version` printed `opencode v2.6.5`; Node.js is v24.24.0, `libc6`
+  2.36-9+deb12u15, and `openspec` is absent. The binary's SHA-256 is
+  `c8781f96a411b32462ec1593b0e380d8a163d05fb4a4bb88d35f74a44966fa46`.
+- **2.4.4 and 2.6.5 compared** in that image, with the same container settings
+  and a loopback proxy that refuses and logs every CONNECT:
+
+| Check | Result |
+| --- | --- |
+| `models` with `OPENCODE_DISABLE_MODELS_FETCH=1` | Both: no request, 10 bundled free models; none with `OPENCODE_DISABLE_FREE_MODELS=1` |
+| `models` with the switch unset | Both: only `models.opencode.ai:443` |
+| `models` and `run` with a synthetic key for `anthropic`, `openai`, `openrouter`, `opencode`, `google` and `cohere` | Both: only the provider's own policy host |
+| `run` with both switches unset and `autoupdate: true` | Both: only `models.opencode.ai:443` and `opencode.ai:443` |
+| `run` with a synthetic loopback chat API | Both: the `shell` tool ran, the session completed, no outside request |
+| `HULL_SLATE_YOLO` configuration over user `ask` and `deny` rules (`debug agents`) | Both: the `allow` rule comes last; without it the `deny` rule wins |
+| TUI in a pseudo-terminal | Both: the welcome prompt in 0.3 seconds, exit 0 on Ctrl+C |
+| `--standalone` before 19 invocations | Both: 10 accept it and 9 refuse it, as `agent_command_args` expects |
+| Empty read-only configuration, data and state directories | Both stop: `EROFS` on `mkdir` of `repos` in the data directory |
+| One data directory used by 2.4.4, 2.6.5 and 2.4.4 again | Each run completed and listed the earlier sessions. Upstream still calls its migrations forward-only |
+
+- **Unit tests,** run by two Haiku subagents from prepared scripts, each report
+  checked against its log:
+  - on the session host, `test_image_pins`, `test_agent_profile`,
+    `test_alignment` and `test_reference_copy` ran 72 tests, and
+    `test_network_policy` and `test_release_packaging` ran 45: all passed;
+  - in `localhost/docgen:1.0.0`, because the session host denies Unix sockets,
+    `test_wrapper` ran 16 tests and `test_setup_wrapper` 11: all passed.
+- **Static checks:** `bash -n`, `hull-core`'s `shellcheck.sh`,
+  `legacy-names.py` and `render_docs.py --check`, `py_compile` of the runtime
+  test modules, and `git diff --check` passed.
+- **Packaging:** the release packaging dry-run and `--verify-archives` passed at
+  the record commit.
+- **Unavailable in the session:** the runner modes, which need a protected
+  installation, the guard and more than two containers; the `amd64` image. The
+  `x64` archive was checked by SHA-256 only.
+
+Follow-up after closure:
+
+- On each host, rebuild with `HULL_SLATE_MAINTENANCE=1 --hull-build` and rerun
+  `--hull-setup`, because the runtime image identity changes.
+- The runner modes, through `tools/adoption-run.sh` after the next product
+  release that ships this pin.
+- A provider session with a real account, separately authorized by the
+  operator.
+- 2.6.6 reaches 36 hours at 2026-12-21T19:28Z. The next update check decides on
+  it.
+
 ## Node.js 24 runtime base (2026-12-20)
 
 This wrapper's part of the `hull-core` planned change

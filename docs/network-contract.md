@@ -81,7 +81,7 @@ and has verified memory, CPU and process budgets.
 The relay sets `NO_PROXY=localhost,127.0.0.1,::1`. OpenTUI reaches the private
 `--standalone` in-process OpenCode server over loopback without the relay;
 with an empty `NO_PROXY` that connection fails. Named Unix sockets and host
-services are unavailable. The OpenCode 2.4.4 TUI starts and renders under
+services are unavailable. The OpenCode 2.6.5 TUI starts and renders under
 these constraints. The image provides `bwrap` as a general tool.
 
 Restricted launches follow the Claude wrapper order:
@@ -104,7 +104,7 @@ Restricted launches follow the Claude wrapper order:
 
 | Profile | Destinations | Authentication | Status |
 | --- | --- | --- | --- |
-| `opencode` | 32 fixed HTTPS:443 provider hosts (see [docs/providers.md](providers.md)) | `hull-slate auth login`, `HULL_SLATE_ENV_VARS`, or `HULL_SLATE_PROVIDER` | Verified against OpenCode `2.4.4` catalog and logging-proxy checks; live `opencode-zen` free model verified |
+| `opencode` | 32 fixed HTTPS:443 provider hosts (see [docs/providers.md](providers.md)) | `hull-slate auth login`, `HULL_SLATE_ENV_VARS`, or `HULL_SLATE_PROVIDER` | Verified against the OpenCode `2.6.5` provider metadata and logging-proxy checks; live `opencode-zen` free model verified |
 
 Because the single `opencode` profile declares no fixed `credential_env`, no provider API key is reserved by another profile. In `provider` mode, `HULL_SLATE_PROVIDER` forwards the selected provider's API-key variables by name (`OPENAI_BASE_URL` is forwarded only in `unrestricted` mode), `HULL_SLATE_ENV_VARS` can forward any provider keys explicitly, and keys stored by `hull-slate auth login` work without environment forwarding. Offline and mirror sessions forward no provider variable.
 
@@ -136,7 +136,7 @@ warn. Missing profiles suggested only by default toolchains are omitted silently
 Restricted sessions set `OPENCODE_DISABLE_AUTOUPDATE=1` and
 `OPENCODE_DISABLE_MODELS_FETCH=1` after forwarding and after the toolchain
 variables. A toolchain cannot set any `OPENCODE_` or provider variable: the
-launcher leaves it out with a warning. In 2.4.4, `OPENCODE_DISABLE_MODELS_FETCH`
+launcher leaves it out with a warning. In 2.6.5, `OPENCODE_DISABLE_MODELS_FETCH`
 suppresses requests to `models.opencode.ai` and leaves the bundled catalog
 available, and `OPENCODE_DISABLE_AUTOUPDATE` suppresses startup update checks
 even with `autoupdate: true`. The earlier v1 toggles (`..._DEFAULT_PLUGINS`,

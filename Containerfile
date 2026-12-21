@@ -1,16 +1,16 @@
 # Image inputs are pinned. Update them only through the maintenance procedure in
-# README.md ("Updating pinned image inputs") and record the result in docs/validation.md.
+# docs/opencode.md ("Updating pinned image inputs") and record the result in docs/validation.md.
 FROM docker.io/library/node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 
-# Official anomalyco/opencode v2.4.4 release archives and SHA-256 values from
-# https://github.com/anomalyco/opencode/releases/download/v2.4.4/SHA256SUMS
-# (published 2026-12-03T00:37:51Z). On 2.4.4, opencode-linux-x64.tar.gz and
+# Official anomalyco/opencode v2.6.5 release archives and SHA-256 values from
+# https://github.com/anomalyco/opencode/releases/download/v2.6.5/SHA256SUMS
+# (published 2026-12-19T21:22:27Z). On 2.6.5, opencode-linux-x64.tar.gz and
 # opencode-linux-x64-baseline.tar.gz share the same SHA-256.
-ARG OPENCODE_VERSION=2.4.4
-ARG OPENCODE_URL_AMD64=https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-linux-x64.tar.gz
-ARG OPENCODE_SHA256_AMD64=c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
-ARG OPENCODE_URL_ARM64=https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-linux-arm64.tar.gz
-ARG OPENCODE_SHA256_ARM64=dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
+ARG OPENCODE_VERSION=2.6.5
+ARG OPENCODE_URL_AMD64=https://github.com/anomalyco/opencode/releases/download/v2.6.5/opencode-linux-x64.tar.gz
+ARG OPENCODE_SHA256_AMD64=cf5c94301005eb2691aa526a1fb5f2295ad87cea960b8c10af1efa3e0857c668
+ARG OPENCODE_URL_ARM64=https://github.com/anomalyco/opencode/releases/download/v2.6.5/opencode-linux-arm64.tar.gz
+ARG OPENCODE_SHA256_ARM64=4e0eff937a94ea45a354ad91b8de361893e339b6dd8ee75551f2f4ced71bcb00
 
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/hull-home \

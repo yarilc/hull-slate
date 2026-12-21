@@ -213,7 +213,7 @@ class WrapperTests(unittest.TestCase):
     def test_standalone_flag_injection_and_exclusions(self):
         for argv in ((), ('--version',), ('run', 'x'), ('models',), ('debug', 'agents'), ('debug', 'config'),
                      ('mcp', 'list'), ('plugin', 'check'), ('auth', 'list'), ('session', 'list'),
-                     ('--log-level', 'info', 'run', 'hi')):
+                     ('--log-level', 'info', 'run', 'hi'), ('--prompt', 'serve'), ('-p', 'serve')):
             with self.subTest(injected=argv):
                 result = self.run_wrapper(*argv)
                 self.assertEqual(result.returncode, 0, result.stderr)

@@ -6,7 +6,7 @@
 
 ## Supported providers (32 enabled hosts)
 
-All 32 hosts are verified fixed HTTPS (`:443`) inference endpoints from the [OpenCode Providers directory](https://opencode.ai/v1/docs/providers) and the bundled OpenCode `2.4.4` catalog (`models.opencode.ai/api.json`).
+All 32 hosts are verified fixed HTTPS (`:443`) inference endpoints from the [OpenCode Providers directory](https://opencode.ai/v1/docs/providers) and the provider metadata (`models.opencode.ai/api.json`) read for OpenCode `2.6.5`.
 
 | Provider | OpenCode ID | Enabled host (`:443`) | Credential variable | `HULL_SLATE_PROVIDER` value |
 | --- | --- | --- | --- | --- |
