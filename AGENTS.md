@@ -249,7 +249,7 @@ Unresolved creation or removal is reported with an ID/session marker for manual 
 ### Known portability gaps
 
 - Quoted volume arguments support spaces/commas; colon/CR/LF bind paths are explicitly rejected.
-- On OpenCode `2.4.4`, `opencode-linux-x64.tar.gz` and `opencode-linux-x64-baseline.tar.gz` share the same SHA-256; compare both entries in upstream `SHA256SUMS` on future bumps before assuming baseline compatibility.
+- On OpenCode `2.6.5`, `opencode-linux-x64.tar.gz` and `opencode-linux-x64-baseline.tar.gz` share the same SHA-256; compare both entries in upstream `SHA256SUMS` on future bumps before assuming baseline compatibility.
 - With keep-id, a caller UID that already exists in the base image (for example 1000, `node`) shows that image user name; `USER` is still set from the host.
 - HOME/XDG must be absolute. State storage must enforce private Unix ownership/modes; choose native Linux storage if WSL/DrvFS cannot enforce them.
 - Host SELinux/AppArmor policy is never weakened on session containers; the session container engine and nested systemd containers are untested under enforcing SELinux or active AppArmor profiles.

@@ -84,3 +84,30 @@ HULL_SLATE_STATE_DIR="$HOME/.local/state/hull-slate-plugins" \
 
 Authenticate separately in each isolated state. Plugins run with OpenCode's
 authority and unrestricted networking.
+
+## Updating pinned image inputs
+
+Move a pin only to a release that the family update admission policy admits
+(`hull-core` `docs/propagation.md`, "Updating pinned upstream inputs").
+
+1. Read the release notes since the pinned version, and the release's
+   `SHA256SUMS`. Compare its `opencode-linux-x64` and
+   `opencode-linux-x64-baseline` entries.
+2. Record `OPENCODE_VERSION`, both `OPENCODE_URL_*` values and both
+   `OPENCODE_SHA256_*` values, or a new base digest, in `Containerfile`.
+3. Read the provider metadata (`https://models.opencode.ai/api.json`) again and
+   compare it with [the provider table](providers.md), `agent/launcher.sh` and
+   `agent/policies/default.json`. Check the `OPENCODE_DISABLE_*` switches, the
+   subcommands that accept `--standalone`, and the `permissions` merge that
+   `HULL_SLATE_YOLO` uses.
+4. Update `tested.cli` in `agent/policies/default.json` to the same version
+   (`tests/test_image_pins.py` checks it).
+5. Rebuild with `HULL_SLATE_MAINTENANCE=1 hull-slate --hull-build`, check
+   `opencode --version`, and rerun `--hull-setup`, because the runtime image
+   identity changes.
+6. Record the tested versions and results with the date in
+   `docs/validation.md`.
+
+OpenCode migrates its database in the data directory forward only. Back up
+`~/.local/share/opencode` before the first session of a new version if you may
+return to the previous one.

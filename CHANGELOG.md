@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Pin OpenCode `2.6.5` from the official GitHub release archives, admitted at
+  the 2026-12-21 update check (previously `2.4.4`). The provider hosts and the
+  policy revision are unchanged. For sessions, the upstream changes include:
+  - Claude models above 432k tokens of context are capped at `432,000`, and
+    GPT models used with a direct OpenAI API key are capped too. Set `limit.context`
+    or disable the `opencode.provider.claude-context-caps` and
+    `opencode.provider.openai-context-caps` plugins to opt out.
+  - Shell commands of the agent run with `TERM=dumb`, `NO_COLOR=1`, `cat` as
+    pager and Git prompts and editors disabled. Inline variables override them.
+  - Configuration that OpenCode Console sends for a workspace (model, default
+    agent, compaction and others) applies by itself. User and project
+    configuration override it.
+  - The database migrates forward only. Back up `~/.local/share/opencode` first
+    if you may return to an earlier version.
+  - Upstream now requires SSE4.2 and POPCNT on x64 CPUs.
+
+### Fixed
+
+- `hull-slate -p <prompt>`, the short form of `--prompt` since OpenCode `2.4.5`,
+  gets `--standalone` also when the prompt is a single word that names a
+  subcommand, such as `serve`.
+
 ## [1.2.0]
 
 ### Added

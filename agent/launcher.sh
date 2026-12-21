@@ -157,7 +157,7 @@ agent_command_args() {
         case "$token" in
             --) break ;;
             --standalone|--server|--server=*) return 0 ;;
-            --log-level|--completions|--prompt|--session|-s) skip_next=1 ;;
+            --log-level|--completions|--prompt|-p|--session|-s) skip_next=1 ;;
             --*=*|-*) ;;
             *)
                 if [[ -z "$first" ]]; then
