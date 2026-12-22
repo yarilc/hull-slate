@@ -170,6 +170,7 @@ def snapshot(value):
 # Project egress ACLs (project-egress-acl): read-only web routes, each an exact
 # HTTPS host and port with a path prefix that ends at a segment boundary.
 MAX_ACLS = 64
+MAX_TUNNELS = 64
 MAX_RULE = 1024
 MAX_ACL_SNAPSHOT = 262144
 DEFAULT_PORT = 443
@@ -295,7 +296,7 @@ def acl_entry(rule):
 def acl_list(values):
     """Validate stored or snapshot ACL entries against their own rules."""
     if not isinstance(values, list) or len(values) > MAX_ACLS:
-        raise PolicyError(f'a project holds at most {MAX_ACLS} ACLs')
+        raise PolicyError(f'a project holds at most {MAX_ACLS} read ACLs')
     result = []
     for value in values:
         fields(value, ('id', 'rule', 'routes'))
@@ -308,11 +309,72 @@ def acl_list(values):
     return result
 
 
+# Tunnel grants (project-egress-acl, design D2 of add-acl-tunnel-grants): one
+# exact DNS host whose CONNECT tunnels on port 443 the trusted proxy admits.
+TUNNEL_PORT = 443
+MAX_TUNNEL_HOST = 254
+
+
+def tunnel_host(value):
+    """Validate a tunnel grant host; refusals name the rule the value violates."""
+    if not isinstance(value, str) or not value.isascii() or not 0 < len(value) <= MAX_TUNNEL_HOST or any(
+            ord(char) <= 32 or ord(char) >= 127 for char in value):
+        raise PolicyError('tunnel grants must name a printable ASCII host without spaces, '
+                          f'at most {MAX_TUNNEL_HOST} characters')
+    if '://' in value:
+        raise PolicyError('tunnel grants name a host, not a URL; remove the scheme')
+    if '@' in value:
+        raise PolicyError('tunnel grants must not contain credentials (userinfo)')
+    if '*' in value:
+        raise PolicyError('tunnel grants must name an exact host; wildcards are not allowed')
+    if any(char in value for char in '/\\?#'):
+        raise PolicyError('tunnel grants name a host only; paths, queries and fragments are not allowed')
+    literal = value.startswith('[') or re.fullmatch(r'[0-9.]+', value) is not None
+    try:
+        ipaddress.ip_address(value)
+        literal = True
+    except ValueError:
+        pass
+    if literal:
+        raise PolicyError('tunnel grants must name a DNS host, not an IP literal')
+    if ':' in value:
+        raise PolicyError(f'tunnel grants always open port {TUNNEL_PORT}; give the host without a port')
+    try:
+        return hostname(value)
+    except PolicyError:
+        raise PolicyError('tunnel grants must name a valid DNS host with at least one dot') from None
+
+
+def tunnel_entry(host):
+    host = tunnel_host(host)
+    # The canonical text never equals a read rule, which starts with https:// or github.com/.
+    return {'id': acl_id('tunnel:' + host), 'host': host}
+
+
+def tunnel_list(values):
+    """Validate stored or snapshot tunnel grants against their own hosts."""
+    if not isinstance(values, list) or len(values) > MAX_TUNNELS:
+        raise PolicyError(f'a project holds at most {MAX_TUNNELS} tunnel grants')
+    result = []
+    for value in values:
+        fields(value, ('id', 'host'))
+        entry = tunnel_entry(value['host'])
+        if value != entry:
+            raise PolicyError('tunnel grant does not match its host')
+        result.append(entry)
+    if len({entry['id'] for entry in result}) != len(result):
+        raise PolicyError('duplicate tunnel grant')
+    return result
+
+
 def acl_snapshot(value):
-    fields(value, ('schema', 'acls'))
+    fields(value, ('schema', 'acls'), ('tunnels',))
     if type(value['schema']) is not int or value['schema'] != 1:
         raise PolicyError('invalid ACL snapshot')
-    return {'schema': 1, 'acls': acl_list(value['acls'])}
+    acls, tunnels = acl_list(value['acls']), tunnel_list(value.get('tunnels', []))
+    if {entry['id'] for entry in acls} & {entry['id'] for entry in tunnels}:
+        raise PolicyError('duplicate ACL entry')
+    return {'schema': 1, 'acls': acls, 'tunnels': tunnels}
 
 
 def acl_match(acls, host, port, path):

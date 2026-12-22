@@ -260,8 +260,11 @@ class QualificationContracts(unittest.TestCase):
     def test_engine_launch_requires_a_qualified_engine(self):
         qualify.require_engine(['check'], self.identity())
         qualify.require_engine(['check', '--engine'], dict(self.identity(), engine=dict(image='e' * 64, seccomp='f' * 64)))
-        with self.assertRaisesRegex(qualify.GateError, 'session container engine is not qualified'):
+        with self.assertRaisesRegex(qualify.GateError, 'session container engine is not qualified') as refused:
             qualify.require_engine(['check', '--engine'], self.identity())
+        # session-container-engine: Engine errors name the opt-out / Qualification without engine checks.
+        self.assertIn('rerun --hull-qualify, or set ' + PROFILE.env('ENGINE') + '=0 to start the session without a '
+                      'container engine', str(refused.exception))
 
     def test_writable_resolves_host_sandbox_root_without_agents_or_siblings(self):
         with tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR')) as tmp:
@@ -362,6 +365,12 @@ class QualificationContracts(unittest.TestCase):
         self.assertNotIn('--init', run)
         self.assertEqual(run[-2:], ('e' * 64, '2375'))
         self.assertIn(PROFILE.label('qualification') + '=' + gate.token, run)
+        # The probe engine's empty read-only store is the launches' shared skeleton
+        # (always-start-session-engine, design D3).
+        store = Path(base.name) / 'engine-store'
+        self.assertIn(str(store / 'storage') + ':/var/lib/shared:ro', run)
+        for lock in ('storage/overlay-images/images.lock', 'storage/overlay-layers/layers.lock'):
+            self.assertTrue((store / lock).is_file(), lock)
         nested = next(call for call in calls if call[:1] == ('exec',) and 'run' in call)
         self.assertIn('--network=host', nested)
         self.assertIn('/opt/hull-engine/probe-rootfs:O', nested)
@@ -537,6 +546,148 @@ class QualificationContracts(unittest.TestCase):
             self.assertIn(f'{phase}/control-input.json:/opt/hull-egress/qualification.json:ro,Z', command)
             self.assertEqual((phase / 'control.py').read_bytes(), (ROOT / 'network/qualification_probe.py').read_bytes())
             self.assertEqual((phase / 'control-input.json').read_bytes(), (phase / 'input.json').read_bytes())
+
+    def tls_phase(self, mode):
+        """Run a TLS phase until the guarded probe starts; return the phase and the probe environment."""
+        from contextlib import contextmanager
+        env = {}
+        if mode == 'provider':
+            env = {name('NETWORK_PROFILE'): next(iter(json.loads(POLICY_FILE.read_text())['profiles'])),
+                   name('NETWORK_POLICY'): str(POLICY_FILE)}
+        gate = qualify.Gate(env)
+        identity = dict(self.identity(), mode=mode, security={'ipv6': 'absent'})
+        work = self.scratch() / gate.token
+        work.mkdir(mode=0o700)
+        started = {}
+
+        @contextmanager
+        def endpoints(*_args):
+            yield lambda: set(qualify.UNIX_CONTROLS)
+
+        def popen(command, **options):
+            started.update(command=command, env=options['env'])
+            raise qualify.GateError('test stopped at the guarded probe')
+
+        with patch.object(gate, 'engine', return_value=''), patch.object(gate, 'endpoints', endpoints), \
+                patch.object(gate, 'run', return_value=''), patch.object(qualify.subprocess, 'Popen', popen), \
+                self.assertRaisesRegex(qualify.GateError, 'guarded probe'):
+            gate.case(work, identity, 'fixture-network', ['10.89.0.2'], isolated=True, tls=True)
+        return work / 'tls', started['env']
+
+    def test_mirror_tls_phase_gives_the_proxy_the_fixture_destination_without_a_policy(self):
+        phase, env = self.tls_phase('mirror')
+        fixture = phase / 'connect.json'
+        self.assertEqual(json.loads(fixture.read_text()),
+                         {'schema': 1, 'destinations': [qualify.FIXTURE_DESTINATION]})
+        self.assertEqual(fixture.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(name('NETWORK_POLICY'), env)
+        self.assertNotIn(name('NETWORK_PROFILE'), env)
+        self.assertEqual(env[name('NETWORK')], 'mirror')
+        self.assertFalse((phase / 'policy.json').exists())
+        config = json.loads((phase / 'input.json').read_text())
+        self.assertEqual((config['provider'], config['tls'], config['mirror']), (False, True, True))
+        # The fixture proxy accepts exactly this destination, and only in mirror mode.
+        loader = self.fixture_proxy_function('connect_fixture')
+        self.assertEqual(loader('mirror', fixture), [qualify.FIXTURE_DESTINATION])
+        self.assertIsNone(loader('provider', phase / 'absent.json'))
+        for value in ({'schema': 1, 'destinations': [dict(qualify.FIXTURE_DESTINATION, host='github.com')]},
+                      {'schema': 1, 'destinations': [dict(qualify.FIXTURE_DESTINATION, addresses=['10.0.0.1'])]},
+                      {'schema': 1, 'destinations': [qualify.FIXTURE_DESTINATION, qualify.FIXTURE_DESTINATION]}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                fixture.write_text(json.dumps(value))
+                loader('mirror', fixture)
+
+    def test_provider_tls_phase_keeps_the_fixture_policy_and_no_connect_fixture(self):
+        phase, env = self.tls_phase('provider')
+        self.assertFalse((phase / 'connect.json').exists())
+        policy = json.loads((phase / 'policy.json').read_text())
+        self.assertEqual(policy['profiles']['qualification-fixture']['destinations'], [qualify.FIXTURE_DESTINATION])
+        self.assertEqual((env[name('NETWORK_PROFILE')], env[name('NETWORK_POLICY')]),
+                         ('qualification-fixture', str(phase / 'policy.json')))
+
+    def fixture_proxy_function(self, function):
+        import ast
+        source = (ROOT / 'network/qualification_proxy.py').read_text()
+        nodes = [n for n in ast.parse(source).body
+                 if isinstance(n, ast.FunctionDef) and n.name == function
+                 or isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'CONNECT_FIXTURE' for t in n.targets)]
+        namespace = {'json': json, 'Path': Path}
+        exec(compile(ast.Module(nodes, []), 'qualification_proxy.py', 'exec'), namespace)
+        return namespace[function]
+
+    def probe_functions(self):
+        import ast
+        source = (ROOT / 'network/qualification_probe.py').read_text()
+        nodes = [n for n in ast.parse(source).body
+                 if isinstance(n, ast.FunctionDef) and n.name in ('client_settings', 'frontend')
+                 or isinstance(n, ast.Assign) and any(getattr(t, 'id', '') in ('PROXY_URL', 'LOCAL', 'PROXY_KEYS')
+                                                      for t in n.targets)]
+        namespace = {'socket': socket}
+        exec(compile(ast.Module(nodes, []), 'qualification_probe.py', 'exec'), namespace)
+        return namespace
+
+    def test_probe_reads_the_connect_frontend_from_the_session_proxy_variables(self):
+        settings = self.probe_functions()['client_settings']
+        proxy, local = 'http://127.0.0.1:18080', 'localhost,127.0.0.1,::1'
+        mirror = {'HTTP_PROXY': proxy, 'HTTPS_PROXY': proxy, 'http_proxy': proxy, 'https_proxy': proxy,
+                  'NO_PROXY': local, 'no_proxy': local, 'PATH': '/usr/bin'}
+        self.assertTrue(settings(mirror))
+        self.assertFalse(settings({'PATH': '/usr/bin'}))
+        for broken in (dict(mirror, ALL_PROXY=proxy), dict(mirror, NO_PROXY='*'), {'HTTPS_PROXY': proxy},
+                       dict(mirror, https_proxy='http://proxy.test:3128')):
+            with self.subTest(broken=broken), self.assertRaises(AssertionError):
+                settings(broken)
+
+    def test_probe_frontend_denies_outside_the_allowlist_and_offline_has_no_listener(self):
+        frontend = self.probe_functions()['frontend']
+        # Offline: the listener must be refused; any listener fails the probe.
+        with patch('socket.create_connection', side_effect=ConnectionRefusedError()):
+            frontend(False)
+        class Listener:
+            def __init__(self, reply=b'HTTP/1.1 502 Bad Gateway\r\n\r\n'):
+                self.reply, self.sent = reply, []
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def close(self): pass
+            def sendall(self, data): self.sent.append(data)
+            def recv(self, _): return self.reply
+        with patch('socket.create_connection', return_value=Listener()), self.assertRaisesRegex(
+                AssertionError, 'offline mode admitted a CONNECT listener'):
+            frontend(False)
+        # Mirror and provider: an authority outside the allowlist gets the relay's 502.
+        listener = Listener()
+        with patch('socket.create_connection', return_value=listener):
+            frontend(True)
+        self.assertEqual(listener.sent, [b'CONNECT qualification-denied.invalid:443 HTTP/1.1\r\n\r\n'])
+        for outcome in ({'return_value': Listener(b'HTTP/1.1 200 Connection established\r\n\r\n')},
+                        {'side_effect': ConnectionRefusedError()}):
+            with self.subTest(outcome=outcome), self.assertRaises((AssertionError, ConnectionRefusedError)), \
+                    patch('socket.create_connection', **outcome):
+                frontend(True)
+
+    def test_mirror_reports_require_the_connect_checks(self):
+        self.assertEqual(set(records.expected_checks(False, mirror=True)) - set(records.expected_checks(False)),
+                         {*records.MIRROR_CHECKS, 'proxy-policy', 'tls-match', 'tls-mismatch-zero-bytes'})
+        self.assertEqual(set(records.expected_checks(True)),
+                         {*records.CHECKS, *records.PROVIDER_CHECKS, *records.MIRROR_CHECKS})
+        self.assertFalse({'proxy-policy', 'tls-match'} & set(records.expected_checks(False)))
+
+    def test_production_mirror_session_refuses_a_policy_file(self):
+        session = ROOT / 'network/session.py'
+        for operation, extra in (('prepare', ['--server-version', '5.0.0', '--backend', 'netavark', '--endpoint',
+                                              '/run/podman.sock', '--engine', 'podman']),
+                                 ('start', ['--session', '/nonexistent/session.x', '--guard-digest', 'a' * 64])):
+            with self.subTest(operation=operation):
+                result = subprocess.run([sys.executable, '-I', str(session), operation, '--installation', str(ROOT),
+                                         '--mode', 'mirror', '--policy', str(POLICY_FILE), '--profile', 'fixture',
+                                         '--proxy-image', 'sha256:' + 'a' * 64, '--runtime', '/nonexistent', *extra],
+                                        capture_output=True, text=True, timeout=20)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('without provider policy', result.stderr)
+        # The production proxy takes the CONNECT fixture only from the qualification entrypoint, in mirror mode.
+        source = (ROOT / 'network/proxy.py').read_text()
+        self.assertIn("    asyncio.run(main())\n", source)
+        self.assertIn("the qualification CONNECT fixture requires mirror mode", source)
 
     def scratch(self):
         temporary = tempfile.TemporaryDirectory(dir=test_setting('TEST_TMPDIR'))

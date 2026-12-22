@@ -330,7 +330,15 @@ elif args[0] == 'exec' and ENGINE_ID in args[1:4]:
             sys.exit(1)
         print(state)
     else:
-        print(os.environ.get('FAKE_ENGINE_READY', 'true'))
+        # Readiness: FAKE_ENGINE_READY, or not yet ready before the FAKE_ENGINE_READY_AFTER-th poll.
+        polls = Path(str(log) + '.engine-polls')
+        count = int(polls.read_text()) + 1 if polls.exists() else 1
+        polls.write_text(str(count))
+        after = os.environ.get('FAKE_ENGINE_READY_AFTER')
+        if after:
+            print('true' if count >= int(after) else 'false')
+        else:
+            print(os.environ.get('FAKE_ENGINE_READY', 'true'))
 elif args[0] == 'inspect' and args[-1] == ENGINE_ID and ('{{.Path}}' in args or '{{index .Args' in args[-2]):
     report_command(engine_command, 'FAKE_ENGINE_COMMAND')
 elif args[0] == 'inspect' and args[-1] == ENGINE_ID:

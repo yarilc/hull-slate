@@ -232,8 +232,8 @@ def questionnaire(*, advanced=True):
     host_prefs = None if old else load_host_preferences()
     previous = load(old / 'setup.json', migrate=True) if old else seed_from_host_preferences(defaults(root), host_prefs)
     if old and saved_delegation(read_preferences(old / 'setup.json')):
-        print('The saved host Podman delegation was removed and will not be kept. Sessions get a private '
-              'container engine when the toolchain library holds images (--hull-toolchain add).')
+        print('The saved host Podman delegation was removed and will not be kept. Every session gets its own '
+              'private container engine; add the images your tests need with --hull-toolchain add.')
     value = previous.copy()
     value['installation'] = str(root)
     if not advanced:
@@ -260,7 +260,7 @@ def questionnaire(*, advanced=True):
         print('; '.join(method + ' ' + item['description'] for method, item in PROFILE.auth.items())
               + '. No secret is requested here.')
         value['auth'] = ask('Authentication method', previous['auth'] if previous['auth'] != 'none' else default_auth, tuple(PROFILE.auth))
-    print('shared exposes your selected host ' + NAME + ' credentials and shared ' + ', '.join(PROFILE.shared_dirs or ('no other'))
+    print('shared exposes your selected host ' + NAME + ' credentials and shared ' + ', '.join(PROFILE.shared_dirs or ('no other',))
           + ' configuration. isolated starts a fresh private home; nothing is copied.')
     state = ask('State mode', 'isolated' if value['state_dir'] else 'shared', ('shared', 'isolated'))
     value['state_dir'] = value['config_dir'] = ''

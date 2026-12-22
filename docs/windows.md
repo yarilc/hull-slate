@@ -170,7 +170,7 @@ hull-slate --hull-mirror list
 
 ## Limits on Windows
 
-- **No host Podman delegation:** `HULL_SLATE_PODMAN=1` is refused as on Linux; add container images as toolchains for a private session container engine (see [docs/toolchains.md](toolchains.md#container-tests--session-container-engine)).
+- **No host Podman delegation:** `HULL_SLATE_PODMAN=1` is refused as on Linux; every session has a private session container engine unless started with `$env:HULL_SLATE_ENGINE='0'`, and container images are added as toolchains (see [docs/toolchains.md](toolchains.md#container-tests--session-container-engine)).
 - **Budgets (`cgroupfs`):** the WSL Podman Machine uses `cgroupfs`, so memory and CPU budgets are unenforced and the process budget uses the per-session process rlimit fallback (see [docs/security.md](security.md#hardening-budgets--lifetime)).
 - **Pipeline input:** PowerShell pipeline input (`'x' | hull-slate ...`) is refused because PowerShell alters byte streams. Redirect from `cmd.exe` instead: `cmd /c "powershell -File C:\Work\hull-slate\hull-slate.ps1 -c cat < input.txt"`.
 - **PowerShell argument parsing:** quote `--` (`'--'`), values containing commas (`'a,b'`), numbers with significant formatting (`'007'`), and `-x:y` arguments. Encoded arguments are limited to 32,766 characters, and empty environment variables count as unset.

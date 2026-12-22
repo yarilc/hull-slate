@@ -6,7 +6,9 @@ directory; at shutdown the launcher moves the log to
 ``netlog/<key>/<UTC-timestamp>-<session>.jsonl`` and keeps the 10 most recent.
 ``<key>`` is the project key of the ACL store, so a linked worktree shares the
 logs of its main repository. Everything lives under the private egress runtime
-directory, outside every session mount.
+directory, outside every session mount. ``--denied`` summarizes the denials of
+the selected log and prints the tunnel grants that would admit them; it never
+changes an ACL (design D6 of add-acl-tunnel-grants).
 """
 
 import argparse
@@ -20,15 +22,17 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import PROFILE, SetupError, private  # noqa: E402
-from acl import project_key, project_path  # noqa: E402
-from toolchains import write_atomic  # noqa: E402
+from common import PROFILE, SetupError, private, writable_mounts  # noqa: E402
+from acl import project_acls, project_key, project_path  # noqa: E402
+from toolchains import saved_worktree_scope, write_atomic  # noqa: E402
+import mirror_policy  # noqa: E402
+from policy import PolicyError  # noqa: E402
 
 KEEP = 10
 POLL = 0.5
 RETAINED = re.compile(r'\d{8}T\d{6}Z-session\.[A-Za-z0-9]+\.jsonl')
 TOKEN = re.compile(r'session\.[A-Za-z0-9]+')
-USAGE = 'usage: --hull-netlog [--follow] [--session <n>] [--json] | help'
+USAGE = 'usage: --hull-netlog [--follow | --denied] [--session <n>] [--json] | help'
 NONE = ('no traffic log exists for this project; only mirror and provider sessions record traffic, '
         'offline and unrestricted sessions produce none')
 
@@ -139,7 +143,8 @@ def readable(line):
     if outcome == 'denied':
         return f'{when} {kind} denied {target} ({clean(record.get("reason", ""))})'
     if kind == 'connect' and outcome == 'allowed':
-        return f'{when} connect open {target}'
+        grant = f' [{clean(record["id"])}]' if record.get('id') else ''
+        return f'{when} connect open {target}{grant}'
     parts = [when, kind, outcome]
     if kind != 'connect':
         parts.append(clean(record.get('method', '')))
@@ -148,7 +153,8 @@ def readable(line):
         parts.append(clean(record.get('status', '')))
     parts.append(f'out={clean(record.get("bytes_out", 0))} in={clean(record.get("bytes_in", 0))} '
                  f'{clean(record.get("duration_ms", 0))}ms')
-    if kind != 'connect' and record.get('id'):
+    if record.get('id'):
+        # An ACL or mirror profile, or the tunnel grant that admitted a CONNECT.
         parts.append('[' + clean(record['id']) + ']')
     if record.get('reason'):
         parts.append('(' + clean(record['reason']) + ')')
@@ -182,16 +188,141 @@ class Reader:
             self.handle.close()
 
 
+# The classification of denied groups (design D6 of add-acl-tunnel-grants): every
+# reason code the trusted proxy writes, and why a tunnel grant can or cannot help.
+NOT_PORT = f'not grantable: tunnel grants open port {mirror_policy.TUNNEL_PORT} only'
+NOT_AUTHORITY = 'not grantable: invalid or IP-literal authority'
+NOT_ADDRESS = 'not grantable: the host resolved to a private or special address, and tunnel grants have no LAN exception'
+TLS = 'TLS rejection: a tunnel grant does not change the TLS checks'
+UPSTREAM = 'upstream unavailable, not a policy denial'
+ROUTE = 'mirror or read ACL route: see --hull-mirror, or --hull-acl add <rule>'
+UNCLASSIFIED = 'unclassified reason, no command'
+CONNECT_REASONS = {'invalid-request': NOT_AUTHORITY, 'unsafe-address': NOT_ADDRESS,
+                   'dns-failure': UPSTREAM, 'dns-unavailable': UPSTREAM, 'upstream-unavailable': UPSTREAM,
+                   'connection-failure': UPSTREAM}
+
+
+def explanation(kind, port, reason):
+    """Why a tunnel grant cannot admit one denied reason, or None for a grantable policy denial."""
+    if kind in ('mirror', 'acl'):
+        return ROUTE
+    if kind != 'connect':
+        return UNCLASSIFIED
+    if reason == 'policy-denied':
+        return None if port == mirror_policy.TUNNEL_PORT else NOT_PORT
+    if reason.startswith('tls-'):
+        return TLS
+    return CONNECT_REASONS.get(reason, UNCLASSIFIED)
+
+
+def denial_groups(lines):
+    """Denied records of complete log lines, grouped by kind, host and port; and whether the log was truncated."""
+    groups, truncated = {}, False
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get('kind') == 'log' and record.get('outcome') == 'truncated':
+            truncated = True
+        if record.get('outcome') != 'denied':
+            continue
+        raw = record.get('host', '')
+        kind, host, port = clean(record.get('kind', '')), clean(raw)[:253], record.get('port', 0)
+        stamp, reason = record.get('time'), clean(record.get('reason', ''))[:64]
+        if type(port) is not int or not isinstance(stamp, (int, float)) or isinstance(stamp, bool):
+            continue
+        group = groups.setdefault((kind, host, port), {'kind': kind, 'host': host, 'port': port, 'count': 0,
+                                                       'first': stamp, 'last': stamp, 'reasons': [], 'exact': True})
+        # A command names only a host the log recorded exactly, never a cleaned form of it.
+        group['exact'] = group['exact'] and isinstance(raw, str) and raw == host
+        group['count'] += 1
+        group['first'], group['last'] = min(group['first'], stamp), max(group['last'], stamp)
+        if reason not in group['reasons']:
+            group['reasons'].append(reason)
+    ordered = sorted(groups.values(), key=lambda item: (-item['count'], item['host'], item['kind'], item['port']))
+    return ordered, truncated
+
+
+def classify(group, granted):
+    """The suggested command, the granted mark or the explanation of one group."""
+    explanations = []
+    command = None
+    group = dict(group)
+    exact = group.pop('exact')
+    for reason in group['reasons']:
+        text = explanation(group['kind'], group['port'], reason)
+        if text is None:
+            try:
+                if not exact:
+                    raise PolicyError('the log recorded the host with characters a DNS host never holds')
+                host = mirror_policy.tunnel_host(group['host'])
+            except PolicyError as error:
+                text = 'not grantable: ' + str(error)
+            else:
+                command = f'{PROFILE.name} --hull-acl add --tunnel {host}'
+        if text is not None and text not in explanations:
+            explanations.append(text)
+    marked = command is not None and group['host'] in granted
+    return {**group, 'granted': marked, 'command': None if marked else command,
+            'explanation': '; '.join(explanations) if command is None else None}
+
+
+def current_grants(env):
+    """The project's current tunnel-granted hosts, read without changing the store."""
+    try:
+        mounts = writable_mounts(env, worktree=saved_worktree_scope())
+        return {entry['host'] for entry in project_acls(project_path(Path.cwd()), mounts, env)[1]}
+    except (SetupError, PolicyError, OSError) as error:
+        print(PROFILE.message_prefix + 'warning: the current tunnel grants could not be read, so no group is '
+              'marked as granted: ' + str(error), file=sys.stderr)
+        return set()
+
+
+def denied(path, raw, env):
+    """Summarize the denials of one log (egress-traffic-log, Denied destination summary)."""
+    descriptor = regular(path)
+    with os.fdopen(descriptor, 'rb') as handle:
+        data = handle.read()
+    # Only complete lines: a running session may be writing the last one.
+    lines = [line.decode('utf-8', 'replace') for line in data.split(b'\n')[:-1] if line.strip()]
+    groups, truncated = denial_groups(lines)
+    if truncated:
+        print(PROFILE.message_prefix + 'the log reached its size limit and was truncated; later denials are '
+              'missing', file=sys.stderr)
+    if not groups:
+        print(PROFILE.message_prefix + 'the log has no denials', file=sys.stderr)
+        return 0
+    granted = current_grants(env)
+    for group in (classify(item, granted) for item in groups):
+        if raw:
+            print(json.dumps(group, separators=(',', ':')), flush=True)
+            continue
+        first, last = (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(group[key])) for key in ('first', 'last'))
+        print(f"{group['kind']} {group['host']}:{group['port']} count={group['count']} first={first} last={last} "
+              f"reasons={','.join(group['reasons'])}")
+        if group['granted']:
+            print(f"  granted: the project's tunnel grants hold {group['host']}; the next session admits it")
+        elif group['command']:
+            print('  ' + group['command'])
+        else:
+            print('  ' + group['explanation'])
+    return 0
+
+
 def show(argv, env):
     parser = argparse.ArgumentParser(prog='--hull-netlog', add_help=False)
     parser.add_argument('--follow', action='store_true')
+    parser.add_argument('--denied', action='store_true')
     parser.add_argument('--session', type=int)
     parser.add_argument('--json', action='store_true')
     try:
         args = parser.parse_args(argv)
     except SystemExit:
         raise SetupError(USAGE) from None
-    if args.session is not None and args.session < 1:
+    if args.session is not None and args.session < 1 or args.follow and args.denied:
         raise SetupError(USAGE)
     runtime = runtime_dir(env)
     directory = runtime / 'netlog' / project_key(project_path(Path.cwd()))
@@ -216,6 +347,12 @@ def show(argv, env):
         path = logs[index]
     print(PROFILE.message_prefix + ('running session ' + session.name if session else 'retained log ' + path.name),
           file=sys.stderr)
+    if args.denied:
+        try:
+            return denied(path, args.json, env)
+        except FileNotFoundError:
+            print(PROFILE.message_prefix + 'the log has no denials', file=sys.stderr)
+            return 0
     with closing(Reader(args.json)) as reader:
         if not args.follow or session is None:
             reader.read(path)

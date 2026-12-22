@@ -1,33 +1,48 @@
 Usage: <wrapper> --hull-acl <command> [argument]
 
-Manage the read-only web ACLs of the current project. An ACL grants mirror and
-provider sessions bodyless GET and HEAD requests to one exact HTTPS location,
-for example the raw files of one GitHub repository, without opening the network.
-Must be the first argument; run it from the project directory. A linked Git
-worktree uses the ACLs of its main repository.
+Manage the web ACLs of the current project. Must be the first argument; run it
+from the project directory. A linked Git worktree uses the ACLs of its main
+repository. ACLs are active in mirror and provider sessions only.
+
+Two kinds:
+  read ACL       bodyless GET and HEAD requests to one exact HTTPS location,
+                 for example the raw files of one GitHub repository, through
+                 the loopback gateway, without opening the network.
+  tunnel grant   CONNECT tunnels to one exact host on port 443 through the
+                 session proxy, for ordinary clients such as git over HTTPS.
+                 FULL ACCESS: the session gets a two-way channel to everything
+                 the host serves. Methods, paths and bodies inside the tunnel
+                 are not inspected, client credentials are not removed, and
+                 the host and the services it carries can receive session data.
 
 Store: ${XDG_DATA_HOME:-~/.local/share}/hull-acl on Linux, or
-  ~/.config/hull/shared/acl/ through the macOS and Windows entries. One private
-  file per project, keyed by its canonical path and never read from the
-  workspace, so a session cannot widen its own ACLs.
+  ~/.config/hull/shared/acl/ through the macOS and Windows entries. Private
+  files keyed by the project's canonical path (tunnel grants in tunnel/), never
+  read from the workspace, so a session cannot widen its own ACLs.
 
 Commands:
-  add <rule>          add an ACL to this project. A rule is
+  add <rule>          add a read ACL to this project. A rule is
                         https://<host>[:<port>]/<prefix>   one HTTPS host, an
                                                            optional port and a path prefix
                         github.com/<owner>/<repo>          GitHub preset: raw files and archives
-  list                list the ACLs of this project, with their IDs, plus orphaned files
-  remove <id>         remove one ACL by the ID that list prints
+  add --tunnel <host> add a tunnel grant: one exact DNS host, without scheme,
+                      path, port, wildcard, IP literal or credentials
+  list                list the ACLs of this project, with their IDs and kinds,
+                      plus orphaned files
+  remove <id>         remove one ACL of either kind by the ID that list prints
   help                show this help
 
-In a session, read through an ACL with: hull-fetch <https-url> [curl options]
-A URL outside every ACL fails with guidance to run add on the host. The approved
-hosts see the paths read and their timing, and a path itself can carry data to them.
+In a session, read through a read ACL with: hull-fetch <https-url> [curl options]
+A URL outside every read ACL fails with guidance to run add on the host. The
+approved hosts see the paths read and their timing, and a path itself can carry
+data to them. A tunnel-granted host is used directly, with the session's proxy
+variables. Find the hosts a task needs with --hull-netlog --denied.
 
 Examples:
   <wrapper> --hull-acl add github.com/example/project
   <wrapper> --hull-acl add https://docs.example.org/v2/
+  <wrapper> --hull-acl add --tunnel github.com
   <wrapper> --hull-acl list
   <wrapper> --hull-acl remove <id>
 
-See docs/mirrors.md for project ACLs.
+See docs/mirrors.md for project ACLs and tunnel grants.

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import ssl
+import socket
 import subprocess
 import tempfile
 import sys
@@ -65,17 +66,21 @@ def step(endpoint):
         return False
 
 
-class TLSProxyTests(unittest.IsolatedAsyncioTestCase):
+class ProxyHarness(unittest.IsolatedAsyncioTestCase):
+    """The production proxy behind a real relay, with a local upstream instead of DNS."""
+
+    def make_proxy(self, audit):
+        return proxy.Proxy({'destinations': [{'host': 'allowed.test', 'port': 443}]}, audit)
+
     async def asyncSetUp(self):
         asyncio.get_running_loop().set_debug(False)
         self.received = []
         self.scripts = []
         self.connections = []
         self.audit = []
-        self.instance = proxy.Proxy({'destinations': [{'host': 'allowed.test', 'port': 443}]},
-                                    type('Audit', (), {'record': lambda _, *args: self.audit.append(args),
-                                                       'denied': lambda _, kind, *args: self.audit.append(args),
-                                                       'request': lambda *_args, **_options: None})())
+        self.instance = self.make_proxy(type('Audit', (), {'record': lambda _, *args: self.audit.append(args),
+                                                           'denied': lambda _, kind, *args: self.audit.append(args),
+                                                           'request': lambda *_args, **_options: None})())
         self.upstream = await asyncio.start_server(self.endpoint, '127.0.0.1', 0)
         self.server = await asyncio.start_server(self.instance.handle, '127.0.0.1', 0)
         self.original_connect = self.instance.connect
@@ -139,6 +144,8 @@ class TLSProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, payload)
         await stream.close()
 
+
+class TLSProxyTests(ProxyHarness):
     async def test_direct_mux_rejection_zero_upstream_bytes_and_reuse(self):
         for payload in (records(message(sni(b'other.test'))), b'not-tls', records(message(b'')),
                         records(message(sni() + extension(0xfe0d, b'grease'))), records(message(sni() * 2)),
@@ -507,3 +514,142 @@ class TLSProxyTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+GRANT = {'id': '0a1b2c3d', 'host': 'granted.test'}
+
+
+class TunnelGrantProxyTests(ProxyHarness):
+    """Project tunnel grants in mirror and provider proxies (project-egress-acl, design D4)."""
+
+    def make_proxy(self, audit):
+        return proxy.Proxy(None, audit, mirror_profiles={}, tunnels=[GRANT])
+
+    def traffic(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.instance.audit = proxy.Traffic(directory.name, 'synthetic-session')
+        return self.instance.audit
+
+    async def entries(self, count):
+        for _ in range(100):
+            entries = [json.loads(line) for line in self.instance.audit.path.read_text().splitlines()]
+            if len(entries) >= count:
+                return entries
+            await asyncio.sleep(.02)
+        return entries
+
+    async def denied(self, authority):
+        with self.assertRaises(mux.StreamClosed):
+            stream = await self.channel.open(authority)
+            await asyncio.wait_for(stream.read(), 2)
+
+    async def test_mirror_proxy_without_grants_denies_every_connect(self):
+        self.instance = proxy.Proxy(None, None, mirror_profiles={})
+        self.assertTrue(self.instance.provider)
+        self.assertEqual(self.instance.rules, {})
+        for host, port in (('example.com', 443), ('granted.test', 443), ('allowed.test', 443)):
+            with patch('proxy.resolve') as resolver, self.assertRaises(proxy.Rejected) as raised:
+                await self.instance.connect(host, port)
+            resolver.assert_not_called()
+            self.assertEqual(raised.exception.reason, 'policy-denied')
+
+    async def test_denied_connect_in_a_mirror_session_is_recorded(self):
+        audit = self.traffic()
+        await self.denied(b'example.com:443')
+        [entry] = await self.entries(1)
+        self.assertEqual(entry, {'time': entry['time'], 'session': 'synthetic-session', 'kind': 'connect',
+                                 'outcome': 'denied', 'host': 'example.com', 'port': 443, 'reason': 'policy-denied'})
+        self.assertIn('policy-denied', audit.denials.read_text())
+        self.assertEqual(self.received, [])
+
+    async def test_granted_host_is_admitted_with_matching_sni_and_names_its_grant(self):
+        self.assertEqual(self.instance.rules, {('granted.test', 443): None})
+        audit = self.traffic()
+        payload = records(message(sni(b'granted.test'))) + b'tunnel-bytes'
+        stream = await self.channel.open(b'granted.test:443')
+        await stream.send(payload)
+        result = bytearray()
+        while len(result) < len(payload):
+            result.extend(await asyncio.wait_for(stream.read(), 2))
+        self.assertEqual(result, payload)
+        await stream.close()
+        opened, closed = await self.entries(2)
+        for entry in (opened, closed):
+            self.assertEqual({key: entry[key] for key in ('kind', 'id', 'method', 'host', 'port', 'path')},
+                             {'kind': 'connect', 'id': GRANT['id'], 'method': 'CONNECT', 'host': 'granted.test',
+                              'port': 443, 'path': ''})
+        self.assertEqual((opened['outcome'], closed['outcome']), ('allowed', 'closed'))
+        self.assertEqual((closed['bytes_out'], closed['bytes_in']), (len(payload), len(payload)))
+        self.assertGreaterEqual(closed['duration_ms'], 0)
+        self.assertNotIn(b'tunnel-bytes', audit.path.read_bytes())
+        # Another port of the granted host stays outside the allowlist.
+        await self.denied(b'granted.test:8443')
+
+    async def test_mismatched_sni_inside_a_granted_tunnel_forwards_nothing(self):
+        stream = await self.channel.open(b'granted.test:443')
+        await stream.send(records(message(sni(b'other.test'))))
+        await stream.eof()
+        try:
+            data = await asyncio.wait_for(stream.read(), 2)
+        except mux.StreamClosed:
+            data = b''
+        self.assertEqual(data, b'')
+        await stream.close()
+        self.assertEqual(bytes(self.received[-1]), b'')
+        self.assertIn('tls-identity', repr(self.audit))
+
+    async def test_granted_host_resolving_to_special_addresses_is_refused(self):
+        self.instance.connect = self.original_connect
+        for address in ('10.0.0.5', '127.0.0.1', '169.254.169.254', '192.168.1.1', 'fd00::1', '::1'):
+            family = socket.AF_INET6 if ':' in address else socket.AF_INET
+            answer = [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, 443))]
+            with self.subTest(address=address), patch('socket.getaddrinfo', return_value=answer), \
+                    patch('socket.socket', side_effect=AssertionError('connected to a special address')):
+                with self.assertRaises(proxy.Rejected) as raised:
+                    await self.instance.connect('granted.test', 443)
+                self.assertEqual(raised.exception.reason, 'unsafe-address')
+
+
+
+class ProviderTunnelGrantProxyTests(ProxyHarness):
+    """A provider proxy's allowlist: the profile's destinations plus the project's tunnel grants."""
+
+    LOCAL = {'host': 'local.test', 'port': 8443, 'addresses': ['127.0.0.1']}
+
+    def make_proxy(self, audit):
+        self.profile = {'destinations': [{'host': 'allowed.test', 'port': 443}, dict(self.LOCAL)]}
+        return proxy.Proxy(self.profile, audit, tunnels=[GRANT, {'id': '11112222', 'host': 'allowed.test'},
+                                                         {'id': '33334444', 'host': 'local.test'}])
+
+    async def test_provider_proxy_admits_its_destinations_and_a_grant(self):
+        instance = self.instance
+        self.assertEqual(instance.rules, {('allowed.test', 443): None, ('local.test', 8443): ['127.0.0.1'],
+                                          ('granted.test', 443): None, ('local.test', 443): None})
+        # A grant for a profile destination stays a provider tunnel; grant-only ones name their grant.
+        self.assertEqual(instance.grants, {('granted.test', 443): GRANT['id'], ('local.test', 443): '33334444'})
+        self.assertEqual(self.profile['destinations'][1], self.LOCAL)
+        self.assertTrue(instance.provider)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        instance.audit = proxy.Traffic(directory.name, 'synthetic-session')
+        await self.accepted(records(message()))
+        stream = await self.channel.open(b'granted.test:443')
+        payload = records(message(sni(b'granted.test')))
+        await stream.send(payload)
+        result = bytearray()
+        while len(result) < len(payload):
+            result.extend(await asyncio.wait_for(stream.read(), 2))
+        await stream.close()
+        with self.assertRaises(mux.StreamClosed):
+            stream = await self.channel.open(b'example.com:443')
+            await asyncio.wait_for(stream.read(), 2)
+        for _ in range(100):
+            entries = [json.loads(line) for line in instance.audit.path.read_text().splitlines()]
+            if len(entries) >= 5:
+                break
+            await asyncio.sleep(.02)
+        self.assertEqual({(entry['host'], entry['id']) for entry in entries if entry['outcome'] != 'denied'},
+                         {('allowed.test', ''), ('granted.test', GRANT['id'])})
+        self.assertEqual([(entry['host'], entry['reason']) for entry in entries if entry['outcome'] == 'denied'],
+                         [('example.com', 'policy-denied')])

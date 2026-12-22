@@ -25,8 +25,9 @@ Commands:
                       nothing, creates no library and starts no container;
                       exits non-zero naming every problem
   list                show the installed toolchains
-  remove <name>       remove a toolchain, including its image layers; its
-                      state data stays on the host
+  remove <name>       remove a toolchain, including its image layers, which
+                      waits until every session that reads them is closed;
+                      its state data stays on the host
   verify [<name>]     re-check one or all toolchains against the current image;
                       a failed toolchain loses its default PATH entries
   restore [<name>]    rebuild missing toolchains from the recipe snapshots saved

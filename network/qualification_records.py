@@ -20,6 +20,9 @@ CHECKS = ('ip4', 'ip6', 'dns-udp', 'unix-existing-late', 'pairs-files-descendant
           'alternate-syscalls', 'both-state-modes', 'container-hardening')
 PROVIDER_CHECKS = ('proxy-policy', 'proxy-budgets', 'tls-match', 'tls-mismatch-zero-bytes', 'proxy-loss')
 MIRROR_CHECKS = ('mirror-positive-read', 'mirror-write-and-route-denial', 'mirror-credential-stripping', 'mirror-peer-loss')
+# Mirror qualification also exercises the CONNECT frontend (design D5 of add-acl-tunnel-grants):
+# a denied authority, then a fixture tunnel with matching and mismatched server names.
+MIRROR_CONNECT_CHECKS = ('proxy-policy', 'tls-match', 'tls-mismatch-zero-bytes')
 # The session container engine's containment, when the installation has an engine.
 ENGINE_CHECKS = ('session-engine',)
 ENGINE_SECCOMP = 'launcher/engine/seccomp.json'
@@ -73,7 +76,8 @@ class MissingReport(PolicyError):
 
 
 def expected_checks(provider, engine=False, *, mirror=False):
-    return list(CHECKS + (PROVIDER_CHECKS if provider else ()) + (MIRROR_CHECKS if provider or mirror else ())
+    return list(CHECKS + (PROVIDER_CHECKS if provider else MIRROR_CONNECT_CHECKS if mirror else ())
+                + (MIRROR_CHECKS if provider or mirror else ())
                 + (ENGINE_CHECKS if engine else ()))
 
 

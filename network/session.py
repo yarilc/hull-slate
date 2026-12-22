@@ -354,6 +354,10 @@ def start(args):
                 'upstreams': [{'id': 'repo', 'ecosystem': 'rpm', 'base_url': 'https://qualification.invalid:8443/rpm/'}],
             }
             args.ca_bundle = str(qualification.parent / 'cert.pem')
+            if args.mode == 'mirror':
+                # The gate's isolated CONNECT fixture destination, read only by the
+                # qualification proxy; a production mirror session accepts no policy file.
+                trusted_path(qualification.parent / 'connect.json', args.writable)
         if args.mode == 'mirror' or mirror_probe:
             with (session / 'mirror.json').open('x') as handle:
                 json.dump({'schema': 1, 'profiles': profiles}, handle)
@@ -485,21 +489,27 @@ def start(args):
     print(policy_identity)
 
 
-def acl_routes(path):
-    """The session's ACL routes as 'host port prefix' lines, from the launch snapshot."""
+def acl_client_lists(path):
+    """The session's read ACL routes ('host port prefix' lines) and tunnel-granted hosts, from the snapshot."""
     if not path.is_file():
-        return ''
+        return '', ''
     with path.open('rb') as handle:
         data = handle.read(mirror_policy.MAX_ACL_SNAPSHOT + 1)
-    acls = mirror_policy.acl_snapshot(mirror_policy.decode(data, mirror_policy.MAX_ACL_SNAPSHOT))['acls']
-    return ''.join(f"{route['host']} {route['port']} {route['prefix']}\n"
-                   for entry in acls for route in entry['routes'])
+    snapshot = mirror_policy.acl_snapshot(mirror_policy.decode(data, mirror_policy.MAX_ACL_SNAPSHOT))
+    routes = ''.join(f"{route['host']} {route['port']} {route['prefix']}\n"
+                     for entry in snapshot['acls'] for route in entry['routes'])
+    return routes, ''.join(entry['host'] + '\n' for entry in snapshot['tunnels'])
 
 
 def client_files(directory, network, snapshot):
-    """Stage the read-only route list and the hull-fetch helper (project-egress-acl)."""
-    (directory / 'acl-routes').write_text(acl_routes(snapshot))
-    (directory / 'acl-routes').chmod(0o400)
+    """Stage the read-only route and tunnel lists and the hull-fetch helper (project-egress-acl).
+
+    The lists only shape hull-fetch's messages; the trusted proxy enforces every request.
+    """
+    routes, tunnels = acl_client_lists(snapshot)
+    for name, text in (('acl-routes', routes), ('acl-tunnels', tunnels)):
+        (directory / name).write_text(text)
+        (directory / name).chmod(0o400)
     (directory / 'hull-fetch').write_bytes(trusted_path(network / 'hull-fetch').read_bytes())
     (directory / 'hull-fetch').chmod(0o500)
 
@@ -541,15 +551,16 @@ def agent_args(args):
         options += ['--volume', f'{args.session}/transport:{TRANSPORT}:ro']
         options += release(*((network / name, f'{EGRESS}/{name}', 0o400)
                              for name in ('relay.py', 'mux.py', 'revisions.py')))
+        # Every mirror-enabled session runs the CONNECT frontend (design D3 of
+        # add-acl-tunnel-grants): in mirror mode the proxy denies and records any
+        # destination outside the project's tunnel grants. The loopback bypass
+        # keeps the mirror routes and hull-fetch on the local endpoint.
+        for variable in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
+            options += ['--env', f'{variable}={PROXY_URL}']
+        options += ['--env', 'NO_PROXY=' + LOCAL, '--env', 'no_proxy=' + LOCAL]
         switch = []
-        if args.mode == 'mirror':
-            switch = ['--mirror-only']
-        else:
-            for variable in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
-                options += ['--env', f'{variable}={PROXY_URL}']
-            options += ['--env', 'NO_PROXY=' + LOCAL, '--env', 'no_proxy=' + LOCAL]
-            if (Path(args.session) / 'mirror.json').is_file():
-                switch = ['--mirror-with-provider']
+        if args.mode == 'mirror' or (Path(args.session) / 'mirror.json').is_file():
+            switch = ['--mirror-with-provider']
         if switch:
             path = Path(args.session) / 'mirror.json'
             limit = mirror_policy.MAX_PROFILE * mirror_policy.MAX_NAMES

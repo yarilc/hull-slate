@@ -17,7 +17,7 @@ P=$AGENT_ENV_PREFIX
 for core_suffix in NETWORK NETWORK_PROFILE NETWORK_POLICY NETWORK_RUNTIME_DIR EGRESS_IMAGE IMAGE \
     STATE_DIR PODMAN TRUST_HOST_CA CA_BUNDLE MAINTENANCE QUALIFICATION_INPUT \
     MEMORY_LIMIT CPU_LIMIT PIDS_LIMIT RUN_TIMEOUT TOOLCHAINS TOOLCHAINS_DIR ENV_VARS READONLY_STATE \
-    AGENTS_DIR ALLOW_UNSAFE_WORKSPACE ENGINE_IMAGE; do
+    AGENTS_DIR ALLOW_UNSAFE_WORKSPACE ENGINE ENGINE_IMAGE; do
     core_name=${P}_$core_suffix
     if [[ -v $core_name ]]; then
         printf -v "cfg_$core_suffix" '%s' "${!core_name}"
@@ -258,10 +258,13 @@ core_settings() {
         esac
     }
     toolchains_enabled=$(boolean "${P}_TOOLCHAINS" "${cfg_TOOLCHAINS:-1}")
+    # Every session gets a private container engine unless the operator turns
+    # it off for the launch (session-container-engine).
+    engine_enabled=$(boolean "${P}_ENGINE" "${cfg_ENGINE:-1}")
     # Host Podman delegation was removed (session-container-engine): a leftover
     # exact opt-in stops every launch instead of silently starting without it.
     [[ "${cfg_PODMAN:-}" != 1 ]] \
-        || die "${P}_PODMAN=1: host Podman delegation was removed; add the images your tests need with --hull-toolchain add, so that sessions get their own container engine (see docs/toolchains.md), then unset ${P}_PODMAN"
+        || die "${P}_PODMAN=1: host Podman delegation was removed; every session already has its own container engine (see docs/toolchains.md), and the images your tests need are added with --hull-toolchain add; unset ${P}_PODMAN"
     trust_host_ca=$(boolean "${P}_TRUST_HOST_CA" "${cfg_TRUST_HOST_CA:-}")
     [[ -z "${cfg_STATE_DIR:-}" || -z "${cfg_CONFIG_DIR:-}" ]] \
         || die "${P}_STATE_DIR conflicts with $AGENT_CONFIG_DIR_ENV; unset $AGENT_CONFIG_DIR_ENV to isolate state"
@@ -1926,7 +1929,7 @@ core_session_environment() {
     for name in "${AGENT_UNSET_ENV[@]}" CONTAINER_CONNECTION; do
         container_args+=(--unsetenv "$name")
     done
-    if [[ -n "$engine_store" ]]; then
+    if ((engine_enabled)); then
         container_args+=(--env "CONTAINER_HOST=tcp://127.0.0.1:2375" --env "DOCKER_HOST=tcp://127.0.0.1:2375")
     else
         container_args+=(--unsetenv CONTAINER_HOST --unsetenv DOCKER_HOST)
@@ -1972,6 +1975,8 @@ core_mounts_image() {
         done
         # On an SELinux engine a library created by this launch is labeled first.
         ((container_labels == 0)) || toolchain_avoid+=(--selinux)
+        # A session without an engine neither checks nor initializes the image store.
+        ((engine_enabled)) || toolchain_avoid+=(--no-engine)
         toolchain_output=$(python3 -I "$script_dir/setup/toolchains.py" launch-env "${toolchain_avoid[@]}") \
             || die "toolchain library check failed; set ${P}_TOOLCHAINS=0 to start without it"
         while IFS=$'\t' read -r toolchain_kind toolchain_first toolchain_second toolchain_third toolchain_fourth; do
@@ -1993,17 +1998,23 @@ core_mounts_image() {
         require_container_label "$toolchain_library" 'toolchain library' ", or set ${P}_TOOLCHAINS=0"
     fi
     core_toolchain_state
-    # A library with images gives the session a private container engine
-    # (session-container-engine); its image is named after the agent image.
+    # Every session gets a private container engine (session-container-engine)
+    # unless ${P}_ENGINE turns it off; a qualification probe never gets one. Its
+    # image is named after the agent image. It mounts the library's image store
+    # only when the library is mounted and its store is in the current format.
     engine_image_name=''
     engine_mounts=()
-    if [[ -n "$engine_store" ]]; then
-        [[ "$engine_store" == "$toolchain_library/.images" ]] || die 'unexpected image store from the toolchain library'
+    ((qualification_probe == 0)) || engine_enabled=0
+    if ((engine_enabled)); then
         engine_image_name=${cfg_ENGINE_IMAGE:-$AGENT_IMAGE-engine:latest}
         engine image exists "$engine_image_name" \
-            || die "the container engine image $engine_image_name is missing; rerun --hull-setup to prepare it, or set ${P}_TOOLCHAINS=0"
+            || die "the container engine image $engine_image_name is missing; rerun --hull-setup to prepare it, or set ${P}_ENGINE=0 to start the session without a container engine"
         core_require_native_image "$engine_image_name"
         engine_mounts=(--mount "$workspace_mount")
+        if [[ -n "$engine_store" ]]; then
+            [[ "$engine_store" == "$toolchain_library/.images" ]] || die 'unexpected image store from the toolchain library'
+            engine_mounts+=(--store "$engine_store")
+        fi
     fi
 
     # Restricted sessions use the shared helper; this wrapper keeps only the
@@ -2456,6 +2467,19 @@ created_command_starts() {
     done
 }
 
+# Centiseconds since an earlier reading, on a monotonic clock: WSL2 steps the
+# wall clock to resynchronise with the host, which moves EPOCHREALTIME and
+# SECONDS by seconds at a time, and whole-second SECONDS would also report a
+# short failing session crossing a second boundary as a reached limit.
+# /proc/uptime counts centiseconds since boot.
+elapsed_centiseconds() {
+    local now=''
+    read -r now _ 2>/dev/null </proc/uptime || now=''
+    now=${now//[!0-9]/}
+    [[ -n "$now" ]] || now=$((SECONDS * 100))
+    printf '%s' "$((10#$now - ${1:-0}))"
+}
+
 # Remove the engines, of any wrapper, whose launcher no longer runs: an
 # interrupted launch could not remove its own (session-owned engine storage).
 engine_reconcile() {
@@ -2509,24 +2533,32 @@ warn_engine_budget() {
         "$AGENT_NAME" "$1" "$2" "$3" "$4" >&2
 }
 
+# An engine failure names the way to start without one (always-start-session-engine, design D5).
+engine_die() {
+    die "$*; $(engine_opt_out)"
+}
+engine_opt_out() {
+    printf 'set %s_ENGINE=0 to start the session without a container engine' "$P"
+}
+
 # The session's private container engine (session-container-engine). It is
 # created first with the session's network options, and the session joins its
 # network namespace (design D1). Shutdown removes it with its storage.
 core_engine_start() {
-    local seccomp="$script_dir/launcher/engine/seccomp.json" default_profile index ready='' attempt owner
+    local seccomp="$script_dir/launcher/engine/seccomp.json" default_profile index ready='' attempt owner started
     local engine_limit engine_soft engine_hard engine_cgroup network_args=() engine_args=() engine_command=()
-    local derived_cpu=$((cpu_nano - 2000000000)) derived_memory=$((memory_bytes - (2 << 30)))
+    local derived_memory=$((memory_bytes - (2 << 30)))
     local derived_pids=$((pids_limit * 9 / 10)) engine_budget_args=()
-    local engine_cpu=$derived_cpu engine_memory=$derived_memory engine_pids=$derived_pids
+    local engine_cpu=$cpu_nano engine_memory=$derived_memory engine_pids=$derived_pids
     engine_reconcile
     if [[ ! -f "$seccomp" ]]; then
         # A checkout has no prepared profile: derive one from the engine host's default.
         capture_response default_profile engine info --format '{{.Host.Security.SECCOMPProfilePath}}' \
-            || die 'cannot query the default seccomp profile of the Podman engine'
-        single_record default_profile 'unverifiable default seccomp profile path from the Podman engine'
+            || engine_die 'cannot query the default seccomp profile of the Podman engine'
+        single_record default_profile "unverifiable default seccomp profile path from the Podman engine; $(engine_opt_out)"
         seccomp=$session_dir/engine-seccomp.json
         python3 -I "$script_dir/setup/engine.py" seccomp "$default_profile" "$seccomp" >/dev/null \
-            || die 'cannot derive the container engine seccomp profile'
+            || engine_die 'cannot derive the container engine seccomp profile'
     fi
     for index in "${!container_args[@]}"; do
         if [[ "${container_args[$index]}" == --network=* ]]; then
@@ -2535,17 +2567,13 @@ core_engine_start() {
         fi
     done
     container_args=("${container_args[@]}")
-    owner=$(launcher_identity "$$") || die 'cannot identify this launcher for its container engine'
+    owner=$(launcher_identity "$$") || engine_die 'cannot identify this launcher for its container engine'
     engine_name=$prefix-engine-$session_token
     python3 -I "$script_dir/setup/engine.py" options --name "$engine_name" --seccomp "$seccomp" \
-        --store "$engine_store" "${engine_mounts[@]}" --label "$ownership_label=$session_token" \
-        --label "hull-engine.owner=$owner" >"$session_dir/engine.args" || die 'invalid container engine options'
+        "${engine_mounts[@]}" --label "$ownership_label=$session_token" \
+        --label "hull-engine.owner=$owner" >"$session_dir/engine.args" || engine_die 'invalid container engine options'
     mapfile -d '' -t engine_args <"$session_dir/engine.args"
-    ((${#engine_args[@]})) || die 'invalid container engine options'
-    if ((engine_cpu < 1000000000)); then
-        engine_cpu=$((cpu_nano < 1000000000 ? cpu_nano : 1000000000))
-        warn_engine_budget CPU "$cpu_text" "$(format_cpu_budget "$derived_cpu")" "$(format_cpu_budget "$engine_cpu")"
-    fi
+    ((${#engine_args[@]})) || engine_die 'invalid container engine options'
     if ((engine_memory < (512 << 20))); then
         engine_memory=$((memory_bytes < (512 << 20) ? memory_bytes : (512 << 20)))
         warn_engine_budget memory "$memory_bytes bytes" "$derived_memory bytes" "$engine_memory bytes"
@@ -2563,47 +2591,52 @@ core_engine_start() {
     engine_command=(/usr/local/bin/hull-engine-start 2375)
     [[ "$process_budget" != rlimit ]] || engine_command+=("$engine_pids")
     engine_id=$(podman run --detach "${engine_args[@]}" "${network_args[@]}" "${engine_budget_args[@]}" \
-        "$engine_image_name" "${engine_command[@]:1}" </dev/null) || die "cannot start the container engine $engine_name"
-    [[ "$engine_id" =~ ^[a-f0-9]{64}$ ]] || die 'invalid container engine ID returned by Podman'
+        "$engine_image_name" "${engine_command[@]:1}" </dev/null) || engine_die "cannot start the container engine $engine_name"
+    [[ "$engine_id" =~ ^[a-f0-9]{64}$ ]] || engine_die 'invalid container engine ID returned by Podman'
     budgets_applied "$engine_id" 'container engine' "$engine_memory" "$engine_cpu" "$engine_pids" "${engine_command[@]}" \
-        || die "container engine resource budgets were not applied as expected; engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; agent not started"
+        || engine_die "container engine resource budgets were not applied as expected; engine reports controllers $cgroup_controllers with the $cgroup_manager cgroup manager; agent not started"
     printf '%s: container engine %s: selected budgets are %s CPUs, %s bytes of memory and %s tasks\n' \
         "$AGENT_NAME" "$engine_name" "$engine_cpu_text" "$engine_memory" "$engine_pids" >&2
-    for ((attempt = 0; attempt < 30; attempt++)); do
+    # Every session waits for its engine, so readiness is polled every quarter
+    # second, within 30 seconds counted both in sleeps and on the monotonic
+    # clock (always-start-session-engine, design D6).
+    started=$(elapsed_centiseconds)
+    for ((attempt = 0; attempt < 120; attempt++)); do
         # Commands in the engine run as its user, never as its startup root.
         ready=$(engine exec --user podman "$engine_id" podman --remote --url tcp://127.0.0.1:2375 info \
             --format '{{.Host.Security.Rootless}}' 2>/dev/null) && [[ "$ready" == true ]] && break
         ready=''
-        sleep 1
+        ((attempt < 119 && $(elapsed_centiseconds "$started") < 3000)) || break
+        sleep 0.25
     done
-    [[ "$ready" == true ]] || die "the container engine $engine_name did not answer as a rootless engine within 30 seconds; agent not started"
+    [[ "$ready" == true ]] || engine_die "the container engine $engine_name did not answer as a rootless engine within 30 seconds; agent not started"
     # The engine's cgroup delegation (support-nested-systemd-containers): a
     # delegated engine is silent, an ineligible one is announced with its reason,
     # and any other state stops the launch.
     capture_response engine_cgroup engine exec --user podman "$engine_id" /usr/local/bin/hull-engine-cgroup \
-        || die "cannot read the cgroup delegation state of the container engine $engine_name; agent not started"
-    single_record engine_cgroup "invalid cgroup delegation state from the container engine $engine_name; agent not started"
+        || engine_die "cannot read the cgroup delegation state of the container engine $engine_name; agent not started"
+    single_record engine_cgroup "invalid cgroup delegation state from the container engine $engine_name; agent not started; $(engine_opt_out)"
     # shellcheck disable=SC2154 # set by capture_response
     case $engine_cgroup in
         delegated) ;;
         'ineligible: '*)
             [[ "${engine_cgroup#ineligible: }" =~ ^[[:print:]]{1,200}$ ]] \
-                || die "invalid cgroup delegation state from the container engine $engine_name; agent not started"
+                || engine_die "invalid cgroup delegation state from the container engine $engine_name; agent not started"
             printf '%s: container engine %s: systemd containers and explicit limits for nested containers are unavailable: %s\n' \
                 "$AGENT_NAME" "$engine_name" "${engine_cgroup#ineligible: }" >&2
             ;;
-        *) die "the container engine $engine_name reports an unexpected cgroup delegation state; agent not started" ;;
+        *) engine_die "the container engine $engine_name reports an unexpected cgroup delegation state; agent not started" ;;
     esac
     if [[ "$process_budget" == rlimit ]]; then
         # The startup program is PID 1 and keeps the limit through its exec calls.
         # A process started with exec gets the engine-applied limits instead, so
         # only PID 1's reading is evidence.
         capture_response engine_limit engine exec --user podman "$engine_id" grep '^Max processes ' /proc/1/limits \
-            || die "cannot read the process rlimit of the container engine $engine_name; agent not started"
+            || engine_die "cannot read the process rlimit of the container engine $engine_name; agent not started"
         # shellcheck disable=SC2154 # set by capture_response
         read -r _ _ engine_soft engine_hard _ <<<"${engine_limit%$'\n'}"
         [[ "${engine_soft:-}" == "$engine_pids" && "${engine_hard:-}" == "$engine_pids" ]] \
-            || die "the container engine $engine_name does not run with the process rlimit fallback (soft and hard $engine_pids); agent not started"
+            || engine_die "the container engine $engine_name does not run with the process rlimit fallback (soft and hard $engine_pids); agent not started"
     fi
     : >"$session_dir/hosts"
     container_args+=(--network "container:$engine_id" --volume "$session_dir/hosts:/etc/hosts:ro")
@@ -2659,7 +2692,7 @@ core_create_start() {
                 || die "cannot prepare CA mountpoint in $scratch_dir/home"
         fi
         container_args+=(--volume "$staged_ca_bundle:$AGENT_HOME/ca/bundle.pem:ro")
-        [[ -z "$engine_store" ]] || engine_mounts+=(--ca-bundle "$staged_ca_bundle")
+        ((engine_enabled == 0)) || engine_mounts+=(--ca-bundle "$staged_ca_bundle")
     fi
     printf '%s: network mode=%s\n' "$AGENT_NAME" "$network_mode" >&2
     if [[ "$network_mode" == offline ]] && ((qualification_probe == 0)); then
@@ -2673,7 +2706,7 @@ core_create_start() {
         if [[ ${managed_qualification:-} == 1 && ${managed_qualification@a} == r ]]; then
             qualification_check=(bootstrap)
         fi
-        [[ -z "$engine_store" ]] || qualification_check+=(--engine)
+        ((engine_enabled == 0)) || qualification_check+=(--engine)
         env "${P}_IMAGE=$image" python3 -I "$script_dir/network/qualify.py" "${qualification_check[@]}" </dev/null &
         qualification_check_pid=$!
         if wait "$qualification_check_pid"; then
@@ -2734,20 +2767,9 @@ core_create_start() {
         args=("${restricted[@]:$((1 + restricted[0]))}")
     fi
     core_process_step
-    [[ -z "$engine_store" ]] || core_engine_start
+    ((engine_enabled == 0)) || core_engine_start
     # Measure the session from just before the container is created, so the
-    # engine's lifetime limit cannot have started earlier, with a monotonic clock:
-    # WSL2 steps the wall clock to resynchronise with the host, which moves
-    # EPOCHREALTIME and SECONDS by seconds at a time, and whole-second SECONDS would
-    # also report a short failing session crossing a second boundary as a reached
-    # limit. /proc/uptime counts centiseconds since boot.
-    elapsed_centiseconds() {
-        local now=''
-        read -r now _ 2>/dev/null </proc/uptime || now=''
-        now=${now//[!0-9]/}
-        [[ -n "$now" ]] || now=$((SECONDS * 100))
-        printf '%s' "$((10#$now - ${1:-0}))"
-    }
+    # engine's lifetime limit cannot have started earlier.
     started_at=$(elapsed_centiseconds)
     # released: the current name already had its one extra create after the
     # engine reported it absent behind a failed create.

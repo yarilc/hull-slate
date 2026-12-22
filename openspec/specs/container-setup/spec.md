@@ -771,3 +771,15 @@ When the store marker reads `true` and an installed toolchain lists an image, se
 - **GIVEN** a macOS or Windows installation whose store marker reads `true` and whose library lists `al2023-systemd` with a local image and `rocky9-systemd` with a digest-pinned image
 - **WHEN** the operator runs setup
 - **THEN** the message names `al2023-systemd` as a toolchain the restore cannot bring back, with the step to build its image again in the new machine and add the recipe that build writes, and does not name `rocky9-systemd` that way
+
+### Requirement: State mode explanation names the shared directories
+Before advanced setup asks for the state mode, it SHALL explain that shared state exposes the selected host configuration and each directory in the profile's `native.shared_dirs`, named in profile order. When the profile declares no shared directory, the explanation SHALL say that no other directory is shared. It SHALL also explain that isolated state starts a fresh private home and copies nothing.
+
+#### Scenario: Profile with shared directories
+- **WHEN** advanced setup reaches the state question for a profile that declares `.local/share/opencode` and `.local/state/opencode` in `native.shared_dirs`
+- **THEN** the explanation names `.local/share/opencode, .local/state/opencode` as the shared directories
+
+#### Scenario: Profile without shared directories
+- **WHEN** advanced setup reaches the state question for a profile whose `native.shared_dirs` is empty
+- **THEN** the explanation says that shared state exposes no other directory
+- **AND** it names no directory

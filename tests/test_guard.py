@@ -21,15 +21,26 @@ from guard_terminal_probe import terminal_skip_reason
 ENABLED = os.environ.get('HULL_GUARD_TESTS') == '1'
 # The observer's program: the descriptors of the container's PID 1, the guard.
 OBSERVER = 'import json, os; print(json.dumps(sorted(os.listdir("/proc/1/fd"))))'
-# Application side: the guard is non-dumpable, so its descriptors and memory are refused.
-GUARD_DENIALS = ('import errno, os\n'
-                 'for path, action in (("/proc/1/fd", os.listdir), ("/proc/1/mem", lambda path: open(path, "rb"))):\n'
-                 '    try:\n'
-                 '        action(path)\n'
-                 '    except PermissionError as error:\n'
-                 '        assert error.errno == errno.EACCES, (path, error)\n'
-                 '    else:\n'
-                 '        raise AssertionError(path + " is readable from the application")\n')
+# Application side: descriptors and memory of a non-dumpable process are refused.
+PROC_DENIALS = '''\
+import errno, os
+
+def assert_proc_denials(pid):
+    proc = f"/proc/{pid}"
+    for path, action in ((proc + "/fd", os.listdir), (proc + "/mem", lambda path: open(path, "rb"))):
+        try:
+            action(path)
+        except PermissionError as error:
+            assert error.errno == errno.EACCES, (path, error)
+        else:
+            raise AssertionError(path + " is readable from the application")
+'''
+
+
+def run_observer(name, script, *arguments):
+    return subprocess.run(['podman', 'exec', '--privileged', '--user', '0', name,
+                           '/usr/bin/python3', '-I', '-c', script, *arguments],
+                          capture_output=True, text=True, timeout=20)
 
 
 def guard_descriptors(name, timeout=5, interval=0.1):
@@ -45,9 +56,7 @@ def guard_descriptors(name, timeout=5, interval=0.1):
     import time
     deadline = time.monotonic() + timeout
     while True:
-        result = subprocess.run(['podman', 'exec', '--privileged', '--user', '0', name,
-                                 '/usr/bin/python3', '-I', '-c', OBSERVER],
-                                capture_output=True, text=True, timeout=20)
+        result = run_observer(name, OBSERVER)
         try:
             listing = json.loads(result.stdout) if result.returncode == 0 else None
         except ValueError:
@@ -359,21 +368,24 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 37, result.stderr)
         self.assertLess(time.monotonic() - started, 20)
 
-    def observed_container(self, script, mode='offline', extra=()):
-        # The script prints 'ready' and waits for one line on standard input; meanwhile
-        # an observer outside the guard's confinement reads its descriptors.
+    def observed_container(self, script, mode='offline', extra=(), *, program=None, observe=None):
+        # The script prints 'ready' (optionally with arguments) and waits for one line.
+        # Meanwhile, the observer reads the waiting guard's descriptors.
         name = 'guard-observed-' + os.urandom(6).hex()
-        process = subprocess.Popen(self.production_command(script, mode, ('--name', name, *extra)),
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        command = self.production_command(script, mode, ('--name', name, *extra), program)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         try:
             ready = process.stdout.readline()
-            if ready.strip() != 'ready':
+            words = ready.split()
+            if not words or words[0] != 'ready':
                 process.stdin.close()
                 process.wait(timeout=60)
                 self.fail('application not ready: ' + ready + process.stdout.read() + process.stderr.read())
             descriptors, observer_error = guard_descriptors(name)
             self.assertEqual(descriptors, ['2'], 'waiting guard descriptors; observer: ' + observer_error)
+            if observe is not None:
+                observe(name, words[1:])
             process.stdin.write('observed\n')
             process.stdin.close()
             process.wait(timeout=60)
@@ -389,7 +401,8 @@ class GuardTests(unittest.TestCase):
     def test_waiting_guard_is_confined_and_keeps_only_standard_error(self):
         # The guard is non-dumpable: the application sees the denials, and the
         # observer reads the guard's descriptors (guard_descriptors).
-        script = (GUARD_DENIALS + 'import sys\n'
+        script = (PROC_DENIALS + 'assert_proc_denials(1)\n'
+                  'import sys\n'
                   'def status(pid):\n'
                   '    fields = dict(line.split(":\\t", 1) for line in open("/proc/%s/status" % pid).read().splitlines() if ":\\t" in line)\n'
                   '    return fields["NoNewPrivs"], fields["Seccomp"], fields["Seccomp_filters"]\n'
@@ -527,8 +540,7 @@ class GuardTests(unittest.TestCase):
                 self.assertIn('nested private IPC mount validation', result.stderr)
                 self.assertFalse(self.marker.exists())
 
-    def test_real_provider_preconnect_and_descriptor_contract(self):
-        import threading
+    def provider_listener(self):
         endpoint = self.fixture / 'run/hull-egress/proxy.sock'
         endpoint.parent.chmod(0o700)
         listener = socket.socket(socket.AF_UNIX)
@@ -540,12 +552,17 @@ class GuardTests(unittest.TestCase):
             os.close(directory)
         endpoint.chmod(0o700)
         listener.listen(4)
-        # The timeouts cover the observer step between the guard's connection and the exchange.
         listener.settimeout(20)
+        return endpoint.parent, listener
+
+    def test_real_provider_preconnect_and_descriptor_contract(self):
+        import threading
+        transport, listener = self.provider_listener()
         received = []
         def peer():
             connection, _ = listener.accept()
             with connection:
+                # This exchange follows the observer step.
                 connection.settimeout(20)
                 received.append(connection.recv(32))
                 connection.sendall(b'policy-channel-only')
@@ -553,7 +570,8 @@ class GuardTests(unittest.TestCase):
         worker.start()
         # The waiting guard keeps only standard error: fd 3 belongs to the application,
         # which uses it only after the observer has read the guard's descriptors.
-        script = (GUARD_DENIALS + 'import socket, sys\n'
+        script = (PROC_DENIALS + 'assert_proc_denials(1)\n'
+                  'import socket, sys\n'
                   'print("ready", flush=True)\n'
                   'sys.stdin.readline()\n'
                   's = socket.socket(fileno=3)\n'
@@ -562,11 +580,93 @@ class GuardTests(unittest.TestCase):
                   'assert s.recv(32) == b"policy-channel-only"\n'
                   'print("provider-channel-ok")\n')
         code, output, error = self.observed_container(script, mode='provider', extra=(
-            '--volume', f'{endpoint.parent}:/run/hull-egress:ro'))
+            '--volume', f'{transport}:/run/hull-egress:ro'))
         worker.join(25)
         self.assertEqual(code, 0, output + error)
         self.assertIn('provider-channel-ok', output)
         self.assertEqual(received, [b'approved-channel'])
+
+    def test_relay_is_non_dumpable_and_not_a_child_of_the_application(self):
+        import threading
+        from mux import MAGIC
+        from session import EGRESS, RELAY
+
+        transport, listener = self.provider_listener()
+        handshake = []
+        peer_errors = []
+
+        def peer():
+            try:
+                connection, _ = listener.accept()
+                with connection, connection.makefile('rb') as incoming:
+                    connection.settimeout(60)
+                    handshake.append(incoming.read(len(MAGIC)) == MAGIC)
+                    connection.sendall(MAGIC)
+                    while incoming.read(4096):
+                        pass
+            except OSError as error:
+                peer_errors.append(error)
+
+        def observe_relay(name, arguments):
+            self.assertEqual(len(arguments), 1, arguments)
+            relay_pid = str(int(arguments[0]))
+            script = 'import os, sys; print(os.readlink(f"/proc/{sys.argv[1]}/fd/3"))'
+            result = run_observer(name, script, relay_pid)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith('socket:'), result.stdout + result.stderr)
+
+        script = PROC_DENIALS + '''\
+try:
+    os.fstat(3)
+except OSError as error:
+    assert error.errno == errno.EBADF, error
+else:
+    raise AssertionError("the application inherited descriptor 3")
+
+from pathlib import Path
+import sys
+
+def status(pid):
+    lines = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return dict(line.split(":\\t", 1) for line in lines if ":\\t" in line)
+
+relay_path = os.fsencode(sys.argv[1])
+workers = []
+for process in Path("/proc").iterdir():
+    if not process.name.isdecimal() or int(process.name) in (1, os.getpid()):
+        continue
+    try:
+        command = (process / "cmdline").read_bytes().split(b"\\0")
+    except FileNotFoundError:
+        continue
+    if command[2:3] == [relay_path]:
+        workers.append(process.name)
+assert len(workers) == 1, workers
+relay_pid, = workers
+relay_status = status(relay_pid)
+assert relay_status["PPid"] == "1", relay_status["PPid"]
+assert relay_status["Uid"] == status("self")["Uid"], relay_status["Uid"]
+assert_proc_denials(relay_pid)
+print("ready", relay_pid, flush=True)
+assert sys.stdin.readline(), "observer did not respond"
+print("relay-protected")
+'''
+        extra = ['--volume', f'{transport}:/run/hull-egress:ro']
+        for module in ('relay.py', 'mux.py', 'revisions.py'):
+            extra.extend(('--volume', f'{ROOT / "network" / module}:{EGRESS}/{module}:ro'))
+        program = [*RELAY, '/usr/bin/python3', '-I', '-c', script, RELAY[2]]
+        worker = threading.Thread(target=peer, daemon=True)
+        worker.start()
+        try:
+            code, output, error = self.observed_container(None, mode='provider', extra=extra,
+                                                          program=program, observe=observe_relay)
+        finally:
+            worker.join(25)
+        self.assertEqual(code, 0, output + error)
+        self.assertIn('relay-protected', output)
+        self.assertFalse(worker.is_alive(), 'provider peer did not receive end of file')
+        self.assertFalse(peer_errors, peer_errors)
+        self.assertEqual(handshake, [True], 'invalid or missing relay handshake')
 
     def test_guarded_multiplex_proxy_tls_streaming_and_websocket(self):
         self.guarded_multiplex()

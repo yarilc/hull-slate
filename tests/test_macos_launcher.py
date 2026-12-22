@@ -248,8 +248,10 @@ class MacOSLauncherTests(unittest.TestCase):
         home, _, _ = self.mac_home()
         project = self.base / 'shared project' / 'repo'
         for args in (('--hull-mirror', 'list'), ('--hull-toolchain', 'check', str(home / 'recipes/state.json')), ('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
+                     ('--hull-acl', 'add', '--tunnel', 'github.com'),
                      ('--hull-acl', 'remove', '4985b2a3'), ('--hull-netlog', '--follow'),
-                     ('--hull-netlog', '--session', '2', '--json'), ('--hull-cache', 'list', '--json'),
+                     ('--hull-netlog', '--session', '2', '--json'), ('--hull-netlog', '--denied', '--json'),
+                     ('--hull-cache', 'list', '--json'),
                      ('--hull-cache', 'prune', '--project', '--dry-run')):
             with self.subTest(args=args):
                 status, payloads, _, _ = self.mac_main(home, args=args, cwd=project)
@@ -1158,6 +1160,13 @@ class MacOSMachineTests(unittest.TestCase):
         self.assertEqual(forwarded.get('FIXTURE_CUSTOM_CONFIG'), '{"permission":{"bash":"deny"}}')
         self.assertNotIn('UNLISTED_VAR', forwarded)
         self.assertNotIn('SHELLOPTS', forwarded)
+
+    def test_host_overrides_forward_the_engine_opt_out_unchanged(self):
+        # always-start-session-engine: the macOS entry forwards <P>_ENGINE=0 to the guest launcher.
+        for value in ('0', 'false', 'no'):
+            with self.subTest(value=value):
+                forwarded = entry.host_overrides({PROFILE.env('ENGINE'): value, PROFILE.env('TOOLCHAINS'): '0'})
+                self.assertEqual(forwarded, {PROFILE.env('ENGINE'): value, PROFILE.env('TOOLCHAINS'): '0'})
 
     def test_version_without_machine_or_darwin_check(self):
         out = io.StringIO()

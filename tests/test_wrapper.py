@@ -98,8 +98,10 @@ class WrapperTests(unittest.TestCase):
         self.home = self.base / 'host-home'
         self.home.mkdir()
         self.library = self.home / '.local/share/hull-toolchains'
+        # The shared launcher tests cover the session container engine; these
+        # checks start without it (always-start-session-engine, design D8).
         self.env = {'PATH': str(self.bin) + ':' + os.environ['PATH'], 'HOME': str(self.home),
-                    'HULL_SLATE_NETWORK': 'unrestricted', 'HULL_SLATE_MAINTENANCE': '1',
+                    'HULL_SLATE_NETWORK': 'unrestricted', 'HULL_SLATE_MAINTENANCE': '1', 'HULL_SLATE_ENGINE': '0',
                     'FAKE_LABEL_HASH': LABEL_HASH, 'FAKE_LOG': str(self.log)}
         fstype = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(self.base)],
                                 text=True, capture_output=True).stdout.strip()

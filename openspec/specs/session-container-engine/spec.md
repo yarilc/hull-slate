@@ -6,8 +6,8 @@ Give OpenCode sessions a private, rootless container engine that runs operator-i
 
 ## Requirements
 
-### Requirement: Engine for sessions with library images
-A session SHALL get a private container engine when the toolchain library is mounted and its image store holds at least one image. This SHALL apply in every network mode, to OpenCode and `--hull-shell` sessions alike. Otherwise, or when an earlier Hull wrote the store for fuse-overlayfs, the launcher SHALL create no engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL be absent from the session.
+### Requirement: Engine in every session
+A session SHALL get a private container engine in every network mode, to OpenCode and `--hull-shell` sessions alike, whether or not the toolchain library is mounted or holds images. `HULL_SLATE_ENGINE` set to `0`, `false` or `no` SHALL start the session without an engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL then be absent from it. An unset or empty value SHALL start the engine, and any other value SHALL stop the launch before engine queries.
 
 #### Scenario: Library with an image
 - **GIVEN** the operator added a toolchain with an image
@@ -16,21 +16,29 @@ A session SHALL get a private container engine when the toolchain library is mou
 
 #### Scenario: Library without images
 - **WHEN** a session starts and the library holds only file toolchains, or no toolchains
-- **THEN** no engine container exists for it, and `CONTAINER_HOST` and `DOCKER_HOST` are absent
+- **THEN** the session has a running engine, `CONTAINER_HOST` and `DOCKER_HOST` name it, and the engine lists no library image
+
+#### Scenario: Engine disabled for one launch
+- **WHEN** a session starts with `HULL_SLATE_ENGINE=0`
+- **THEN** no engine container exists for it, even if the library holds images, and `CONTAINER_HOST` and `DOCKER_HOST` are absent
+
+#### Scenario: Invalid engine setting
+- **WHEN** a launch sets `HULL_SLATE_ENGINE=maybe`
+- **THEN** it exits with status 1 naming `HULL_SLATE_ENGINE` and its accepted values, before any engine query
 
 #### Scenario: Library mount disabled
 - **WHEN** a session starts with `HULL_SLATE_TOOLCHAINS=0`
-- **THEN** no engine container exists for it, even if the library holds images
+- **THEN** the session has a running engine that mounts no library path, and the engine lists no library image, even if the library holds images
 
 #### Scenario: First image added during a session
-- **GIVEN** a session started without an engine because the library held no image
+- **GIVEN** a session started while the library held no image
 - **WHEN** the operator adds the first image toolchain
-- **THEN** that session still has no engine, and the next session started has one
+- **THEN** that session's engine lists and runs the new image without a restart
 
 #### Scenario: Store written for fuse-overlayfs
 - **GIVEN** the library's image store holds images and was written by an earlier Hull's store helper
 - **WHEN** a session starts
-- **THEN** no engine container exists for it, `CONTAINER_HOST` and `DOCKER_HOST` are absent, the launcher warns with the rebuild guidance, and the application starts with the library's file toolchains
+- **THEN** its engine runs without the library's image store, the launcher warns with the rebuild guidance, and the application starts with the library's file toolchains
 
 ### Requirement: Loopback endpoint for the session
 The session SHALL reach its engine only through a loopback TCP endpoint in the session's own network namespace. The endpoint SHALL be given as `CONTAINER_HOST=tcp://127.0.0.1:<port>` and, for Docker-API clients, as `DOCKER_HOST` with the same value. No engine or host Unix socket SHALL be mounted into the session. The endpoint SHALL serve only that session's engine.
@@ -78,7 +86,7 @@ The engine and every container it runs SHALL have no network path other than the
 ### Requirement: Engine mounts only the workspace and the image store
 The engine container SHALL mount these host paths and no other:
 - the session workspace, and the worktree parent when selected, at the same absolute paths;
-- the library's image store, read-only;
+- the library's image store, read-only, when the library is mounted and its store is in the current format;
 - the host CA bundle, read-only, when host CA trust is enabled.
 
 It SHALL NOT mount state, configuration, credentials, the installation or any host Podman socket.
@@ -91,6 +99,10 @@ It SHALL NOT mount state, configuration, credentials, the installation or any ho
 #### Scenario: Host path outside the workspace
 - **WHEN** a nested container bind-mounts a path outside the workspace, such as `/home` or `/etc`
 - **THEN** it sees the engine image's own files, never the host's, and no state or credential directory is reachable
+
+#### Scenario: Engine without the library
+- **WHEN** the engine container of a session started with `HULL_SLATE_TOOLCHAINS=0` is inspected
+- **THEN** it mounts the workspace and, when host CA trust is enabled, the CA bundle, and no path of the toolchain library
 
 ### Requirement: Engine carries no secrets
 The engine container SHALL receive no credential, agent variable or proxy credential. It SHALL keep `/run/secrets` masked by an empty read-only mount. It SHALL pass no host mounts to nested containers, so nested containers receive no engine-host secret either.
@@ -141,7 +153,7 @@ Every nested container SHALL have its own procfs, showing only its own PID names
 - **THEN** it is the container's short ID
 
 ### Requirement: Engine budgets
-At launch the private engine SHALL use the effective sandbox CPU limit minus 2 CPUs, memory limit minus 2 GiB, and 90% of the task limit rounded down. CPU and memory SHALL have minima of 1 CPU and 512 MiB respectively, each capped at the corresponding sandbox limit. The task limit SHALL be at least 128. Enforcement, fallback, verification and reporting SHALL follow the agent's rules. Enforced cgroup budgets SHALL bound the engine and its nested containers together.
+At launch the private engine SHALL use the effective sandbox CPU limit, the sandbox memory limit minus 2 GiB, and 90% of the task limit rounded down. Memory SHALL have a minimum of 512 MiB, capped at the sandbox memory limit. The task limit SHALL be at least 128. Enforcement, fallback, verification and reporting SHALL follow the agent's rules. Enforced cgroup budgets SHALL bound the engine and its nested containers together.
 
 #### Scenario: Delegated controllers
 - **WHEN** the outer rootless Podman uses the systemd cgroup manager and delegates `memory`, `cpu`, and `pids`
@@ -149,22 +161,28 @@ At launch the private engine SHALL use the effective sandbox CPU limit minus 2 C
 
 #### Scenario: Default engine budgets
 - **WHEN** a private engine starts with the default sandbox limits and all three controllers are delegated
-- **THEN** the engine receives 2 CPUs, 4 GiB, and 921 tasks
+- **THEN** the engine receives 4 CPUs, 4 GiB, and 921 tasks
 - **AND** these limits cover all its nested containers together
 
 #### Scenario: Larger sandbox budgets
 - **WHEN** the effective sandbox limits are 8 CPUs, 12 GiB, and 2048 tasks, and all three controllers are delegated
-- **THEN** the engine receives 6 CPUs, 10 GiB, and 1843 tasks
+- **THEN** the engine receives 8 CPUs, 10 GiB, and 1843 tasks
+
+#### Scenario: Engine CPU budget equals the agent's
+- **WHEN** a private engine starts with a sandbox CPU limit of 3 CPUs and the `cpu` controller is delegated
+- **THEN** the agent container and the engine container each receive 3 CPUs
+- **AND** neither container is given a CPU weight other than the outer Podman's default, so the two share the CPU equally when both are busy
 
 #### Scenario: Minimum budgets warn
 - **WHEN** a private engine starts with 2.5 CPUs, 2 GiB, and 100 tasks configured for the sandbox
-- **THEN** the selected engine budgets are 1 CPU, 512 MiB, and 128 tasks
+- **THEN** the selected engine budgets are 2.5 CPUs, 512 MiB, and 128 tasks
 - **AND** launch emits a `WARNING` for each adjustment that names the engine resource, the sandbox limit, the result of the formula, and the selected engine budget
+- **AND** launch emits no CPU budget adjustment warning
 
 #### Scenario: CPU and memory minima respect smaller sandbox limits
 - **WHEN** the effective sandbox limits are 0.5 CPU and 256 MiB
 - **THEN** the selected engine CPU and memory budgets are 0.5 CPU and 256 MiB respectively
-- **AND** the launcher warns about both adjustments
+- **AND** the launcher warns about the memory adjustment only
 
 #### Scenario: Result equal to a minimum
 - **WHEN** the result of a formula already equals that resource's minimum
@@ -318,7 +336,7 @@ When an engine is ineligible, the launch SHALL announce that systemd containers 
 
 ### Requirement: Engine documentation
 The README SHALL describe:
-- when a session has an engine, its endpoint and how images reach it;
+- that every session has an engine unless `HULL_SLATE_ENGINE=0`, its endpoint and how images reach it;
 - its storage lifecycle and driver, budgets and hardening exceptions;
 - that a session with an engine sees the host's `/sys` read-only;
 - systemd containers and explicit nested limits: the engines where they work, the delegation exception, and what a test cannot exercise on an engine without controllers.
@@ -326,6 +344,10 @@ The README SHALL describe:
 #### Scenario: Operator reads the documentation
 - **WHEN** an operator reads the README section on container tests
 - **THEN** it shows how to add an image toolchain and run it from a session, and lists the engine's limits and exceptions
+
+#### Scenario: Operator opts out of the engine
+- **WHEN** an operator reads the container-tests section of `docs/toolchains.md`
+- **THEN** it names `HULL_SLATE_ENGINE=0`, states that the engine is started by default, and states what a session without an engine lacks: `CONTAINER_HOST`, `DOCKER_HOST` and the engine's startup time, hardening exceptions and read-only host `/sys`
 
 #### Scenario: Systemd containers documented
 - **WHEN** an operator reads the README section on container tests
@@ -350,7 +372,7 @@ The engine image SHALL declare in its `io.containers.capabilities` label exactly
 The engine SHALL mount the root file systems of nested containers and image builds with the kernel's overlay file system, with no mount program, both on its session storage and over the library's image store. It SHALL get no FUSE device. Any host that meets Hull's kernel requirement (Landlock ABI 3, which arrived in Linux 6.2) SHALL be able to run it, so no host check is added.
 
 #### Scenario: Engine storage inspected
-- **WHEN** a session engine reports its storage configuration
+- **WHEN** a session engine that mounts the library's store reports its storage configuration
 - **THEN** it uses the overlay driver with no mount program and native diffs, and keeps the library's store as an additional read-only image store
 
 #### Scenario: Systemd target on the engine
@@ -360,3 +382,74 @@ The engine SHALL mount the root file systems of nested containers and image buil
 #### Scenario: Engine without a FUSE device
 - **WHEN** a process in the engine container looks for `/dev/fuse`
 - **THEN** the device does not exist
+
+### Requirement: Empty image store at launch
+When the library is mounted for a session with an engine and its image store is missing or not initialized, the launch SHALL initialize an empty store in the current format, private to the caller, before the engine starts, so that an image the operator adds during the session reaches the running engine. The launch SHALL change no existing file of the store, and SHALL refuse a store path that is a symbolic link or belongs to another user. A launch without an engine SHALL not use the store.
+
+#### Scenario: New library
+- **GIVEN** a library that the launch creates, or one that holds only file toolchains
+- **WHEN** a session starts
+- **THEN** the library holds an empty image store that `--hull-toolchain add` accepts as a current-format store, and the engine mounts it read-only
+
+#### Scenario: Store directory left by a failed add
+- **GIVEN** a library whose store directory exists but holds no initialized store
+- **WHEN** a session starts
+- **THEN** the launch initializes the empty store, and the engine starts on it
+
+#### Scenario: Existing store left unchanged
+- **WHEN** a session starts on a library whose store already holds images
+- **THEN** the launch changes no file in the store
+
+#### Scenario: Unsafe store path
+- **WHEN** the library's store path is a symbolic link, or belongs to another user
+- **THEN** the launch fails before any engine or session container is created, naming the store path, `HULL_SLATE_TOOLCHAINS=0` and `HULL_SLATE_ENGINE=0`
+
+#### Scenario: Session without an engine
+- **WHEN** a session starts with `HULL_SLATE_ENGINE=0` on a library whose store path is a symbolic link, or whose store is in the old format
+- **THEN** the session starts, and the launch neither checks, initializes nor warns about the store
+
+### Requirement: Engine errors name the opt-out
+Every launch error caused by the engine SHALL name `HULL_SLATE_ENGINE=0` as the way to start without one: a missing engine image, an engine that does not start or answer, and a restricted installation whose qualification lacks the engine checks. A restricted session started with `HULL_SLATE_ENGINE=0` SHALL need no engine results in its qualification.
+
+#### Scenario: Engine fails to start
+- **WHEN** the engine container cannot start or does not answer within its timeout
+- **THEN** the launch exits nonzero before the application runs, naming the engine and `HULL_SLATE_ENGINE=0`
+
+#### Scenario: Engine image missing
+- **WHEN** a session would start an engine and the installation has no engine image
+- **THEN** the launch exits with status 1 before the application runs, naming the image, `--hull-setup` and `HULL_SLATE_ENGINE=0`
+
+#### Scenario: Qualification without engine checks
+- **WHEN** a restricted session would start an engine and the installation's qualification predates the engine checks or failed them
+- **THEN** the launch stops before the application with requalification guidance that also names `HULL_SLATE_ENGINE=0`
+
+#### Scenario: Restricted session without an engine
+- **WHEN** a restricted session starts with `HULL_SLATE_ENGINE=0` on an installation whose qualification lacks the engine checks but is otherwise current
+- **THEN** the qualification check requires no engine results, and the session starts without an engine
+
+### Requirement: Engine setting in wrapper help
+`--hull-help` SHALL list `HULL_SLATE_ENGINE` with its default and the values that start a session without an engine.
+
+#### Scenario: Operator reads wrapper help
+- **WHEN** the operator runs `--hull-help`
+- **THEN** the output lists `HULL_SLATE_ENGINE`, states that the engine starts by default, and states that `0`, `false` or `no` start the session without an engine
+- **AND** no engine query or state creation occurs
+
+### Requirement: Prompt cleanup of finished exec sessions
+The engine SHALL clean up an exec session started through its API 15 seconds after the exec process ends, instead of after Podman's default of 300 seconds. The engine processes that wait for this cleanup SHALL then exit and release their tasks. Until the cleanup, a client SHALL be able to read the session's exit status. The container-tests section of `docs/toolchains.md` SHALL state the delay and the engine tasks each exec holds until then.
+
+#### Scenario: Exit status reaches the client
+- **WHEN** a session runs `podman exec` against its engine for a command in a nested container that exits with status 3
+- **THEN** the `podman exec` command exits with status 3
+
+#### Scenario: Exec processes leave the engine
+- **WHEN** a session runs 40 `podman exec` commands in a nested container, and each of them ends
+- **THEN** within 30 seconds of the last one, the engine holds no more `conmon` processes than before the first one
+
+#### Scenario: Delay configured in the engine image
+- **WHEN** the engine image's `containers.conf` is read
+- **THEN** its `[engine]` table sets `exit_command_delay = 15`
+
+#### Scenario: Exec cleanup documented
+- **WHEN** an operator reads the container-tests section of `docs/toolchains.md`
+- **THEN** it states that the engine cleans up a finished exec session after 15 seconds, and that each exec holds two engine tasks until then

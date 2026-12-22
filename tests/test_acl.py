@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 from sandbox_profile import ROOT, env as setting, test_setting
 
@@ -17,7 +18,7 @@ import acl  # noqa: E402
 import common  # noqa: E402
 from common import SetupError  # noqa: E402
 import mirror_policy  # noqa: E402
-from mirror_policy import acl_entry, acl_match, acl_snapshot  # noqa: E402
+from mirror_policy import acl_entry, acl_match, acl_snapshot, tunnel_entry  # noqa: E402
 from policy import PolicyError  # noqa: E402
 
 
@@ -107,10 +108,83 @@ class RuleTests(unittest.TestCase):
         widened = dict(entry, routes=[{'host': 'docs.example.org', 'port': 443, 'prefix': '/'}])
         for value in ({'schema': 1, 'acls': [widened]}, {'schema': 2, 'acls': []},
                       {'schema': 1, 'acls': [entry, entry]}, {'schema': 1, 'acls': [dict(entry, id='00000000')]},
-                      {'schema': 1, 'acls': [entry], 'extra': 1},
-                      {'schema': 1, 'acls': [acl_entry(f'https://h{index}.example.org/') for index in range(65)]}):
+                      {'schema': 1, 'acls': [entry], 'extra': 1}):
             with self.subTest(value=str(value)[:80]), self.assertRaises(PolicyError):
                 acl_snapshot(value)
+
+
+class TunnelRuleTests(unittest.TestCase):
+    def test_rejected_tunnel_shapes_name_the_violated_rule(self):
+        cases = {
+            'https://github.com': 'not a URL; remove the scheme',
+            'github.com:8443': 'port 443; give the host without a port',
+            'github.com:443': 'port 443; give the host without a port',
+            '*.github.com': 'wildcards are not allowed',
+            '140.82.112.3': 'not an IP literal',
+            '1.2.3': 'not an IP literal',
+            '[::1]': 'not an IP literal',
+            '2001:db8::1': 'not an IP literal',
+            'github.com/owner': 'paths, queries and fragments',
+            'github.com?x': 'paths, queries and fragments',
+            'user@github.com': r'credentials \(userinfo\)',
+            'localhost': 'valid DNS host with at least one dot',
+            'exa_mple.org': 'valid DNS host',
+            'café.example.org': 'printable ASCII',
+            'git hub.com': 'printable ASCII',
+            '': 'printable ASCII',
+            'a' * 255: 'printable ASCII',
+        }
+        for host, message in cases.items():
+            with self.subTest(host=host), self.assertRaisesRegex(PolicyError, message):
+                tunnel_entry(host)
+
+    def test_host_is_normalized_and_its_id_differs_from_read_rules(self):
+        entry = tunnel_entry('GitHub.com.')
+        self.assertEqual(entry, {'id': mirror_policy.acl_id('tunnel:github.com'), 'host': 'github.com'})
+        self.assertEqual(entry, tunnel_entry('github.com'))
+        self.assertRegex(entry['id'], '^[a-f0-9]{8}$')
+        self.assertNotIn(entry['id'], {acl_entry(rule)['id'] for rule in (
+            'https://github.com/', 'github.com/octo-org/docs-site')})
+
+    def test_snapshot_tunnels_are_validated(self):
+        read, tunnel = acl_entry('https://github.com/'), tunnel_entry('github.com')
+        self.assertEqual(acl_snapshot({'schema': 1, 'acls': [read], 'tunnels': [tunnel]}),
+                         {'schema': 1, 'acls': [read], 'tunnels': [tunnel]})
+        self.assertEqual(acl_snapshot({'schema': 1, 'acls': [read]})['tunnels'], [])
+        for value in ({'schema': 1, 'acls': [], 'tunnels': [dict(tunnel, host='api.github.com')]},
+                      {'schema': 1, 'acls': [], 'tunnels': [dict(tunnel, port=443)]},
+                      {'schema': 1, 'acls': [], 'tunnels': [tunnel, tunnel]},
+                      {'schema': 1, 'acls': [], 'tunnels': [{'id': tunnel['id'], 'host': '140.82.112.3'}]},
+                      {'schema': 1, 'acls': [], 'tunnels': {}}):
+            with self.subTest(value=str(value)[:80]), self.assertRaises(PolicyError):
+                acl_snapshot(value)
+
+    def test_snapshot_at_both_capacity_limits_fits_the_byte_limit(self):
+        reads, tunnels = [], []
+        for index in range(64):
+            host = '.'.join((f'h{index:02d}' + 'a' * 60, 'b' * 63, 'c' * 63, 'd' * 61))
+            prefix = f'https://{host}:65535/'
+            rule = prefix + 'a' * (mirror_policy.MAX_RULE - len(prefix) - 1) + '/'
+            reads.append(acl_entry(rule))
+            tunnels.append(tunnel_entry(host + '.'))
+        value = {'schema': 1, 'acls': reads, 'tunnels': tunnels}
+        data = json.dumps(value, separators=(',', ':')).encode('ascii')
+        self.assertLessEqual(len(data), mirror_policy.MAX_ACL_SNAPSHOT)
+        self.assertEqual(acl_snapshot(mirror_policy.decode(data, mirror_policy.MAX_ACL_SNAPSHOT)), value)
+
+    def test_snapshot_rejects_more_than_64_entries_of_either_kind(self):
+        reads = [acl_entry(f'https://h{index}.example.org/') for index in range(65)]
+        tunnels = [tunnel_entry(f't{index}.example.org') for index in range(65)]
+        with self.assertRaisesRegex(PolicyError, 'at most 64 read ACLs'):
+            acl_snapshot({'schema': 1, 'acls': reads, 'tunnels': tunnels[:64]})
+        with self.assertRaisesRegex(PolicyError, 'at most 64 tunnel grants'):
+            acl_snapshot({'schema': 1, 'acls': reads[:64], 'tunnels': tunnels})
+
+    def test_snapshot_rejects_duplicate_ids_across_kinds(self):
+        with unittest.mock.patch.object(mirror_policy, 'acl_id', return_value='1234abcd'):
+            read, tunnel = acl_entry('https://example.org/'), tunnel_entry('example.org')
+            with self.assertRaisesRegex(PolicyError, 'duplicate ACL entry'):
+                acl_snapshot({'schema': 1, 'acls': [read], 'tunnels': [tunnel]})
 
 
 class StoreTests(unittest.TestCase):
@@ -167,7 +241,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(stored.read_text())['project'], str(self.project))
         listing = self.run_command('list')
-        self.assertIn(f"{entry['id']}\tgithub.com/octo-org/docs-site\n", listing)
+        self.assertIn(f"{entry['id']}\tread\tgithub.com/octo-org/docs-site\n", listing)
         self.assertIn('  https://codeload.github.com/octo-org/docs-site/\n', listing)
         with self.assertRaisesRegex(SetupError, 'already stored'):
             self.run_command('add', 'github.com/octo-org/docs-site')
@@ -184,16 +258,23 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(self.store.exists())
 
     def test_usage_errors(self):
-        for args in ((), ('add',), ('remove', 'BAD'), ('list', 'x'), ('unknown',)):
+        for args in ((), ('add',), ('remove', 'BAD'), ('list', 'x'), ('unknown',), ('add', '--tunnel'),
+                     ('add', '--tunnel', 'a.example.org', 'b.example.org'), ('add', '--other', 'github.com'),
+                     ('add', '--help')):
             with self.subTest(args=args), self.assertRaisesRegex(SetupError, 'usage: --hull-acl'):
                 self.run_command(*args)
 
-    def test_project_limit(self):
+    def test_full_read_acl_store_can_still_add_tunnel_grants(self):
         self.store.mkdir(mode=0o700, parents=True)
-        acls = [acl_entry(f'https://h{index}.example.org/') for index in range(mirror_policy.MAX_ACLS)]
+        acls = [acl_entry(f'https://h{index}.example.org/') for index in range(64)]
         acl.write_project(self.store, self.project, acls)
-        with self.assertRaisesRegex(SetupError, 'at most 64'):
+        with self.assertRaisesRegex(SetupError, 'at most 64 read ACLs'):
             self.run_command('add', 'https://more.example.org/')
+        tunnels = [tunnel_entry(f't{index}.example.org') for index in range(64)]
+        acl.write_tunnels(self.store, self.project, tunnels[:-1])
+        self.run_command('add', '--tunnel', tunnels[-1]['host'])
+        self.assertEqual(acl_snapshot(json.loads(self.launch('snapshot')[0])),
+                         {'schema': 1, 'acls': acls, 'tunnels': tunnels})
 
     def test_projects_are_separate_and_orphans_are_reported(self):
         self.run_command('add', 'https://docs.example.org/v2/')
@@ -261,7 +342,7 @@ class StoreTests(unittest.TestCase):
 
     def test_snapshot_and_count_for_launches(self):
         output, error = self.launch('snapshot')
-        self.assertEqual(json.loads(output), {'schema': 1, 'acls': []})
+        self.assertEqual(json.loads(output), {'schema': 1, 'acls': [], 'tunnels': []})
         self.assertIn('project ACLs: none', error)
         self.assertEqual(self.launch('count')[0], '0\n')
         self.run_command('add', 'github.com/octo-org/docs-site')
@@ -275,6 +356,198 @@ class StoreTests(unittest.TestCase):
         self.assertIn('  https://docs.example.org/v2/ (1 route)', error)
         self.assertNotIn(str(self.project), output)
         self.assertEqual(self.launch('count')[0], '2\n')
+
+    def tunnel_path(self, project=None):
+        return self.store / 'tunnel' / (acl.project_key(project or self.project) + '.json')
+
+    def test_add_tunnel_prints_the_destination_and_disclosure_before_storing(self):
+        entry = tunnel_entry('github.com')
+        printed = []
+        write = acl.write_tunnels
+
+        def recording(*args, **kwargs):
+            printed.append(output.getvalue())
+            return write(*args, **kwargs)
+
+        with redirect_stdout(io.StringIO()) as output, unittest.mock.patch.object(acl, 'write_tunnels', recording):
+            self.assertEqual(acl.main(['add', '--tunnel', 'GitHub.com.'], self.env), 0)
+        # The destination and the whole disclosure precede the write.
+        [before] = printed
+        self.assertIn('github.com:443', before)
+        self.assertIn('can receive session data', before)
+        self.assertNotIn('Added', before)
+        output = output.getvalue()
+        self.assertIn(f"Tunnel grant {entry['id']} opens CONNECT tunnels to github.com:443 with full access:", output)
+        for text in ('two-way channel to everything github.com serves',
+                     'methods, paths and bodies inside the tunnel are not inspected',
+                     'client credentials are not removed',
+                     'github.com and the services it carries can receive session data'):
+            self.assertIn(text, output)
+        self.assertEqual((self.store / 'tunnel').stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.tunnel_path().stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.tunnel_path().read_text()),
+                         {'schema': 1, 'project': str(self.project), 'tunnels': [entry]})
+        self.assertFalse((self.store / (acl.project_key(self.project) + '.json')).exists())
+
+    def test_invalid_tunnel_stores_nothing(self):
+        for host in ('https://github.com', 'github.com:8443', '*.github.com', '140.82.112.3', 'github.com/owner',
+                     'user@github.com'):
+            with self.subTest(host=host), self.assertRaises(PolicyError):
+                self.run_command('add', '--tunnel', host)
+        self.assertFalse(self.store.exists())
+
+    def test_read_acl_and_tunnel_grant_for_one_host_are_separate(self):
+        self.run_command('add', 'https://github.com/')
+        self.run_command('add', '--tunnel', 'github.com')
+        read, tunnel = acl_entry('https://github.com/'), tunnel_entry('github.com')
+        self.assertNotEqual(read['id'], tunnel['id'])
+        with self.assertRaisesRegex(SetupError, 'already stored'):
+            self.run_command('add', '--tunnel', 'GITHUB.com')
+        self.assertEqual(json.loads(self.tunnel_path().read_text())['tunnels'], [tunnel])
+        self.assertIn(f"Removed tunnel grant {tunnel['id']}", self.run_command('remove', tunnel['id']))
+        # The last grant removes its file; the read ACL stays.
+        self.assertFalse(self.tunnel_path().exists())
+        self.assertEqual(self.launch('count')[0], '1\n')
+        self.run_command('add', '--tunnel', 'github.com')
+        self.assertIn(f"Removed ACL {read['id']}", self.run_command('remove', read['id']))
+        self.assertEqual(self.launch('count')[0], '1\n')
+        self.assertTrue(self.tunnel_path().exists())
+
+    def test_list_prints_kinds_and_orphans_of_both_files(self):
+        self.run_command('add', 'github.com/octo-org/docs-site')
+        self.run_command('add', '--tunnel', 'github.com')
+        listing = self.run_command('list')
+        preset, tunnel = acl_entry('github.com/octo-org/docs-site'), tunnel_entry('github.com')
+        self.assertIn(f"{preset['id']}\tread\tgithub.com/octo-org/docs-site\n", listing)
+        self.assertEqual(listing.count('  https://'), 3)
+        self.assertIn(f"{tunnel['id']}\ttunnel\tgithub.com:443 (full access", listing)
+        other = self.base / 'work' / 'moved'
+        other.mkdir()
+        os.chdir(other)
+        self.run_command('add', '--tunnel', 'api.example.org')
+        self.run_command('add', '--tunnel', 'b.example.org')
+        os.chdir(self.project)
+        other.rmdir()
+        listing = self.run_command('list')
+        key = acl.project_key(other)
+        self.assertIn(f'orphaned\t{other}\t2 tunnel grants\ttunnel/{key}.json', listing)
+        self.assertTrue(self.tunnel_path(other).exists())
+        self.assertNotIn(f'orphaned\t{self.project}', listing)
+
+    def test_full_tunnel_grant_store_can_still_add_read_acls(self):
+        self.store.mkdir(mode=0o700, parents=True)
+        tunnels = [tunnel_entry(f't{index}.example.org') for index in range(64)]
+        acl.write_tunnels(self.store, self.project, tunnels)
+        with self.assertRaisesRegex(SetupError, 'at most 64 tunnel grants'):
+            self.run_command('add', '--tunnel', 'more.example.org')
+        acls = [acl_entry(f'https://h{index}.example.org/') for index in range(64)]
+        acl.write_project(self.store, self.project, acls[:-1])
+        self.run_command('add', acls[-1]['rule'])
+        self.assertEqual(acl_snapshot(json.loads(self.launch('snapshot')[0])),
+                         {'schema': 1, 'acls': acls, 'tunnels': tunnels})
+
+    def test_snapshot_and_count_accept_a_mixed_version_store(self):
+        self.run_command('add', '--tunnel', 'github.com')
+        # An older wrapper can fill the read ACL file without seeing the tunnel file.
+        acls = [acl_entry(f'https://h{index}.example.org/') for index in range(64)]
+        acl.write_project(self.store, self.project, acls)
+        output, error = self.launch('snapshot')
+        self.assertEqual(acl_snapshot(json.loads(output)),
+                         {'schema': 1, 'acls': acls, 'tunnels': [tunnel_entry('github.com')]})
+        self.assertIn('project ACLs (65):', error)
+        self.assertEqual(self.launch('count')[0], '65\n')
+
+    def test_add_refuses_duplicate_ids_across_kinds(self):
+        rule, host = 'https://example.org/', 'example.org'
+        with unittest.mock.patch.object(mirror_policy, 'acl_id', return_value='1234abcd'):
+            self.run_command('add', rule)
+            with self.assertRaisesRegex(SetupError, 'already stored'):
+                self.run_command('add', '--tunnel', host)
+            self.assertFalse(self.tunnel_path().exists())
+            self.run_command('remove', '1234abcd')
+            self.run_command('add', '--tunnel', host)
+            with self.assertRaisesRegex(SetupError, 'already stored'):
+                self.run_command('add', rule)
+            self.assertEqual(self.launch('count')[0], '1\n')
+
+    def test_unsafe_tunnel_files_are_refused_without_repair(self):
+        self.run_command('add', '--tunnel', 'github.com')
+        stored = self.tunnel_path()
+        stored.chmod(0o644)
+        for args in (('add', '--tunnel', 'api.github.com'), ('add', 'https://docs.example.org/')):
+            with self.subTest(args=args), self.assertRaisesRegex(SetupError, 'group/other access'):
+                self.run_command(*args)
+        with self.assertRaisesRegex(SetupError, 'group/other access'):
+            self.launch('snapshot')
+        self.assertEqual(stored.stat().st_mode & 0o777, 0o644)
+        stored.chmod(0o600)
+        (self.store / 'tunnel').chmod(0o755)
+        with self.assertRaisesRegex(SetupError, 'Private caller-owned directory'):
+            self.launch('count')
+        self.assertEqual((self.store / 'tunnel').stat().st_mode & 0o777, 0o755)
+        (self.store / 'tunnel').chmod(0o700)
+        value = json.loads(stored.read_text())
+        value['tunnels'][0]['host'] = 'api.github.com'
+        stored.write_text(json.dumps(value))
+        with self.assertRaisesRegex(PolicyError, 'does not match its host'):
+            self.launch('snapshot')
+
+    def test_symlinked_tunnel_file_or_directory_is_refused(self):
+        self.run_command('add', '--tunnel', 'github.com')
+        stored = self.tunnel_path()
+        target = self.base / 'elsewhere.json'
+        stored.rename(target)
+        stored.symlink_to(target)
+        with self.assertRaisesRegex(SetupError, 'symbolic link'):
+            self.run_command('add', '--tunnel', 'api.github.com')
+        with self.assertRaisesRegex(SetupError, 'symbolic link'):
+            self.launch('snapshot')
+        stored.unlink()
+        directory = self.store / 'tunnel'
+        directory.rmdir()
+        real = self.base / 'real-tunnels'
+        real.mkdir(mode=0o700)
+        directory.symlink_to(real)
+        for args in (('add', '--tunnel', 'api.github.com'), ('remove', '00000000'), ('list',)):
+            with self.subTest(args=args), self.assertRaisesRegex(SetupError, 'symbolic link'):
+                self.run_command(*args)
+        with self.assertRaisesRegex(SetupError, 'symbolic link'):
+            self.launch('count')
+        self.assertEqual(list(real.iterdir()), [])
+        # The orphan scan reports a symlinked directory instead of reading through it.
+        found = acl.stored_projects(self.store, env=self.env)
+        self.assertEqual([(path.name, 'symbolic link' in value) for path, value in found if isinstance(value, str)],
+                         [('tunnel', True)])
+
+    def test_older_release_glob_never_yields_a_tunnel_file(self):
+        self.run_command('add', 'https://docs.example.org/')
+        self.run_command('add', '--tunnel', 'github.com')
+        # Releases before tunnel grants read only <store>/*.json, each as a read ACL file.
+        found = sorted(self.store.glob('*.json'))
+        self.assertEqual(found, [self.store / (acl.project_key(self.project) + '.json')])
+        self.assertEqual(acl.load_file(found[0], env=self.env)['acls'], [acl_entry('https://docs.example.org/')])
+
+    def test_tunnel_snapshot_and_banner(self):
+        self.run_command('add', 'github.com/octo-org/docs-site')
+        self.run_command('add', '--tunnel', 'github.com')
+        output, error = self.launch('snapshot')
+        snapshot = acl_snapshot(json.loads(output))
+        self.assertEqual(json.loads(output), snapshot)
+        self.assertEqual(snapshot['tunnels'], [tunnel_entry('github.com')])
+        self.assertIn('project ACLs (2):', error)
+        self.assertIn('  github.com/octo-org/docs-site (3 routes)', error)
+        self.assertIn('  tunnel github.com:443 (full access: methods, paths and bodies not inspected)', error)
+        self.assertIn('client credentials are not removed', error)
+        self.assertLess(error.index('docs-site (3 routes)'), error.index('tunnel github.com:443'))
+        self.assertEqual(self.launch('count')[0], '2\n')
+
+    def test_tunnel_grants_follow_the_worktree_key(self):
+        (self.project / '.git').mkdir()
+        tree = self.make_worktree(self.project, 'feature')
+        os.chdir(tree)
+        self.run_command('add', '--tunnel', 'github.com')
+        self.assertTrue(self.tunnel_path().exists())
+        self.assertEqual(json.loads(self.launch('snapshot', tree)[0])['tunnels'], [tunnel_entry('github.com')])
 
     def make_worktree(self, main, name, *, back=None):
         (main / '.git' / 'worktrees' / name).mkdir(parents=True)
@@ -384,6 +657,28 @@ class HullFetchTests(unittest.TestCase):
         result = self.fetch()
         self.assertEqual(result.returncode, 2)
         self.assertIn('usage: hull-fetch <https-url> [curl options]', result.stderr)
+
+    def test_tunnel_granted_host_gets_direct_use_guidance_without_a_request(self):
+        (self.client / 'acl-tunnels').write_text('github.com\napi.example.org\n')
+        for url in ('https://github.com/octo-org/docs-site', 'https://GitHub.com/octo-org/other/pulls',
+                    'https://api.example.org/v1/items'):
+            with self.subTest(url=url):
+                result = self.fetch(url)
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(result.stdout, '')
+                self.assertIn('outside every read ACL', result.stderr)
+                self.assertIn('has a tunnel grant: use the URL directly', result.stderr)
+                self.assertNotIn('--hull-acl add', result.stderr)
+        # A read route still wins for a granted host, and other ports or hosts keep the add guidance.
+        result = self.fetch('https://github.com/octo-org/docs-site/archive/refs/heads/main.tar.gz')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for url in ('https://github.com:8443/octo-org/docs-site', 'https://raw.github.com/x',
+                    'https://example.com/'):
+            with self.subTest(url=url):
+                result = self.fetch(url)
+                self.assertEqual(result.returncode, 3)
+                self.assertIn('--hull-acl add <rule>', result.stderr)
+                self.assertNotIn('tunnel grant', result.stderr)
 
     def test_missing_route_list_refuses_every_url(self):
         (self.client / 'acl-routes').unlink()

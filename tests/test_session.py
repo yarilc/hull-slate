@@ -801,6 +801,38 @@ class SessionHelper(unittest.TestCase):
                            options.index('--unsetenv'))
         self.assertFalse(self.calls())
 
+    def test_mirror_sessions_run_both_listeners_with_the_proxy_variables(self):
+        (self.session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
+        for mode in ('mirror', 'provider'):
+            with self.subTest(mode=mode):
+                options, args, _ = self.agent_args(mode, command=('/bin/bash',))
+                # One relay mode opens the CONNECT frontend (18080) and the loopback mirror (18081).
+                self.assertEqual(args, [f'--{mode}', '--', '/usr/bin/python3', '-I', '/opt/hull-egress/relay.py',
+                                        '--mirror-with-provider', '/bin/bash'])
+                environment = [options[i + 1] for i, value in enumerate(options) if value == '--env']
+                for value in ('HTTP_PROXY=http://127.0.0.1:18080', 'HTTPS_PROXY=http://127.0.0.1:18080',
+                              'http_proxy=http://127.0.0.1:18080', 'https_proxy=http://127.0.0.1:18080',
+                              'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1'):
+                    self.assertIn(value, environment)
+                self.assertFalse([value for value in environment if value.upper().startswith('ALL_PROXY=')])
+                # Inherited and image values are cleared before the session's own are set.
+                self.assertLess(max(i for i, value in enumerate(options) if value == '--unsetenv'),
+                                options.index('HTTP_PROXY=http://127.0.0.1:18080'))
+        options, args, _ = self.agent_args('offline', command=('/bin/bash',))
+        self.assertEqual(args, ['--offline', '--', '/bin/bash'])
+        self.assertFalse([value for value in options if 'PROXY=' in value.upper()])
+        self.assertEqual(len([value for value in options if value == '--unsetenv']), 8)
+
+    def test_relay_opens_the_mirror_listener_only_for_the_mirror_switch(self):
+        sys.path.insert(0, str(NETWORK))
+        import relay
+        self.assertEqual(relay.listeners(['--mirror-with-provider', '/bin/bash', '-c', 'x']),
+                         (True, ['/bin/bash', '-c', 'x']))
+        self.assertEqual(relay.listeners(['/bin/bash']), (False, ['/bin/bash']))
+        # The retired mirror-only switch is no relay mode: it would be the application path.
+        self.assertEqual(relay.listeners(['--mirror-only', '/bin/bash']), (False, ['--mirror-only', '/bin/bash']))
+        self.assertNotIn('--mirror-only', (NETWORK / 'relay.py').read_text())
+
     def test_probe_arguments_ignore_application_commands(self):
         probe = ['--probe', '--token', TOKEN, '--workspace', str(self.base / 'workspace'),
                  '--qualification-input', str(self.base / 'input/input.json'), '--tls']
@@ -985,11 +1017,13 @@ class SessionHelper(unittest.TestCase):
                 client = staged.pop('/opt/hull-egress/client', None)
                 if mode != 'offline':
                     self.assertEqual(client, self.last_stage / 'client')
-                    self.assertEqual(sorted(path.name for path in client.iterdir()), ['acl-routes', 'hull-fetch'])
+                    self.assertEqual(sorted(path.name for path in client.iterdir()),
+                                     ['acl-routes', 'acl-tunnels', 'hull-fetch'])
                     self.assertEqual((client / 'hull-fetch').read_bytes(), (self.install / 'network/hull-fetch').read_bytes())
                     self.assertEqual((client / 'hull-fetch').stat().st_mode & 0o777, 0o500)
-                    self.assertEqual((client / 'acl-routes').read_text(), '')
-                    self.assertEqual((client / 'acl-routes').stat().st_mode & 0o777, 0o400)
+                    for name in ('acl-routes', 'acl-tunnels'):
+                        self.assertEqual((client / name).read_text(), '')
+                        self.assertEqual((client / name).stat().st_mode & 0o777, 0o400)
                     staged_names = sorted([*(source.name for source in staged.values()), 'client'])
                 else:
                     self.assertIsNone(client)
@@ -1021,13 +1055,38 @@ class SessionHelper(unittest.TestCase):
         self.assertEqual([volume for volume in volumes if volume.endswith(':rw')],
                          [f'{self.session}/transport:/transport:rw', f'{self.session}/logs:/logs:rw'])
 
+    def test_mirror_tls_probe_requires_the_gate_connect_fixture(self):
+        # design D5 of add-acl-tunnel-grants: the mirror qualification proxy gets the
+        # gate's isolated fixture destination, never a policy file or a project grant.
+        qualification = self.base / 'qualification-mirror'
+        qualification.mkdir(mode=0o700)
+        (qualification / 'input.json').write_text('{"mirror": true}\n')
+        (qualification / 'cert.pem').write_text('fixture certificate\n')
+        args = ('start', *self.network(), '--mode', 'mirror', '--proxy-image', 'd' * 64,
+                '--runtime', str(self.runtime), '--session', str(self.session), '--guard-digest', DIGEST,
+                '--probe', '--token', TOKEN, '--tls', '--workspace', str(self.base / 'workspace'),
+                '--qualification-input', str(qualification / 'input.json'))
+        result = self.helper(*args, env=self.ready_env(), text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse([call for call in self.engine_calls() if call[0] == 'create'])
+        (qualification / 'connect.json').write_text('{}\n')
+        shutil.rmtree(self.session)
+        self.session.mkdir(mode=0o700)
+        result = self.helper(*args, env=self.ready_env(), text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        create = next(call for call in self.engine_calls() if call[0] == 'create')
+        self.assertIn(f'{qualification}:/qualification:ro', create)
+        self.assertIn('EGRESS_MODE=mirror', create)
+        self.assertEqual([value for value in create if value.startswith('EGRESS_PROFILE=')], ['EGRESS_PROFILE='])
+
     def acl_session(self):
         sys.path.insert(0, str(NETWORK))
         import mirror_policy
         (self.session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
         acls = [mirror_policy.acl_entry('github.com/octo-org/docs-site'),
                 mirror_policy.acl_entry('https://docs.test:8443/v2/')]
-        (self.session / 'acl.json').write_text(json.dumps({'schema': 1, 'acls': acls}))
+        tunnels = [mirror_policy.tunnel_entry('github.com'), mirror_policy.tunnel_entry('api.example.org')]
+        (self.session / 'acl.json').write_text(json.dumps({'schema': 1, 'acls': acls, 'tunnels': tunnels}))
         return acls
 
     def test_acl_routes_reach_the_agent_only_as_a_read_only_client_file(self):
@@ -1041,17 +1100,25 @@ class SessionHelper(unittest.TestCase):
                                  'github.com 443 /octo-org/docs-site/archive/\n'
                                  'codeload.github.com 443 /octo-org/docs-site/\n'
                                  'docs.test 8443 /v2/\n')
+                self.assertEqual((client / 'acl-tunnels').read_text(), 'github.com\napi.example.org\n')
+                for name in ('acl-routes', 'acl-tunnels'):
+                    self.assertEqual((client / name).stat().st_mode & 0o777, 0o400)
                 volumes = [options[i + 1] for i, value in enumerate(options) if value == '--volume']
                 self.assertIn(f'{client}:/opt/hull-egress/client:ro,Z', volumes)
                 # No ACL input, store or snapshot is mounted, let alone writable, in the agent.
-                self.assertFalse([volume for volume in volumes if 'acl' in volume.rsplit(':', 2)[0].lower()
+                # Only the part below the test directory names a source: HULL_TEST_TMPDIR may contain 'acl'.
+                self.assertFalse([volume for volume in volumes
+                                  if 'acl' in volume.rsplit(':', 2)[0].removeprefix(str(self.base)).lower()
                                   or str(self.session) + '/' in volume and 'transport' not in volume])
                 self.assertFalse([volume for volume in volumes if volume.rsplit(':', 1)[-1].startswith('rw')])
-        (self.session / 'acl.json').write_text(json.dumps({'schema': 1, 'acls': [dict(acls[0], routes=[])]}))
-        result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'mirror',
-                             '--session', str(self.session), '--stage', str(self.stage()),
-                             '--guard-digest', self.guard_digest(), '--', '/bin/true')
-        self.assertNotEqual(result.returncode, 0)
+        for content in ({'schema': 1, 'acls': [dict(acls[0], routes=[])]},
+                        {'schema': 1, 'acls': [], 'tunnels': [{'id': '00000000', 'host': 'github.com'}]}):
+            with self.subTest(content=content):
+                (self.session / 'acl.json').write_text(json.dumps(content))
+                result = self.helper('agent-args', '--installation', str(self.install), '--mode', 'mirror',
+                                     '--session', str(self.session), '--stage', str(self.stage()),
+                                     '--guard-digest', self.guard_digest(), '--', '/bin/true')
+                self.assertNotEqual(result.returncode, 0)
 
     def test_sessions_refuse_a_guard_changed_after_preflight(self):
         stage = self.stage()

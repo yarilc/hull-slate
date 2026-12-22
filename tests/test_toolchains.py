@@ -78,7 +78,8 @@ class Engine:
         self.store = {}
         self.local_images = {}
         self.pipelines = []
-        # Running session engines as (name, store path), of any wrapper.
+        # Running session engines as (name, store path), of any wrapper; a store of None
+        # is an engine without the library's store, which carries no store label.
         self.engines = []
         # The check engine: readiness answer, and the default seccomp profile path.
         self.engine_ready = 'true'
@@ -116,8 +117,12 @@ class Engine:
         elif args[:1] == ['ps']:
             # As Podman 6.2: `index .Labels` fails in ps templates; JSON works in every version.
             if args[args.index('--format') + 1] == 'json':
-                output = json.dumps([{'Names': [name], 'Labels': {toolchains.engine.STORE_LABEL: store, 'other': 'x'}}
-                                     for name, store in self.engines])
+                labels = [{'other': 'x', **({} if store is None else {toolchains.engine.STORE_LABEL: store})}
+                          for _, store in self.engines]
+                wanted = [arg.removeprefix('label=') for arg in args if arg.startswith('label=')]
+                output = json.dumps([{'Names': [name], 'Labels': label}
+                                     for (name, _), label in zip(self.engines, labels)
+                                     if all(key in label for key in wanted)])
             else:
                 status, error = 125, 'Error: template: ps:1:24: cannot index slice/array with type string'
         elif args[:1] == ['info']:
@@ -772,6 +777,10 @@ class ToolchainTests(unittest.TestCase):
         self.assertIn(['rmi', DIGEST], [call[call.index('--entrypoint') + 3:] for call in self.store_helpers()])
         self.assertFalse((self.library / 'db').exists())
 
+    def store_line(self):
+        """The launcher's store line: every launch reports the library's image store."""
+        return ('store', str(self.library / '.images'))
+
     def old_store(self):
         """Mark the library's store as an earlier Hull's helper leaves it."""
         marker = self.library / '.images/storage/overlay/.has-mount-program'
@@ -936,9 +945,17 @@ class ToolchainTests(unittest.TestCase):
         store = str(self.library / '.images')
         self.engine.engines = [('other-library-engine', str(self.base / 'elsewhere/.images')),
                                ('project-0-engine', store)]
-        with self.assertRaisesRegex(common.SetupError, 'while session engines run: project-0-engine'):
+        index = (self.library / 'index.json').read_text()
+        with self.assertRaises(common.SetupError) as refused:
             toolchains.remove(self.library, 'db', self.env)
+        # always-start-session-engine, design D4: every open session reads the store.
+        self.assertEqual(str(refused.exception),
+                         'Cannot delete ' + DIGEST + ' from the image store: every open session of any Hull wrapper '
+                         'has a container engine that reads it, unless it was started with ' + PROFILE.env('ENGINE') +
+                         '=0 or ' + PROFILE.env('TOOLCHAINS') + '=0 (project-0-engine). Close those sessions, then '
+                         'run the command again. The library is unchanged.')
         self.assertTrue((self.library / 'db').is_dir())
+        self.assertEqual((self.library / 'index.json').read_text(), index)
         self.assertIn(DIGEST, self.engine.store)
         # A replacement that drops the image is refused the same way, before any change.
         other = 'docker.io/library/other@sha256:' + 'c' * 64
@@ -952,6 +969,17 @@ class ToolchainTests(unittest.TestCase):
         self.engine.engines = []
         toolchains.remove(self.library, 'db', self.env)
         self.assertEqual(sorted(self.engine.store), [other])
+
+    def test_engines_without_the_store_do_not_block_removal(self):
+        # toolchain-library: Engines that do not read the store (always-start-session-engine, design D2):
+        # sessions started with <P>_ENGINE=0 have no engine, and those with <P>_TOOLCHAINS=0, or on
+        # an old-format store, have an engine without the store label.
+        toolchains.add(self.library, self.image_recipe(), self.env)
+        self.engine.engines = [('project-0-engine', None), ('other-library-engine', str(self.base / 'x/.images'))]
+        toolchains.remove(self.library, 'db', self.env)
+        self.assertFalse((self.library / 'db').exists())
+        self.assertEqual(self.engine.store, {})
+        self.assertEqual(self.index()['toolchains'], [])
 
     def test_engine_listing_reads_the_json_listing(self):
         # toolchain-library: Image removal waits for idle engines, with any Podman version's listing.
@@ -1014,23 +1042,30 @@ class ToolchainTests(unittest.TestCase):
     def test_images_are_listed_for_the_agent_and_reported_to_the_launcher(self):
         # toolchain-library: Self-describing library for the agent / Images listed for the agent.
         toolchains.add(self.library, self.recipe(), self.env)
+        # always-start-session-engine: a library without images still reports its store.
         lines, _ = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION))
-        self.assertNotIn('store', [line[0] for line in lines])
+        self.assertIn(('store', str(self.library / '.images')), lines)
         toolchains.add(self.library, self.image_recipe(), self.env)
         mixed = self.image_recipe(name='mixed', sources=[{'image': DIGEST, 'path': '/opt/tool'}], path=['bin'])
         self.engine.image_tar = tool_archive(prefix='tool')
         toolchains.add(self.library, mixed, self.env)
         guide = (self.library / 'toolchains.md').read_text()
-        self.assertIn('podman (CONTAINER_HOST) or a Docker-API client (DOCKER_HOST)', guide)
+        # toolchain-library: Images listed for the agent (always-start-session-engine).
+        text = ' '.join(guide.split())
+        self.assertIn('Every session has a private container engine unless the operator started it without one, '
+                      'in which case CONTAINER_HOST is unset.', text)
+        self.assertIn('podman (CONTAINER_HOST) or a Docker-API client (DOCKER_HOST)', text)
+        self.assertIn('images added during a session are available at once.', text)
+        self.assertNotIn('no engine until the next session', text)
         self.assertEqual(guide.count('- Image: `' + DIGEST + '`, for example `podman run --rm ' + DIGEST + '`'), 2)
         items = {item['name']: item for item in self.index()['toolchains']}
         self.assertEqual(items['db']['images'], [{'reference': DIGEST, 'image_id': 'd' * 64}])
         self.assertNotIn('images', items['tool'])
         self.assertEqual(self.index()['schema'], toolchains.SCHEMA)
-        # session-container-engine: Engine for sessions with library images.
+        # session-container-engine: Engine in every session / Library with an image.
         lines, _ = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION))
         self.assertIn(('store', str(self.library / '.images')), lines)
-        # session-container-engine: Engine for sessions with library images / Store written for
+        # session-container-engine: Engine in every session / Store written for
         # fuse-overlayfs: no store line, a warning with the guidance, the other lines kept.
         self.old_store()
         old_lines, warnings = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION),
@@ -1038,7 +1073,8 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(old_lines, [line for line in lines if line[0] != 'store'])
         self.assertTrue([line for line in old_lines if line[0] == 'path'])
         self.assertEqual(len(warnings), 1)
-        self.assertRegex(warnings[0], 'no container engine.*written for fuse-overlayfs.*'
+        self.assertRegex(warnings[0], 'container engine of this session runs without library images.*'
+                                      'written for fuse-overlayfs.*'
                                       'Remove the image toolchains db, mixed with --hull-toolchain remove')
         warned = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION),
                                        env=self.env | {'WRAPPER_HOST_SANDBOX_DIR': str(self.base / 'host')})[1]
@@ -1554,18 +1590,18 @@ class ToolchainTests(unittest.TestCase):
                  archive_bytes=tool_archive(command='mvn'), check=['mvn'])
         self.add(name='node24', env={}, default=False, archive_bytes=tool_archive(command='node'), check=['node'])
         lines, warnings = toolchains.launch_env(self.library, BASE)
-        self.assertEqual(lines, [('path', '/toolchains/java/bin'), ('path', '/toolchains/maven/bin'),
+        self.assertEqual(lines, [('path', '/toolchains/java/bin'), ('path', '/toolchains/maven/bin'), self.store_line(),
                                  ('env', 'JAVA_HOME', '/toolchains/java'), ('env', 'M2', '/tmp/m2')])
         self.assertEqual(warnings, [])
         lines, warnings = toolchains.launch_env(self.library, 'docker.io/library/other@sha256:' + 'e' * 64)
-        self.assertEqual(lines, [])
+        self.assertEqual(lines, [self.store_line()])
         self.assertEqual(len(warnings), 2)
         self.assertTrue(all('verify' in warning for warning in warnings))
 
     def test_launch_env_lists_the_state_of_every_toolchain(self):
         # An empty library has no state lines.
         toolchains.render(toolchains.prepare_library(self.library, avoid=()))
-        self.assertEqual(toolchains.launch_env(self.library, BASE), ([], []))
+        self.assertEqual(toolchains.launch_env(self.library, BASE), ([self.store_line()], []))
         self.add(schema=3, name='spec', sources=[self.archive_source(tool_archive(), label='spec', strip_components=1)],
                  state=['.config/spec', '.local/state/spec'], env={})
         self.add(schema=3, name='side', default=False, state=['.local/share/side'], env={},
@@ -1578,7 +1614,7 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual([line for line in lines if line[0] == 'state'], state)
         # State does not depend on the default environment: a toolchain verified on another base keeps it.
         lines, warnings = toolchains.launch_env(self.library, 'docker.io/library/other@sha256:' + 'e' * 64)
-        self.assertEqual(lines, state)
+        self.assertEqual(lines, [self.store_line(), *state])
         self.assertEqual(len(warnings), 2)
         # A host snapshot, when present, names the recipe.
         snapshots = self.base / 'snapshots'
@@ -1685,7 +1721,7 @@ class ToolchainTests(unittest.TestCase):
         index['toolchains'][0]['env'][PROFILE.env('IMAGE')] = 'from-another-wrapper'
         (self.library / 'index.json').write_text(json.dumps(index))
         lines, warnings = toolchains.launch_env(self.library, BASE)
-        self.assertEqual(lines, [('path', '/toolchains/java/bin'), ('env', 'JAVA_HOME', '/toolchains/java')])
+        self.assertEqual(lines, [('path', '/toolchains/java/bin'), self.store_line(), ('env', 'JAVA_HOME', '/toolchains/java')])
         self.assertEqual(len(warnings), 2)
         for name in (variable, PROFILE.env('IMAGE')):
             self.assertTrue(any(name in warning and 'toolchain java' in warning for warning in warnings), warnings)
@@ -1719,7 +1755,7 @@ class ToolchainTests(unittest.TestCase):
         (self.library / 'index.json').write_text(json.dumps(index))
         with self.agent_variables('AGENT_FLAG', 'AGENT_CODE_'):
             lines, warnings = toolchains.launch_env(self.library, BASE)
-        self.assertEqual(lines, [('path', '/toolchains/java/bin'), ('env', 'JAVA_HOME', '/toolchains/java')])
+        self.assertEqual(lines, [('path', '/toolchains/java/bin'), self.store_line(), ('env', 'JAVA_HOME', '/toolchains/java')])
         self.assertEqual(len(warnings), 2)
         for variable in ('AGENT_FLAG', 'AGENT_CODE_MODE'):
             self.assertTrue(any(variable in warning and 'toolchain java' in warning for warning in warnings), warnings)
@@ -1731,7 +1767,8 @@ class ToolchainTests(unittest.TestCase):
                                 capture_output=True, text=True, env={'HOME': self.env['HOME'], 'PATH': os.environ['PATH']})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ['library\t' + str(self.library), 'path\t/toolchains/tool/bin', 'env\tTOOL_HOME\t/toolchains/tool'])
+                         ['library\t' + str(self.library), 'path\t/toolchains/tool/bin', '\t'.join(self.store_line()),
+                          'env\tTOOL_HOME\t/toolchains/tool'])
         self.add(schema=3, name='spec', default=False, state=['.config/spec'], env={},
                  sources=[self.archive_source(tool_archive(command='spec'), label='spec', strip_components=1)])
         result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env',
@@ -1767,8 +1804,92 @@ class ToolchainTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
                          ['library\t' + str(self.library), 'path\t/toolchains/tool/bin', 'env\tTOOL_HOME\t/toolchains/tool'])
-        self.assertIn('this session gets no container engine', result.stderr)
+        self.assertIn('the container engine of this session runs without library images', result.stderr)
         self.assertIn('Remove the image toolchains db with --hull-toolchain remove', result.stderr)
+
+    def test_launch_env_initializes_the_image_store(self):
+        # session-container-engine: Empty image store at launch (always-start-session-engine, design D3).
+        command = [sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env', '--library', str(self.library)]
+        environment = {'HOME': self.env['HOME'], 'PATH': os.environ['PATH']}
+        store = self.library / '.images'
+        locks = [store / 'storage/overlay-images/images.lock', store / 'storage/overlay-layers/layers.lock']
+        # New library: created by the launch, with the store line and the skeleton.
+        self.assertFalse(self.library.exists())
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('store\t' + str(store), result.stdout.splitlines())
+        self.assertTrue(all(lock.is_file() for lock in locks))
+        self.assertFalse(toolchains.store_format_old(self.library))
+        # A store directory left without lock files, as by a failed add, is initialized.
+        shutil.rmtree(store / 'storage/overlay-images')
+        shutil.rmtree(store / 'storage/overlay-layers')
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('store\t' + str(store), result.stdout.splitlines())
+        self.assertTrue(all(lock.is_file() for lock in locks))
+        # A store with images keeps every file unchanged.
+        locks[0].write_bytes(b'lock state')
+        (store / 'storage/overlay-images/images.json').write_text('[{"id": "' + 'd' * 64 + '"}]')
+        (store / 'storage/overlay' / ('l' * 26)).mkdir(parents=True)
+        (store / 'storage/overlay/.has-mount-program').write_text('false')
+
+        def files():
+            return {str(path): (path.lstat().st_mode, path.lstat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+                    for path in sorted(store.rglob('*')) if not path.is_dir()}
+        before = files()
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('store\t' + str(store), result.stdout.splitlines())
+        self.assertEqual(files(), before)
+        # A .images symbolic link fails, naming the path, and nothing is created at its target.
+        elsewhere = self.base / 'store-link-target'
+        elsewhere.mkdir(mode=0o700)
+        shutil.rmtree(store)
+        store.symlink_to(elsewhere)
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn(str(store) + ' is a symbolic link', result.stderr)
+        self.assertIn('set ' + PROFILE.env('ENGINE') + '=0 to start without a container engine', result.stderr)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_launch_env_without_an_engine_leaves_the_store_alone(self):
+        # session-container-engine: Empty image store at launch / Session without an engine.
+        command = [sys.executable, '-I', str(ROOT / 'setup/toolchains.py'), 'launch-env', '--library', str(self.library),
+                   '--no-engine']
+        environment = {'HOME': self.env['HOME'], 'PATH': os.environ['PATH']}
+        store = self.library / '.images'
+        # A new library gets no store and no store line.
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['library\t' + str(self.library)])
+        self.assertFalse(os.path.lexists(store))
+        # A .images symbolic link is neither checked nor followed.
+        elsewhere = self.base / 'store-link-target'
+        elsewhere.mkdir(mode=0o700)
+        store.symlink_to(elsewhere)
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['library\t' + str(self.library)])
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        store.unlink()
+        # An old-format store with image toolchains gives no warning about an engine.
+        self.add()
+        toolchains.add(self.library, self.image_recipe(), self.env)
+        self.old_store()
+        lines, warnings = toolchains.launch_env(self.library, toolchains.base_reference(toolchains.INSTALLATION),
+                                                env=self.env, engine_enabled=False)
+        self.assertEqual(warnings, [])
+        self.assertFalse([line for line in lines if line[0] == 'store'])
+        self.assertTrue([line for line in lines if line[0] == 'path'])
+        result = subprocess.run(command, capture_output=True, text=True, env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('container engine', result.stderr)
+        self.assertNotIn('store\t' + str(store), result.stdout.splitlines())
+        # Unknown options still fail.
+        result = subprocess.run(command + ['--engine'], capture_output=True, text=True, env=environment)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--no-engine', result.stderr)
 
     def test_launch_env_labels_only_a_library_it_creates_on_selinux_engines(self):
         # support-enforcing-selinux-sessions, design D5: an SELinux launch labels a

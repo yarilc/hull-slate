@@ -170,9 +170,22 @@ class Counted:
 
 
 class Proxy:
-    def __init__(self, profile, audit, *, mirror_profiles=None, mirror_client=None, mirror_cache=None, acls=()):
-        self.provider = profile is not None
+    def __init__(self, profile, audit, *, mirror_profiles=None, mirror_client=None, mirror_cache=None, acls=(),
+                 tunnels=()):
+        # Every provider or mirror-enabled session accepts CONNECT (design D3 of
+        # add-acl-tunnel-grants); a mirror session without tunnel grants has an
+        # empty allowlist, so each CONNECT is denied and recorded.
+        self.provider = profile is not None or mirror_profiles is not None
         self.rules = {(d['host'], d['port']): d.get('addresses') for d in (profile or {}).get('destinations', ())}
+        # A tunnel grant adds its host on port 443 without an address exception,
+        # so every special-range denial applies. A destination the provider
+        # profile already holds keeps its entry and stays a provider tunnel (D4).
+        self.grants = {}
+        for entry in tunnels:
+            destination = (entry['host'], mirror_policy.TUNNEL_PORT)
+            if destination not in self.rules:
+                self.rules[destination] = None
+                self.grants[destination] = entry['id']
         self.audit = audit
         self.active = 0
         self.dns_pending = 0
@@ -325,8 +338,10 @@ class Proxy:
             await stream.channel.frame(OPEN_OK, stream.ident)
             counted = Counted(upstream_reader, upstream_writer)
             upstream_reader = upstream_writer = counted
-            self.audit.request('connect', ident='', method='CONNECT', host=host, port=port, path='',
-                               outcome='allowed', status='open', received=0, sent=0, started=started)
+            # A tunnel admitted only by a grant names it (egress-traffic-log); denials stay unchanged.
+            self.audit.request('connect', ident=self.grants.get((host, port), ''), method='CONNECT', host=host,
+                               port=port, path='', outcome='allowed', status='open', received=0, sent=0,
+                               started=started)
             self.reserve()
             try:
                 parser = await self.inspect(stream, upstream_writer, host)
@@ -350,8 +365,8 @@ class Proxy:
             if upstream_writer:
                 upstream_writer.close()
             if counted is not None:
-                self.audit.request('connect', ident='', method='CONNECT', host=host, port=port, path='',
-                                   outcome='closed', status='closed', received=counted.sent,
+                self.audit.request('connect', ident=self.grants.get((host, port), ''), method='CONNECT', host=host,
+                                   port=port, path='', outcome='closed', status='closed', received=counted.sent,
                                    sent=counted.received, started=started)
 
     async def dependency(self, stream, data):
@@ -458,7 +473,7 @@ def open_mirror_cache(manifest, env=None, *, logs_dir=Path('/logs'), cache_dir=P
                  entries=EPHEMERAL_ENTRIES, ttl=EPHEMERAL_TTL)
 
 
-async def main(*, mirror_resolver=None):
+async def main(*, mirror_resolver=None, connect_fixture=None):
     manifest = json.loads(Path('/config/manifest.json').read_text())
     mode = manifest.get('mode', 'provider')
     if mode not in ('provider', 'mirror') or mode != os.environ.get('EGRESS_MODE', 'provider'):
@@ -468,8 +483,15 @@ async def main(*, mirror_resolver=None):
         policy = load('/config/policy.json')
         profile, policy_identity = selected(policy, os.environ['EGRESS_PROFILE']), revision(policy)
     validate_manifest(manifest, policy_identity, os.environ['EGRESS_PROFILE'], os.environ['EGRESS_SESSION'])
+    if connect_fixture is not None:
+        # Only the qualification fixture entrypoint passes this (design D5 of
+        # add-acl-tunnel-grants): its isolated destination as the mirror session's
+        # allowlist. The production entrypoint passes none and reads no policy.
+        if mode != 'mirror':
+            raise ValueError('the qualification CONNECT fixture requires mirror mode')
+        profile = {'destinations': connect_fixture}
     profiles = client = cache = None
-    acls = []
+    acls, tunnels = [], []
     os.umask(0o077)
     if 'mirror' in manifest:
         content = Path('/config/mirror.json').read_bytes()
@@ -489,14 +511,15 @@ async def main(*, mirror_resolver=None):
             content = Path('/config/acl.json').read_bytes()
             if hashlib.sha256(content).hexdigest() != manifest['acl']:
                 raise ValueError('invalid protected ACL identity')
-            acls = mirror_policy.acl_snapshot(mirror_policy.decode(content, mirror_policy.MAX_ACL_SNAPSHOT))['acls']
+            snapshot = mirror_policy.acl_snapshot(mirror_policy.decode(content, mirror_policy.MAX_ACL_SNAPSHOT))
+            acls, tunnels = snapshot['acls'], snapshot['tunnels']
             policy_identity += f" acl={manifest['acl']}"
     elif mode == 'mirror':
         raise ValueError('missing protected mirror snapshot')
     elif os.environ.get('EGRESS_MIRROR_CACHE') or os.environ.get('EGRESS_MIRROR_CACHE_RO'):
         raise ValueError('invalid protected mirror cache configuration')
     proxy = Proxy(profile, Traffic('/logs', os.environ['EGRESS_SESSION']),
-                  mirror_profiles=profiles, mirror_client=client, mirror_cache=cache, acls=acls)
+                  mirror_profiles=profiles, mirror_client=client, mirror_cache=cache, acls=acls, tunnels=tunnels)
     server = await asyncio.start_unix_server(proxy.handle, '/transport/proxy.sock', limit=MAX_HEADER)
     Path('/transport/ready').write_text(
         f"{policy_identity} guard={manifest['sha256']} mux={MUX_PROTOCOL} tls={ENFORCEMENT} filter={manifest['filter']}\n")

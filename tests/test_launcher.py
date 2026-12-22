@@ -233,9 +233,13 @@ class LauncherCase(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.log = self.base / 'calls.jsonl'
         self.state = self.base / 'state'
+        # Sessions start without their container engine unless a case opts in with
+        # engine_env(), so unrelated cases log no engine calls
+        # (always-start-session-engine, design D8).
         self.env = {'PATH': os.environ['PATH'], 'FIXTURE_SHELL_NETWORK': 'unrestricted',
                     'FAKE_LABEL_HASH': BUILD_HASH,
-                    'FIXTURE_SHELL_MAINTENANCE': '1'}
+                    'FIXTURE_SHELL_MAINTENANCE': '1',
+                    'FIXTURE_SHELL_ENGINE': '0', 'FIXTURE_AGENT_ENGINE': '0'}
         self.env['HOME'] = str(self.base / 'host-home')
         # If HULL_TEST_TMPDIR resides on a host share (for example virtiofs inside
         # a macOS sandbox), place default XDG guest cache/scratch on native /tmp
@@ -360,17 +364,39 @@ class LauncherCase(unittest.TestCase):
 
     ENGINE = 'e' * 64
 
+    def engine_env(self):
+        """Sessions with their default container engine: drop the harness opt-out (design D8).
+
+        The checkout has no prepared seccomp profile, so the launcher derives the
+        engine's from the engine host's default, which the fake reports.
+        """
+        for name in ('FIXTURE_SHELL_ENGINE', 'FIXTURE_AGENT_ENGINE'):
+            self.env.pop(name, None)
+        default = self.base / 'default-seccomp.json'
+        default.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
+        return {'FAKE_SECCOMP': str(default)}
+
     def image_library(self):
-        """A library whose index lists an image toolchain, so sessions get a container engine."""
+        """A library whose index lists an image toolchain, and sessions with their default engine."""
         self.library.mkdir(parents=True, exist_ok=True)
         os.chmod(self.library, 0o700)
         (self.library / 'index.json').write_text(json.dumps({'schema': 1, 'toolchains': [{
             'name': 'db', 'version': '16', 'default': False, 'commands': [], 'path': [], 'env': {}, 'requires': [],
             'notes': [], 'check': ['true'], 'source': [], 'verified': {'base': 'x', 'date': '2026-11-24'},
             'images': [{'reference': 'docker.io/library/db@sha256:' + 'a' * 64, 'image_id': 'd' * 64}]}]}))
-        default = self.base / 'default-seccomp.json'
-        default.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
-        return {'FAKE_SECCOMP': str(default)}
+        return self.engine_env()
+
+    def engine_volumes_and_labels(self):
+        run = self.engine_run()
+        return ([run[i + 1] for i, arg in enumerate(run) if arg == '--volume'],
+                [run[i + 1] for i, arg in enumerate(run) if arg == '--label'])
+
+    def session_variables(self):
+        """CONTAINER_HOST and DOCKER_HOST as the session container gets them: set values, unset names."""
+        create = self.create()
+        values = [arg for arg in create if arg.startswith(('CONTAINER_HOST=', 'DOCKER_HOST='))]
+        unsets = [a for i, a in enumerate(create[1:]) if create[i] == '--unsetenv' and a in ('CONTAINER_HOST', 'DOCKER_HOST')]
+        return values, unsets
 
     def engine_run(self):
         return next((c for c in self.calls() if c[:2] == ['run', '--detach']), None)
@@ -724,7 +750,7 @@ class LauncherArgumentTests(LauncherCase):
         # passes its check and the launch stops at the invalid memory budget, which
         # the core validates later, before any engine query. A rejected form in the
         # same launch stops with its own message, which proves it is checked first.
-        for variable in ('FIXTURE_SHELL_TOOLCHAINS', 'FIXTURE_SHELL_TRUST_HOST_CA'):
+        for variable in ('FIXTURE_SHELL_TOOLCHAINS', 'FIXTURE_SHELL_ENGINE', 'FIXTURE_SHELL_TRUST_HOST_CA'):
             for value in ('1', 'true', 'TrUe', 'yes', 'YES', '', '0', 'false', 'FALSE', 'no', 'NO'):
                 with self.subTest(variable=variable, accepted=value):
                     result = self.run_wrapper(**{variable: value, 'FIXTURE_SHELL_MEMORY_LIMIT': '0'})
@@ -909,6 +935,8 @@ class LauncherHostStateTests(LauncherCase):
                 result = self.run_wrapper(*options, FIXTURE_SHELL_PODMAN='1')
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('FIXTURE_SHELL_PODMAN=1: host Podman delegation was removed', result.stderr)
+                # always-start-session-engine, design D5: sessions already have their own engine.
+                self.assertIn('every session already has its own container engine', result.stderr)
                 self.assertIn('--hull-toolchain add', result.stderr)
                 self.assertEqual(self.calls(), [])
 
@@ -2198,15 +2226,22 @@ class LauncherMountImageTests(LauncherCase):
         for route in ('https://raw.githubusercontent.com/octo-org/docs-site/',
                       'https://github.com/octo-org/docs-site/archive/', 'https://codeload.github.com/octo-org/docs-site/'):
             self.assertIn(route, result.stdout)
+        result = self.run_wrapper('--hull-acl', 'add', '--tunnel', 'GitHub.com')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('opens CONNECT tunnels to github.com:443 with full access', result.stdout)
+        self.assertIn('methods, paths and bodies inside the tunnel are not inspected', result.stdout)
         result = self.run_wrapper('--hull-acl', 'list')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('github.com/octo-org/docs-site', result.stdout)
+        self.assertIn('\tread\tgithub.com/octo-org/docs-site', result.stdout)
+        self.assertIn('\ttunnel\tgithub.com:443 (full access', result.stdout)
         self.assertIn(f'Project: {self.project.resolve()}', result.stdout)
         for args, message in ((('--hull-shell', '--hull-acl', 'list'), '--hull-acl must be the first argument'),
                               (('-c', 'true', '--hull-acl'), '--hull-acl must be the first argument'),
                               (('--hull-acl', 'snapshot', '--project', '/'), 'use --hull-acl add, list, or remove'),
                               (('--hull-acl', 'count', '--project', '/'), 'use --hull-acl add, list, or remove'),
                               (('--hull-acl', 'add', 'http://example.org/'), 'must use https'),
+                              (('--hull-acl', 'add', '--tunnel', 'github.com:8443'), 'port 443'),
+                              (('--hull-acl', 'add', '--tunnel'), 'usage: --hull-acl'),
                               (('--hull-acl',), 'usage: --hull-acl')):
             with self.subTest(args=args):
                 result = self.run_wrapper(*args)
@@ -2214,13 +2249,19 @@ class LauncherMountImageTests(LauncherCase):
                 self.assertIn(message, result.stderr)
         self.assertEqual(self.calls(), [])
         result = self.run_wrapper('--hull-help')
-        self.assertIn('--hull-acl        manage read-only web ACLs of the current project', result.stdout)
+        self.assertIn('--hull-acl        manage read ACLs and tunnel grants of the current project', result.stdout)
         self.assertIn('details: --hull-acl help', result.stdout)
         self.assertIn('a path itself can carry data to them', result.stdout)
         result = self.run_wrapper('--hull-acl', 'help')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('add <rule>', result.stdout)
         self.assertIn('https://<host>[:<port>]/<prefix>', result.stdout)
+        # The tunnel kind and its disclosure are described apart from the read rules.
+        self.assertIn('add --tunnel <host>', result.stdout)
+        self.assertLess(result.stdout.index('read ACL '), result.stdout.index('tunnel grant '))
+        for text in ('two-way channel to everything', 'are not inspected', 'client credentials are not removed',
+                     'can receive session data'):
+            self.assertIn(text, result.stdout.replace('\n                 ', ' '))
 
     def test_unsafe_toolchain_library_stops_before_engine_operations(self):
         self.library.mkdir(parents=True, mode=0o700)
@@ -2535,7 +2576,7 @@ save(root / 'setup.json', value)
             os.close(slave)
             os.close(master)
 
-    def test_explicit_mirror_uses_restricted_entry_without_provider_settings(self):
+    def test_explicit_mirror_uses_restricted_entry_with_the_connect_frontend(self):
         values = self.restricted_fixture()
         runtime = self.base / 'egress'
         runtime.mkdir(mode=0o700)
@@ -2548,16 +2589,21 @@ save(root / 'setup.json', value)
                      and any(arg.startswith('CONTAINER_NAME=') for arg in call))
         command = self.created_command(agent)
         self.assertIn('--mirror', command)
-        self.assertIn('--mirror-only', command)
+        # Both relay listeners and the proxy variables, without a provider policy or profile.
+        self.assertIn('--mirror-with-provider', command)
+        self.assertNotIn('--mirror-only', command)
         self.assertNotIn('--provider', command)
-        self.assertNotIn('HTTPS_PROXY=http://127.0.0.1:18080', agent)
+        for value in ('HTTP_PROXY=http://127.0.0.1:18080', 'HTTPS_PROXY=http://127.0.0.1:18080',
+                      'http_proxy=http://127.0.0.1:18080', 'https_proxy=http://127.0.0.1:18080',
+                      'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=localhost,127.0.0.1,::1'):
+            self.assertIn(value, agent)
 
     def test_project_acls_are_announced_and_snapshotted_at_launch(self):
         values = self.mirror_values()
         result = self.run_wrapper('-c', 'true', **values)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('fixture-shell: project ACLs: none (add one on the host with --hull-acl add <rule>)',
-                      result.stderr)
+        self.assertIn('fixture-shell: project ACLs: none (add one on the host with --hull-acl add <rule> '
+                      'or --hull-acl add --tunnel <host>)', result.stderr)
         self.assertLess(result.stderr.index('network mode=mirror'), result.stderr.index('project ACLs: none'))
         # hull-fetch, in the mounted client files, follows the image PATH.
         self.assertIn('PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/hull-egress/client',
@@ -2583,14 +2629,24 @@ subprocess.run([{str(self.wrapper)!r}, '--hull-acl', 'add', 'https://docs.test/v
         self.assertIn('project ACLs (2):', result.stderr)
         self.assertIn('  https://docs.test/v2/ (1 route)', result.stderr)
         self.assertNotIn('inactive in offline mode', result.stderr)
+        # A tunnel grant is announced after the read ACLs, marked as full access.
+        self.assertEqual(self.run_wrapper('--hull-acl', 'add', '--tunnel', 'github.com').returncode, 0)
+        result = self.run_wrapper('-c', 'true', **values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('fixture-shell: project ACLs (3):\n', result.stderr)
+        self.assertIn('fixture-shell:   https://docs.test/v2/ (1 route)\n'
+                      'fixture-shell:   tunnel github.com:443 (full access: methods, paths and bodies not inspected)\n',
+                      result.stderr)
+        self.assertIn('client credentials are not removed', result.stderr)
 
     def test_offline_launch_reports_inactive_acls_without_a_gateway(self):
         values = self.restricted_fixture()
         result = self.run_wrapper('-c', 'true', **values)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('project ACL', result.stderr)
-        for rule in ('github.com/octo-org/docs-site', 'https://docs.test/v2/'):
-            self.assertEqual(self.run_wrapper('--hull-acl', 'add', rule).returncode, 0)
+        # One read ACL and one tunnel grant count as two inactive ACLs.
+        for args in (('github.com/octo-org/docs-site',), ('--tunnel', 'github.com')):
+            self.assertEqual(self.run_wrapper('--hull-acl', 'add', *args).returncode, 0)
         self.log.unlink(missing_ok=True)
         result = self.run_wrapper('-c', 'true', **values)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2685,10 +2741,7 @@ subprocess.run([{str(self.wrapper)!r}, '--hull-acl', 'add', 'https://docs.test/v
                             'requires': [], 'notes': [], 'check': ['true'], 'source': [],
                             'verified': {'base': 'x@sha256:' + 'a' * 64, 'date': '2026-12-01'},
                             'images': [{'reference': 'localhost/img:1', 'image_id': 'a' * 64}]}]}))
-        seccomp = self.base / 'default-seccomp.json'
-        seccomp.write_text(json.dumps({'syscalls': [{'names': ['read'], 'action': 'SCMP_ACT_ALLOW'}]}))
-        ca_env = selinux | {'FIXTURE_SHELL_TRUST_HOST_CA': '1', 'FIXTURE_SHELL_CA_BUNDLE': str(ca),
-                            'FAKE_SECCOMP': str(seccomp)}
+        ca_env = selinux | self.engine_env() | {'FIXTURE_SHELL_TRUST_HOST_CA': '1', 'FIXTURE_SHELL_CA_BUNDLE': str(ca)}
         result = self.run_wrapper('-c', 'true', **ca_env)
         self.assertEqual(result.returncode, 0, result.stderr)
         records = [json.loads(line) for line in ca_log.read_text().splitlines()]
@@ -3001,7 +3054,7 @@ class LauncherEngineTests(LauncherCase):
     """The session container engine (session-container-engine)."""
 
     def test_session_engine_owns_the_network_and_joins_the_session(self):
-        # session-container-engine: Engine for sessions with library images / Loopback endpoint /
+        # session-container-engine: Engine in every session / Loopback endpoint /
         # Engine mounts only the workspace and the image store / Engine lifecycle follows the session.
         engine_env = self.image_library()
         restricted = self.restricted_fixture()
@@ -3051,27 +3104,25 @@ class LauncherEngineTests(LauncherCase):
                 hosts = Path(str(self.log) + '.hosts').read_text()
                 self.assertIn('127.0.0.1\tlocalhost\n', hosts)
                 self.assertIn('127.0.0.1\t' + 'a' * 12 + ' my-project-', hosts)
-                self.assertIn('selected budgets are 2 CPUs, 4294967296 bytes of memory and 921 tasks',
+                self.assertIn('selected budgets are 4 CPUs, 4294967296 bytes of memory and 921 tasks',
                               result.stderr)
                 budgets = ('--memory=', '--cpus=', '--pids-limit=')
                 self.assertEqual([arg for arg in create if arg.startswith(budgets)],
                                  ['--memory=6442450944', '--cpus=4', '--pids-limit=1024'])
                 self.assertEqual([arg for arg in run if arg.startswith(budgets)],
-                                 ['--memory=4294967296', '--cpus=2', '--pids-limit=921'])
+                                 ['--memory=4294967296', '--cpus=4', '--pids-limit=921'])
 
     def test_engine_budgets_scale_with_the_sandbox_and_warn_when_adjusted(self):
         image_env = self.image_library()
         cases = (
-            ('8', '12g', '2048', '6', 10 << 30, 1843, ()),
-            ('3.25', '2561m', '144', '1.250', 513 << 20, 129, ()),
-            ('3', '2560m', '143', '1', 512 << 20, 128, ()),
-            ('2.5', '2g', '100', '1', 512 << 20, 128,
-             ('CPU budget adjusted (sandbox 2.5, calculated 0.500, selected 1)',
-              'memory budget adjusted (sandbox 2147483648 bytes, calculated 0 bytes, selected 536870912 bytes)',
+            ('8', '12g', '2048', '8', 10 << 30, 1843, ()),
+            ('3.25', '2561m', '144', '3.250', 513 << 20, 129, ()),
+            ('3', '2560m', '143', '3', 512 << 20, 128, ()),
+            ('2.5', '2g', '100', '2.500', 512 << 20, 128,
+             ('memory budget adjusted (sandbox 2147483648 bytes, calculated 0 bytes, selected 536870912 bytes)',
               'PID budget adjusted (sandbox 100, calculated 90, selected 128)')),
             ('0.5', '256m', '128', '0.500', 256 << 20, 128,
-             ('CPU budget adjusted (sandbox 0.5, calculated -1.500, selected 0.500)',
-              'memory budget adjusted (sandbox 268435456 bytes, calculated -1879048192 bytes, selected 268435456 bytes)',
+             ('memory budget adjusted (sandbox 268435456 bytes, calculated -1879048192 bytes, selected 268435456 bytes)',
               'PID budget adjusted (sandbox 128, calculated 115, selected 128)')),
         )
         for cpu, memory, pids, engine_cpu, engine_memory, engine_pids, warnings in cases:
@@ -3085,29 +3136,122 @@ class LauncherEngineTests(LauncherCase):
                 self.assertIn(f'--cpus={cpu}', create)
                 self.assertIn(f'--pids-limit={pids}', create)
                 self.assertIn(f'--cpus={engine_cpu}', run)
+                # Equal default CPU weights: neither container sets one (design D2).
+                self.assertEqual([arg for arg in run + create if arg.startswith(('--cpu-shares', '--cpu-weight'))],
+                                 [])
                 self.assertIn(f'--memory={engine_memory}', run)
                 self.assertIn(f'--pids-limit={engine_pids}', run)
+                self.assertNotIn('CPU budget adjusted', result.stderr)
                 prefix = 'WARNING: container engine '
                 self.assertEqual([line.split(prefix, 1)[1] for line in result.stderr.splitlines() if prefix in line],
                                  list(warnings))
 
-    def test_no_engine_without_images_or_without_the_library(self):
-        # session-container-engine: Library without images / Library mount disabled.
-        small = dict(FIXTURE_SHELL_CPU_LIMIT='1', FIXTURE_SHELL_MEMORY_LIMIT='256m', FIXTURE_SHELL_PIDS_LIMIT='64')
-        result = self.run_wrapper('-c', 'true', **small)
+    def test_engine_without_images_and_without_the_library(self):
+        # session-container-engine: Engine in every session / Library without images / Library mount
+        # disabled; Engine mounts only the workspace and the image store / Engine without the library.
+        engine_env = self.engine_env()
+        workspace = str(self.project.resolve())
+        result = self.run_wrapper('-c', 'true', **engine_env)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIsNone(self.engine_run())
-        self.assertNotIn('WARNING: container engine ', result.stderr)
-        unsets = [a for i, a in enumerate(self.create()[1:]) if self.create()[i] == '--unsetenv']
-        self.assertIn('CONTAINER_HOST', unsets)
-        self.assertIn('DOCKER_HOST', unsets)
-        engine_env = self.image_library()
+        self.assertIsNotNone(self.engine_run())
+        volumes, labels = self.engine_volumes_and_labels()
+        self.assertEqual(volumes, ['/var/lib/hull-engine', str(self.library / '.images/storage') + ':/var/lib/shared:ro',
+                                   workspace + ':' + workspace + ':rw'])
+        self.assertIn('hull-engine.store=' + str(self.library / '.images'), labels)
+        self.assertTrue((self.library / '.images/storage/overlay-images/images.lock').is_file())
+        self.assertEqual(self.session_variables(),
+                         (['CONTAINER_HOST=tcp://127.0.0.1:2375', 'DOCKER_HOST=tcp://127.0.0.1:2375'], []))
+        # Without the library the engine still starts, on its own empty store only.
+        self.image_library()
         self.log.unlink()
-        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_TOOLCHAINS='0', **small, **engine_env)
+        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_TOOLCHAINS='0', **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(self.engine_run())
+        volumes, labels = self.engine_volumes_and_labels()
+        self.assertEqual(volumes, ['/var/lib/hull-engine', workspace + ':' + workspace + ':rw'])
+        self.assertFalse([label for label in labels if label.startswith('hull-engine.store')])
+        self.assertFalse([arg for arg in self.engine_run() if str(self.library) in arg])
+        self.assertEqual(self.session_variables(),
+                         (['CONTAINER_HOST=tcp://127.0.0.1:2375', 'DOCKER_HOST=tcp://127.0.0.1:2375'], []))
+
+    def test_engine_can_be_disabled_for_one_launch(self):
+        # session-container-engine: Engine disabled for one launch / Restricted session without an engine.
+        engine_env = self.image_library()
+        restricted = self.restricted_fixture()
+        # The fixture's qualification check reports its arguments.
+        (Path(self.wrapper).parent / 'network/qualify.py').write_text(
+            'import sys\nprint("qualification call:", *sys.argv[1:], file=sys.stderr)\n')
+        for value in ('0', 'false', 'no', 'NO'):
+            for mode, values in (('unrestricted', {}), ('offline', restricted)):
+                with self.subTest(value=value, mode=mode):
+                    self.log.unlink(missing_ok=True)
+                    result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_ENGINE=value,
+                                              **(values | engine_env | {'FIXTURE_SHELL_NETWORK': mode}))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsNone(self.engine_run())
+                    self.assertFalse([call for call in self.calls() if self.ENGINE in call
+                                      or 'label=hull-engine.owner' in call or call[:3] == ['image', 'exists',
+                                                                                          'localhost/fixture-shell-engine:latest']])
+                    self.assertEqual(self.session_variables(), ([], ['CONTAINER_HOST', 'DOCKER_HOST']))
+                    self.assertFalse([arg for arg in self.create() if arg.startswith('container:')])
+                    if mode == 'offline':
+                        self.assertIn('qualification call: check\n', result.stderr)
+        # With the engine, the same restricted launch asks for the engine's qualification.
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper('-c', 'true', **(restricted | engine_env))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('qualification call: check --engine\n', result.stderr)
+        self.assertIsNotNone(self.engine_run())
+
+    def test_session_without_an_engine_leaves_the_store_alone(self):
+        # session-container-engine: Empty image store at launch / Session without an engine / Unsafe store path.
+        engine_env = self.image_library()
+        store = self.library / '.images'
+        elsewhere = self.base / 'store-link-target'
+        elsewhere.mkdir(mode=0o700)
+        store.symlink_to(elsewhere)
+        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_ENGINE='0', **engine_env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(self.engine_run())
-        self.assertNotIn('WARNING: container engine ', result.stderr)
-        self.assertFalse([arg for arg in self.create() if arg.startswith('CONTAINER_HOST=')])
+        self.assertEqual(list(elsewhere.iterdir()), [])
+        self.assertTrue(any(v.endswith(':/toolchains:ro,nosuid,nodev') for v in self.volumes()))
+        # With the engine, the same launch stops before any container, naming both opt-outs.
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper('-c', 'true', **engine_env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(store) + ' is a symbolic link', result.stderr)
+        self.assertIn('set FIXTURE_SHELL_ENGINE=0 to start without a container engine', result.stderr)
+        self.assertIn('set FIXTURE_SHELL_TOOLCHAINS=0', result.stderr)
+        self.assertFalse([call for call in self.calls() if call[:1] in (['run'], ['create'])])
+        # An old-format store gives a session without an engine no warning about one.
+        store.unlink()
+        marker = store / 'storage/overlay/.has-mount-program'
+        marker.parent.mkdir(parents=True, mode=0o700)
+        marker.write_text('true')
+        self.log.unlink(missing_ok=True)
+        result = self.run_wrapper('-c', 'true', FIXTURE_SHELL_ENGINE='0', **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('container engine', result.stderr)
+        self.assertIsNone(self.engine_run())
+
+    def test_old_format_store_gives_an_engine_without_the_store(self):
+        # session-container-engine: Store written for fuse-overlayfs.
+        engine_env = self.image_library()
+        marker = self.library / '.images/storage/overlay/.has-mount-program'
+        marker.parent.mkdir(parents=True, mode=0o700)
+        marker.write_text('true')
+        result = self.run_wrapper('-c', 'true', **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the container engine of this session runs without library images', result.stderr)
+        self.assertIn('written for fuse-overlayfs', result.stderr)
+        self.assertIsNotNone(self.engine_run())
+        volumes, labels = self.engine_volumes_and_labels()
+        workspace = str(self.project.resolve())
+        self.assertEqual(volumes, ['/var/lib/hull-engine', workspace + ':' + workspace + ':rw'])
+        self.assertFalse([label for label in labels if label.startswith('hull-engine.store')])
+        self.assertTrue(any(v.endswith(':/toolchains:ro,nosuid,nodev') for v in self.volumes()))
+        self.assertEqual(marker.read_text(), 'true')
+        self.assertFalse((self.library / '.images/storage/overlay-images').exists())
 
     def test_engine_failures_stop_the_launch_before_the_session(self):
         # session-container-engine: Engine fails to start.
@@ -3125,9 +3269,35 @@ class LauncherEngineTests(LauncherCase):
                 result = self.run_wrapper('-c', 'true', **(engine_env | extra))
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message, result.stderr)
+                # session-container-engine: Engine errors name the opt-out.
+                self.assertIn('set FIXTURE_SHELL_ENGINE=0 to start the session without a container engine', result.stderr)
                 self.assertFalse([c for c in self.calls() if c[0] == 'create'])
                 removed = ['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE] in self.calls()
                 self.assertEqual(removed, started)
+
+    def test_engine_readiness_is_polled_every_quarter_second(self):
+        # always-start-session-engine, design D6: every session waits for its engine,
+        # polled every 0.25 s within the 30-second budget.
+        engine_env = self.image_library()
+        sleeps = self.base / 'sleeps.log'
+        sleep = self.bin / 'sleep'
+        sleep.write_text('#!/bin/sh\necho "$@" >> "$FAKE_SLEEPS"\nexit 0\n')
+        sleep.chmod(0o755)
+        polls = Path(str(self.log) + '.engine-polls')
+        result = self.run_wrapper('-c', 'true', FAKE_ENGINE_READY_AFTER='3', FAKE_SLEEPS=str(sleeps), **engine_env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(polls.read_text(), '3')
+        self.assertEqual(sleeps.read_text().splitlines(), ['0.25', '0.25'])
+        # An engine that never answers stops the launch after 120 polls, 30 seconds of sleeps.
+        self.log.unlink()
+        polls.unlink()
+        sleeps.unlink()
+        result = self.run_wrapper('-c', 'true', FAKE_ENGINE_READY='false', FAKE_SLEEPS=str(sleeps), **engine_env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('did not answer as a rootless engine within 30 seconds', result.stderr)
+        self.assertEqual(polls.read_text(), '120')
+        self.assertEqual(sleeps.read_text().splitlines(), ['0.25'] * 119)
+        self.assertFalse([c for c in self.calls() if c[0] == 'create'])
 
     def test_signal_removes_the_engine_with_the_session(self):
         # session-container-engine: Engine lifecycle follows the session / Session ends.
@@ -3158,7 +3328,7 @@ class LauncherEngineTests(LauncherCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 run, create = self.engine_run(), self.create()
                 delegated = controllers[1:-1].split() if manager == 'systemd' else []
-                for resource, option in (('memory', '--memory=4294967296'), ('cpu', '--cpus=2')):
+                for resource, option in (('memory', '--memory=4294967296'), ('cpu', '--cpus=4')):
                     self.assertEqual(option in run, resource in delegated)
                     notice = 'memory' if resource == 'memory' else 'CPU'
                     self.assertEqual(f'container engine {notice} budget not enforced:' in result.stderr,
@@ -3208,6 +3378,7 @@ class LauncherEngineTests(LauncherCase):
                 result = self.run_wrapper('-c', 'true', **engine_env, **env)
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(message, result.stderr)
+                self.assertIn('set FIXTURE_SHELL_ENGINE=0 to start the session without a container engine', result.stderr)
                 self.assertFalse(any(c[0] == 'create' for c in self.calls()))
                 self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], self.calls())
 
@@ -3241,6 +3412,7 @@ class LauncherEngineTests(LauncherCase):
                         self.assertNotIn(notice, result.stderr)
                     continue
                 self.assertIn(message, result.stderr)
+                self.assertIn('set FIXTURE_SHELL_ENGINE=0 to start the session without a container engine', result.stderr)
                 self.assertFalse(any(call[0] == 'create' for call in calls))
                 self.assertIn(['rm', '--force', '--volumes', '--time', '0', '--ignore', self.ENGINE], calls)
 
@@ -3752,7 +3924,7 @@ pathlib.Path({str(self.base / 'pointers')!r}).write_text(json.dumps([str(session
         help_text = self.run_wrapper('--hull-help').stdout
         self.assertIn('--hull-netlog     show the traffic log of the current project', help_text)
         self.assertIn('details: --hull-netlog help', help_text)
-        self.assertIn('[--follow] [--session <n>] [--json]', self.run_wrapper('--hull-netlog', 'help').stdout)
+        self.assertIn('[--follow | --denied] [--session <n>] [--json]', self.run_wrapper('--hull-netlog', 'help').stdout)
         first = json.dumps({'time': 1, 'kind': 'mirror', 'id': 'rocky/os', 'method': 'GET', 'host': 'packages.test',
                             'port': 443, 'path': '/first', 'outcome': 'allowed', 'status': 200, 'bytes_out': 1,
                             'bytes_in': 2, 'duration_ms': 3, 'reason': ''}) + '\n'
@@ -3790,6 +3962,27 @@ time.sleep(1)
         result = self.run_wrapper('--hull-netlog', '--session', '3', **values)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('only 2 retained traffic log(s) exist', result.stderr)
+
+    def test_denied_summary_reads_the_retained_log_without_an_engine(self):
+        values = self.mirror_values()
+        runtime = self.base / 'egress'
+        logs = runtime / 'netlog' / hashlib.sha256(str(self.project.resolve()).encode()).hexdigest()
+        logs.mkdir(parents=True, mode=0o700)
+        logs.parent.chmod(0o700)
+        denied = [{'time': 1796738790 + index, 'session': 's', 'kind': 'connect', 'outcome': 'denied',
+                   'host': 'github.com', 'port': 443, 'reason': 'policy-denied'} for index in range(3)]
+        retained = logs / '20261220T100000Z-session.Ret41n3d.jsonl'
+        retained.write_text(''.join(json.dumps(record) + '\n' for record in denied))
+        retained.chmod(0o600)
+        result = self.run_wrapper('--hull-netlog', '--denied', **values)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('retained log ' + retained.name, result.stderr)
+        self.assertNotIn('warning', result.stderr)
+        self.assertRegex(result.stdout, r'^connect github.com:443 count=3 first=\S+ \S+ last=\S+ \S+ reasons=policy-denied\n'
+                                        r'  fixture-shell --hull-acl add --tunnel github.com\n$')
+        self.assertEqual(json.loads(self.run_wrapper('--hull-netlog', '--denied', '--json', **values).stdout)['count'], 3)
+        self.assertIn('usage: --hull-netlog', self.run_wrapper('--hull-netlog', '--denied', '--follow', **values).stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_traffic_log_retention_failure_keeps_the_exit_status(self):
         values = self.mirror_values()
@@ -4039,8 +4232,10 @@ class AgentProfileSettingsTests(unittest.TestCase):
         self.project.mkdir()
         self.log = self.base / 'calls.jsonl'
         self.hooks = self.base / 'hooks.log'
+        # Without the session engine, as in LauncherCase (always-start-session-engine, design D8).
         self.env = {'PATH': str(self.bin) + ':' + os.environ['PATH'], 'HOME': str(self.base / 'home'),
-                    'FAKE_LOG': str(self.log), 'FIXTURE_HOOK_LOG': str(self.hooks), 'FAKE_LABEL_HASH': BUILD_HASH}
+                    'FAKE_LOG': str(self.log), 'FIXTURE_HOOK_LOG': str(self.hooks), 'FAKE_LABEL_HASH': BUILD_HASH,
+                    'FIXTURE_SHELL_ENGINE': '0', 'FIXTURE_AGENT_ENGINE': '0'}
         base_fs = subprocess.run(['findmnt', '-n', '-o', 'FSTYPE', '-T', str(self.base)],
                                  capture_output=True, text=True).stdout.strip()
         if base_fs in ('virtiofs', 'drvfs', '9p', 'vboxsf', 'fuse.osxfs'):

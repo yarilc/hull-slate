@@ -510,6 +510,21 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(value['network'], 'unrestricted')
         self.assertNotIn('Residual exfiltration', output)
 
+    def test_state_explanation_names_shared_directories(self):
+        for directories, expected in (
+            ((), 'no other'),
+            (('.local/share/fixture', '.local/state/fixture'), '.local/share/fixture, .local/state/fixture'),
+        ):
+            with self.subTest(directories=directories), patch.object(setup.PROFILE, 'shared_dirs', directories):
+                _, output = self.questionnaire_output([
+                    str(self.base / 'installed'), 'unrestricted', '', 'shared', '', 'no', 'no', '', '', '', '', 'no',
+                    str(self.bin / COMMAND), ''])
+                lines = output.splitlines()
+                prompt = next(index for index, line in enumerate(lines) if line.startswith('State mode ['))
+                self.assertEqual(lines[prompt - 1],
+                                 f'shared exposes your selected host {setup.NAME} credentials and shared {expected} '
+                                 'configuration. isolated starts a fresh private home; nothing is copied.')
+
     def test_launch_service_checks_endpoints_then_the_user_manager(self):
         runtime = str(self.base / 'runtime')
         default = 'unix://' + runtime + '/podman/podman.sock'
@@ -2327,6 +2342,13 @@ exec python3 -c 'import json,os; print(json.dumps(sorted(k for k in os.environ i
         self.assertEqual((env[name('MEMORY_LIMIT')], env[name('CPU_LIMIT')]), ('8g', '1.5'))
         self.assertEqual((env[name('PIDS_LIMIT')], env[name('RUN_TIMEOUT')]), ('2048', ''))
         self.assertEqual((stripped[name('PIDS_LIMIT')], stripped[name('RUN_TIMEOUT')]), ('1024', '60'))
+
+    def test_smoke_ignores_an_inherited_engine_opt_out(self):
+        # always-start-session-engine, design D7: setup and its smoke session start the
+        # default engine; managed launches still inherit the operator's opt-out.
+        with patch.dict(os.environ, self.env | {name('ENGINE'): '0'}, clear=True):
+            self.assertNotIn(name('ENGINE'), common.runtime_environment(self.value, self.base, overrides=False))
+            self.assertEqual(common.runtime_environment(self.value, self.base)[name('ENGINE')], '0')
 
     def test_local_endpoint_leaves_container_host_unset(self):
         # Podman treats a set CONTAINER_HOST as a remote context even when it is empty.

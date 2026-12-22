@@ -123,12 +123,15 @@ class NetworkRuntime(unittest.TestCase):
         self.runtime = self.base / 'runtime'
         self.runtime.mkdir(mode=0o700)
         (self.base / 'home').mkdir(mode=0o700)
+        # Sessions start without their container engine (always-start-session-engine,
+        # design D8).
         self.env = {'PATH': os.environ['PATH'], 'HOME': str(self.base / 'home'),
                     'CONTAINER_HOST': os.environ['CONTAINER_HOST'], 'TMPDIR': str(self.base),
                     # Ordinary launches require explicit mode since N20.
                     'HULL_SLATE_NETWORK': 'offline',
                     'HULL_SLATE_STATE_DIR': str(self.base / 'state'),
                     'HULL_SLATE_IMAGE': IMAGE,
+                    'HULL_SLATE_ENGINE': '0',
                     'HULL_SLATE_NETWORK_RUNTIME_DIR': str(self.runtime)}
         self._qualified = set()
 

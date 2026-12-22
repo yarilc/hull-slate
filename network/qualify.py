@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_GATE = None
 # Connected Unix positive-control endpoints served by the confined fixture.
 UNIX_CONTROLS = ('external.sock', 'seq.sock', 'dgram.sock')
+# The controlled TLS peer of the TLS phase: the provider fixture policy's only
+# destination, and the mirror fixture proxy's session allowlist (connect.json).
+FIXTURE_DESTINATION = {'host': 'qualification.invalid', 'port': 8443, 'addresses': ['127.0.0.1']}
 sys.path.insert(0, str(ROOT / 'network'))
 from policy import PolicyError, canonical, load, trusted_path
 import agent_budgets
@@ -311,10 +314,17 @@ class Gate:
             if identity['mode'] == 'provider':
                 policy = load(self.env[name('NETWORK_POLICY')], PROFILE.policy_rules())
                 policy['profiles']['qualification-fixture'] = dict(authentication='custom', disable_optional_traffic=True,
-                    destinations=[dict(host='qualification.invalid', port=8443, addresses=['127.0.0.1'])])
+                    destinations=[dict(FIXTURE_DESTINATION)])
                 policy_path = phase / 'policy.json'; policy_path.write_bytes(canonical(policy)); policy_path.chmod(0o600)
                 env.update({name('NETWORK_PROFILE'): 'qualification-fixture',
                             name('NETWORK_POLICY'): str(policy_path)})
+            else:
+                # Mirror mode accepts no policy file: the fixture proxy takes the same
+                # destination as its session allowlist (design D5 of add-acl-tunnel-grants),
+                # outside every project ACL store.
+                fixture = phase / 'connect.json'
+                fixture.write_bytes(canonical({'schema': 1, 'destinations': [dict(FIXTURE_DESTINATION)]}))
+                fixture.chmod(0o600)
         # The Unix fixture relabels this gate-created tree; the control and the
         # guarded probe use it as relabeled, in every mode.
         control = ['podman', 'run', '--rm', *self.common(identity['runtime'], network),
@@ -353,7 +363,7 @@ class Gate:
                     if len(sessions) != 1:
                         raise GateError('ambiguous fixture proxy ownership')
                     logs = sessions[0] / 'logs'
-                    if identity['mode'] == 'provider':
+                    if identity['mode'] in ('mirror', 'provider'):
                         counts = logs / 'qualification-counts.json'
                         deadline = time.monotonic() + 3
                         values = []
@@ -400,11 +410,12 @@ class Gate:
         store. Nested probes run from the engine image's skeleton root file
         system with its /usr, so no image store is needed.
         """
-        store = work / 'engine-store'
-        # An empty read-only store still needs its lock files, as in the engine image's own.
-        for kind in ('images', 'layers'):
-            (store / 'storage' / ('overlay-' + kind)).mkdir(parents=True, mode=0o700)
-            (store / 'storage' / ('overlay-' + kind) / (kind + '.lock')).touch()
+        # An empty read-only store still needs its lock files: the one skeleton
+        # that launches also create in the library (always-start-session-engine, design D3).
+        try:
+            store = engine_module.initialize_store(work / 'engine-store')
+        except engine_module.EngineError as error:
+            raise GateError(str(error)) from None
         name = PROFILE.name + '-qualification-engine-' + self.token[:12]
         options = engine_module.container_options(name=name, seccomp=ROOT / records.ENGINE_SECCOMP, store=store,
                                                   labels=[PROFILE.label('qualification') + '=' + self.token])
@@ -508,7 +519,8 @@ def require_engine(argv, identity):
     """A launch that starts a container engine needs an installation with a qualified engine."""
     if '--engine' in argv and not identity['engine']:
         raise GateError('the session container engine is not qualified on this installation: prepare its image '
-                        'and seccomp profile with --hull-setup, then rerun --hull-qualify')
+                        'and seccomp profile with --hull-setup, then rerun --hull-qualify, or set ' +
+                        PROFILE.env('ENGINE') + '=0 to start the session without a container engine')
 
 
 def writable(env):

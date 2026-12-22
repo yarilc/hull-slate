@@ -277,6 +277,8 @@ def main():
             if args.acl_config:
                 # Project ACLs ride on the mirror (project-egress-acl): a
                 # validated, read-only launch snapshot bound into the identity.
+                # Its tunnel grants are validated by the store's own validator,
+                # and the acl=<sha> binding covers them with the read ACLs.
                 path = trusted_path(args.acl_config, args.writable)
                 if path != session / 'acl.json':
                     raise PolicyError('invalid ACL snapshot location')

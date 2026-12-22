@@ -1,6 +1,7 @@
 """Disposable TLS fixture entrypoint using the selected production proxy code."""
 import asyncio
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -19,6 +20,21 @@ def resolve(host, port, *args, **kwargs):
 
 
 socket.getaddrinfo = resolve
+
+
+# The gate's isolated CONNECT fixture for mirror qualification: the provider
+# fixture's destination with its controlled-peer address exception.
+CONNECT_FIXTURE = {'schema': 1, 'destinations': [{'host': 'qualification.invalid', 'port': 8443,
+                                                  'addresses': ['127.0.0.1']}]}
+
+
+def connect_fixture(mode, path=Path('/qualification/connect.json')):
+    """The mirror qualification proxy's session allowlist, exactly the gate's fixture, or None."""
+    if mode != 'mirror':
+        return None
+    if json.loads(path.read_text()) != CONNECT_FIXTURE:
+        raise ValueError('invalid qualification CONNECT fixture')
+    return CONNECT_FIXTURE['destinations']
 
 
 def mirror_fixture_resolver(host, port, allowed):
@@ -74,7 +90,8 @@ async def main():
                 raw.close()
 
     threading.Thread(target=serve, daemon=True).start()
-    await proxy.main(mirror_resolver=mirror_fixture_resolver)
+    await proxy.main(mirror_resolver=mirror_fixture_resolver,
+                     connect_fixture=connect_fixture(os.environ.get('EGRESS_MODE', 'provider')))
 
 
 if __name__ == '__main__':
