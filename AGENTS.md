@@ -165,7 +165,7 @@ installation or with the operator belong to the follow-up after closure.
   mount, and remove it afterwards, or tests with stubs fail for the
   session's reasons.
 - **After closure:** runs on other environments are follow-up verification:
-  runner modes on WSL and on the native Linux host, `tools/adoption-run.sh`,
+  runner modes on WSL and on the macOS Podman Machine, `tools/adoption-run.sh`,
   `tools/windows-validate.ps1` on Windows PowerShell 5.1, sessions opened on
   another host, and operator checks with real accounts. `tasks.md` lists
   them as plain bullets under "Follow-up after closure", never as
