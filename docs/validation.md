@@ -1,5 +1,23 @@
 # Sandbox Alignment Acceptance
 
+## Runtime runner comment placement (2026-12-22)
+
+The lines added by [host-runs-on-wsl-and-macos](#change-host-runs-on-wsl-and-macos-2026-12-22)
+separated the temporary storage comment in `tests/run-runtime.sh` from the
+`podman run` it explains. The comment now sits directly above that command.
+No command line changed, so no test or changelog entry changes.
+
+| Check | Result |
+| --- | --- |
+| Non-comment lines of `tests/run-runtime.sh` compared with `main` | Identical. |
+| `bash -n tests/run-runtime.sh`, `git diff --check` and the reference legacy-name check | Passed. |
+| `privacy.py staged` and `privacy.py check --ref refs/heads/polish-host-run-procedure` | Passed. |
+| ShellCheck | Unavailable. The pinned ShellCheck image was absent, and the session engine could not resolve the image registry. |
+
+### Follow-up after closure
+
+- Check hosted CI after the operator pushes the merge.
+
 ## Change: host-runs-on-wsl-and-macos (2026-12-22)
 
 On SELinux engines, the runtime runner disables labels for the container
