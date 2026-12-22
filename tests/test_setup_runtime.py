@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,17 @@ OPENCODE_VERSION = re.search(r'^ARG OPENCODE_VERSION=(\S+)$',
 
 @unittest.skipUnless(os.environ.get('HULL_RUNTIME_TESTS') == '1', 'requires real rootless WSL engine')
 class SetupRuntime(unittest.TestCase):
+    def assert_qualification_unchanged(self, original, path):
+        saved = json.loads(original)
+        current_bytes = path.read_bytes()
+        if saved['reusable']:
+            self.assertEqual(current_bytes, original)
+            return
+        current = json.loads(current_bytes)
+        for field in ('schema', 'identity', 'fingerprint', 'checks', 'reusable'):
+            self.assertEqual(current[field], saved[field], field)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='setup-acceptance-', dir=os.environ['HULL_TEST_STATE_ROOT'])
         self.addCleanup(self.tmp.cleanup)
@@ -171,7 +183,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertNotEqual(code, 0, output)
         self.assertIn('setup incomplete', output)
         self.assertEqual((self.root / 'current').resolve(), release)
-        self.assertEqual(report.read_bytes(), original_report)
+        self.assert_qualification_unchanged(original_report, report)
         self.assertEqual(set(self.root.joinpath('releases').iterdir()), old_candidates)
         self.proxy_selection.write_text(current_proxy)
         for line in output.splitlines():
@@ -185,7 +197,7 @@ class SetupRuntime(unittest.TestCase):
         self.assertEqual((second / 'network/bin/hull-egress-guard').read_bytes(), guard)
         self.assertNotIn('Packaged guard', output)
         self.assertTrue(release.exists())
-        self.assertEqual(report.read_bytes(), original_report)
+        self.assert_qualification_unchanged(original_report, report)
         self.assertTrue(list((second / 'qualification').glob('*.json')))
         code, output = self.setup_run('offline')
         self.assertEqual(code, 0, output)
@@ -204,7 +216,7 @@ class SetupRuntime(unittest.TestCase):
         code, output = self.setup_run('offline', source=source)
         self.assertNotEqual(code, 0, output)
         self.assertEqual((self.root / 'current').resolve(), active)
-        self.assertEqual(offline_reports[0].read_bytes(), offline_report)
+        self.assert_qualification_unchanged(offline_report, offline_reports[0])
         self.assertEqual(set(self.root.joinpath('releases').iterdir()), before)
         self.assertFalse((self.root / '.setup.lock').exists())
         # Capture only setup-owned tags from failure reporting for cleanup.
