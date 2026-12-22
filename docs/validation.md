@@ -1,5 +1,33 @@
 # Sandbox Alignment Acceptance
 
+## Change: host-runs-on-wsl-and-macos (2026-12-22)
+
+On SELinux engines, the runtime runner disables labels for the container
+that mounts the engine socket. The containers it starts retain their labels.
+It forwards `HULL_TEST_ENGINE_SAMPLE` and `HULL_TEST_SYSTEMD_SAMPLE` when set. Setup acceptance compares the stable
+fields and permissions of reports that require requalification. Reusable reports still
+require identical bytes.
+
+`tests/test_runtime.py` selects the admitted Alpine 3.25.1 children `sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1` (`amd64`) and `sha256:b5ac4df5e99669dffdfe70f57cf3002dc86c84de66424814811c8c035428ed4a` (`arm64`). [Alpine pin admission](https://github.com/yarilc/hull-core/blob/ac7cbfe45377ed8ba2e18351204abb052e6a5100/docs/validation.md#change-migrate-guard-compiler-alpine-2026-12-19)
+
+The working session used Linux `aarch64`, Python 3.11 and a rootless session
+Podman engine. The unit runs used separate private workspace directories.
+
+| Check | Result |
+| --- | --- |
+| Adoption unit command (`test_reference_copy`, `test_alignment`, `test_agent_profile`, `test_image_pins`, `test_setup_wrapper`) | 82 passed on both this branch and `main`. |
+| `bash -n tests/run-runtime.sh`, Python compile, legacy-name and diff checks | Passed. The old Alpine pin is absent from `tests/`. |
+| Stubbed Podman and synthetic qualification reports | Passed. The six combinations verified SELinux on and off with populated, unset and empty sample overrides. The report checks accepted refreshed measurement fields and rejected changes to the identity, permissions and reusable bytes. |
+| CI-equivalent packaging of `5e0721de4599f73d971dca9ba496eeb878ad0fe6` | Passed with `--source-repository yarilc/hull-slate`, `--source-revision 5e0721de4599f73d971dca9ba496eeb878ad0fe6` and `SOURCE_DATE_EPOCH=1797981469`. `sha256sum -c SHA256SUMS` passed. `Verified hull-slate-v1.2.0.tar.gz and hull-slate-v1.2.0.zip (91 files): identical trees, manifest complete, --hull-version and --hull-help passed`. |
+| `privacy.py staged` and `privacy.py check --ref refs/heads/host-runs-on-wsl-and-macos` | Passed. |
+| ShellCheck, `--setup-runtime` and the default runtime mode | Unavailable. The pinned ShellCheck and wrapper runtime images were absent. The session engine could not resolve the image registry. |
+
+### Follow-up after closure
+
+- Run this wrapper's adoption checklist on WSL or the macOS Podman Machine
+  at the next product release. Include the runtime checks listed as unavailable.
+- Check hosted CI after the operator pushes the merge.
+
 ## Adoption of `hull-ref-21`: 2026-12-22
 
 **Adopted.** `hull-core` tag `hull-ref-21`, commit `ac7cbfe45377ed8ba2e18351204abb052e6a5100`, from `hull-ref-20`. `tools/propagate.py` copied 46 changed shared files, with none added or removed: `.github/scripts/package_release.py`, `.github/scripts/privacy.py`, `launcher/core.sh`, `launcher/engine/containers.conf`, `network/README.md`, `network/agent_profile.py`, `network/control.py`, `network/hull-fetch`, `network/mirror_policy.py`, `network/proxy.py`, `network/qualification_probe.py`, `network/qualification_proxy.py`, `network/qualification_records.py`, `network/qualify.py`, `network/relay.py`, `network/session.py`, `setup/acl.py`, `setup/common.py`, `setup/engine.py`, `setup/netlog.py`, `setup/setup.py`, `setup/toolchains.py`, `tests/fake_podman.py`, the eight fixture help files `tests/fixtures/{agent,shell-agent}/help/{acl,main,netlog,toolchain}.txt`, `tests/test_acl.py`, `tests/test_alignment.py`, `tests/test_engine.py`, `tests/test_guard.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_netlog.py`, `tests/test_network_policy.py`, `tests/test_qualification.py`, `tests/test_release_packaging.py`, `tests/test_session.py`, `tests/test_setup.py`, `tests/test_tls_proxy.py`, `tests/test_toolchains.py` and `tests/windows/shim_tests.ps1`. The `tests/test_reference_copy.py` manifest moved to the tag. `README.md`, `docs/{mirrors,security,toolchains,windows}.md` and `help/{acl,main,netlog,toolchain}.txt` were re-rendered from `hull-core`'s templates, and the tag references in `AGENTS.md`, `docs/setup.md` and `docs/network-contract.md` moved to `hull-ref-21`. The 13 commit-pinned record links of `docs/network-contract.md` were kept unchanged. The plan listed no `review:` or `migration:` line.

@@ -13,6 +13,7 @@ if [[ "${CONTAINER_HOST:-}" == unix:///?* ]]; then
 fi
 socket=${socket:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock}
 host_socket=$(podman --remote --url "unix://$socket" info --format '{{.Host.RemoteSocket.Path}}')
+selinux=$(podman --remote --url "unix://$socket" info --format '{{.Host.Security.SELinuxEnabled}}')
 [[ "$host_socket" == /* ]] || { printf 'Runtime tests require an absolute host socket path\n' >&2; exit 1; }
 pattern=test_runtime.py
 guard_environment=()
@@ -47,7 +48,15 @@ native_root=$(podman volume inspect --format '{{.Mountpoint}}' "$volume")
 selection=(discover -s tests -p "$pattern" -v)
 # Wrapper fixtures need private, executable temporary storage: the runner's
 # /tmp is world-writable, and the toolchain library refuses such ancestors.
+# The runner needs the engine socket. Containers it starts keep their labels.
+runner_security=()
+[[ "$selinux" != true ]] || runner_security+=(--security-opt label=disable)
+sample_environment=()
+for name in HULL_TEST_ENGINE_SAMPLE HULL_TEST_SYSTEMD_SAMPLE; do
+    [[ -z "${!name:-}" ]] || sample_environment+=(--env "$name=${!name}")
+done
 podman run --rm --interactive --label io.hull-slate.acceptance=runner \
+    "${runner_security[@]}" \
     --userns=keep-id --user "$(id -u):$(id -g)" \
     --volume "$project_root:$project_root:$project_mode" \
     --volume "$native_root:$native_root:rw" \
@@ -61,6 +70,6 @@ podman run --rm --interactive --label io.hull-slate.acceptance=runner \
     --env HULL_RUNTIME_TESTS=1 --env HULL_RUNTIME_TESTS=1 \
     --env "HULL_SLATE_IMAGE=$image" --env "HULL_TEST_TOOLS_IMAGE=$tools_image" \
     --env "HULL_TEST_STATE_ROOT=$native_root" --env "HULL_TEST_STATE_ROOT=$native_root" \
-    "${guard_environment[@]}" \
+    "${guard_environment[@]}" "${sample_environment[@]}" \
     --entrypoint python3 "$tools_image" \
     -B -m unittest "${selection[@]}" "$@"
