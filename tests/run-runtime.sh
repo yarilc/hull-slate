@@ -46,8 +46,6 @@ cleanup() { podman volume rm --force "$volume" >/dev/null; }
 trap cleanup EXIT
 native_root=$(podman volume inspect --format '{{.Mountpoint}}' "$volume")
 selection=(discover -s tests -p "$pattern" -v)
-# Wrapper fixtures need private, executable temporary storage: the runner's
-# /tmp is world-writable, and the toolchain library refuses such ancestors.
 # The runner needs the engine socket. Containers it starts keep their labels.
 runner_security=()
 [[ "$selinux" != true ]] || runner_security+=(--security-opt label=disable)
@@ -55,6 +53,8 @@ sample_environment=()
 for name in HULL_TEST_ENGINE_SAMPLE HULL_TEST_SYSTEMD_SAMPLE; do
     [[ -z "${!name:-}" ]] || sample_environment+=(--env "$name=${!name}")
 done
+# Wrapper fixtures need private, executable temporary storage: the runner's
+# /tmp is world-writable, and the toolchain library refuses such ancestors.
 podman run --rm --interactive --label io.hull-slate.acceptance=runner \
     "${runner_security[@]}" \
     --userns=keep-id --user "$(id -u):$(id -g)" \
