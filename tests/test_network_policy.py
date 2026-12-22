@@ -186,7 +186,8 @@ class PolicyTests(unittest.TestCase):
             acl_session = runtime / 'session-acl'
             acl_session.mkdir(mode=0o700)
             (acl_session / 'mirror.json').write_text('{"schema": 1, "profiles": {}}')
-            acls = {'schema': 1, 'acls': [mirror_policy.acl_entry('https://docs.test/v2/')]}
+            acls = {'schema': 1, 'acls': [mirror_policy.acl_entry('https://docs.test/v2/')],
+                    'tunnels': [mirror_policy.tunnel_entry('granted.test')]}
             (acl_session / 'acl.json').write_text(json.dumps(acls))
             mirror_command = [sys.executable, '-I', str(install / 'network/control.py'), 'snapshot',
                               '--installation', str(install), '--writable', str(workspace), '--mode', 'mirror',
@@ -201,6 +202,8 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(acl_manifest['acl'], hashlib.sha256(copied).hexdigest())
             self.assertEqual(acl_manifest['mirror_cache'], '')
             self.assertTrue(result.stdout.rstrip().endswith(' acl=' + acl_manifest['acl']), result.stdout)
+            # The tunnel grants are part of the validated copy that acl=<sha> binds.
+            self.assertEqual(json.loads(copied)['tunnels'], acls['tunnels'])
             # Trusted mirror cache: rw/ro manifest binding and strict overlap/permission checks.
             mirror_cache = root / 'mirror-cache'
             mirror_cache.mkdir(mode=0o700)
@@ -255,8 +258,14 @@ class PolicyTests(unittest.TestCase):
             self.assertNotEqual(rej_nomirror.returncode, 0)
             widened = {'schema': 1, 'acls': [dict(acls['acls'][0], routes=[
                 {'host': 'docs.test', 'port': 443, 'prefix': '/'}])]}
+            bad_tunnels = [[{'id': '00000000', 'host': 'granted.test'}],
+                           [dict(acls['tunnels'][0], host='140.82.112.3')],
+                           [dict(acls['tunnels'][0], port=8443)],
+                           [acls['tunnels'][0], acls['tunnels'][0]], {}]
             for name, content, extra in (('session-widened', widened, ()),
-                                         ('session-no-mirror', acls, ('--mirror-config',))):
+                                         ('session-no-mirror', acls, ('--mirror-config',)),
+                                         *((f'session-bad-tunnels-{index}', dict(acls, tunnels=value), ())
+                                           for index, value in enumerate(bad_tunnels))):
                 with self.subTest(case=name):
                     other = runtime / name
                     other.mkdir(mode=0o700)

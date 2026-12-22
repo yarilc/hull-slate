@@ -453,6 +453,43 @@ class ArchiveSelfCheckTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.valid.iterdir()),
                          ['SHA256SUMS', f'{self.stem}.tar.gz', f'{self.stem}.zip'])
 
+    def test_macos_help_paragraph_passes_on_macos_only(self):
+        # Always take the Darwin branch so the extracted entry runs launcher/macos/entry.py.
+        entry = self.files[PROFILE.wrapper][1]
+        dispatch = b'[[ $(/usr/bin/uname -s) == Darwin ]]'
+        self.assertEqual(entry.count(dispatch), 1)
+        files = {**self.files, PROFILE.wrapper: (0o755, entry.replace(dispatch, b'true'))}
+        write_archive_pair(self.case, self.stem, files)
+
+        self.assertEqual(packager.verify_archives(self.case, platform='darwin')['stem'], self.stem)
+        with self.assertRaisesRegex(packager.PackagingError, '--hull-help did not print help/main.txt'):
+            packager.verify_archives(self.case, platform='linux')
+
+    def test_macos_self_check_requires_paragraph_and_exact_common_help(self):
+        mac = f'{PROFILE.name} on macOS uses a machine.\\nMore.\\n\\n'
+
+        def verify_help(label, body):
+            entry = (f'#!/bin/bash\nif [ "$1" = --hull-version ]; then echo "{PROFILE.name} 1.0.0"; exit; fi\n'
+                     f'{body}\n').encode()
+            directory = self.case / label
+            files = {**self.files, PROFILE.wrapper: (0o755, entry)}
+            write_archive_pair(directory, self.stem, files)
+            return packager.verify_archives(directory, platform='darwin')
+
+        self.assertEqual(verify_help('control', f"printf '{mac}'; cat help/main.txt")['stem'], self.stem)
+        cases = {
+            'other-help': f"printf '{mac}Other help\\n'",
+            'no-common-help': f"printf '{mac}'",
+            'other-paragraph': "printf 'Something else.\\n\\n'; cat help/main.txt",
+            'extra-output': f"printf '{mac}'; cat help/main.txt; echo extra",
+            'failed': f"printf '{mac}'; cat help/main.txt; exit 1",
+            'no-paragraph': 'cat help/main.txt',
+        }
+        for label, body in cases.items():
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(packager.PackagingError, '--hull-help did not print help/main.txt'):
+                    verify_help(label, body)
+
     def test_unsafe_tar_members_are_refused_before_extraction(self):
         link = tarfile.TarInfo(f'{self.stem}/link')
         link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'

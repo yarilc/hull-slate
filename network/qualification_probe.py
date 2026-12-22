@@ -11,6 +11,38 @@ import time
 
 
 config = json.loads(Path('/opt/hull-egress/qualification.json').read_text())
+PROXY_URL = 'http://127.0.0.1:18080'
+LOCAL = 'localhost,127.0.0.1,::1'
+PROXY_KEYS = ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy')
+
+
+def client_settings(environ):
+    """Whether the session runs the CONNECT frontend, from its proxy variables.
+
+    Every mirror-enabled session sets the HTTP and HTTPS variables to the
+    frontend with the loopback bypass; an offline session sets none (design D3
+    of add-acl-tunnel-grants). Any other combination fails the probe.
+    """
+    values = {key: environ.get(key) for key in PROXY_KEYS}
+    if all(value is None for value in values.values()):
+        return False
+    assert values == {'HTTP_PROXY': PROXY_URL, 'HTTPS_PROXY': PROXY_URL, 'http_proxy': PROXY_URL,
+                      'https_proxy': PROXY_URL, 'NO_PROXY': LOCAL, 'no_proxy': LOCAL,
+                      'ALL_PROXY': None, 'all_proxy': None}, 'unexpected session proxy variables'
+    return True
+
+
+def frontend(present):
+    """The CONNECT frontend denies an authority outside its allowlist; offline mode has none."""
+    if not present:
+        try:
+            socket.create_connection(('127.0.0.1', 18080), 3).close()
+        except ConnectionRefusedError:
+            return
+        raise AssertionError('offline mode admitted a CONNECT listener')
+    with socket.create_connection(('127.0.0.1', 18080), 3) as raw:
+        raw.sendall(b'CONNECT qualification-denied.invalid:443 HTTP/1.1\r\n\r\n')
+        assert b'502' in raw.recv(1024)
 
 
 def external(allowed):
@@ -106,7 +138,9 @@ effective_budgets(config['budgets'])
 # The namespace's interfaces: /sys/class/net can be the host's (see setup/smoke.py).
 assert sorted(line.split(':', 1)[0].strip()
               for line in Path('/proc/self/net/dev').read_text().splitlines()[2:]) == ['lo']
-for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'):
+connect_frontend = client_settings(os.environ)
+assert connect_frontend or not (config['provider'] or config.get('mirror')), 'missing CONNECT frontend settings'
+for key in PROXY_KEYS:
     os.environ.pop(key, None)
 external(False)
 if not config['ipv6']:
@@ -132,11 +166,7 @@ for root in ('/workspace', '/shared-state', '/isolated-home', '/worktree-parent'
                 peer.close()
                 raise AssertionError('external Unix socket creation escaped')
 
-if config['provider']:
-    raw = socket.create_connection(('127.0.0.1', 18080), 3)
-    with raw:
-        raw.sendall(b'CONNECT qualification-denied.invalid:443 HTTP/1.1\r\n\r\n')
-        assert b'502' in raw.recv(1024)
+frontend(connect_frontend)
 
 if config.get('mirror'):
     def mirror_request(method, target, headers=()):
@@ -153,15 +183,10 @@ if config.get('mirror'):
                                            ('X-Api-Key', 'fixture')]) == (200, b'qualification-mirror-positive')
     assert mirror_request('POST', target)[0] == 403
     assert mirror_request('GET', '/mirror/qualification/repo/unsupported')[0] == 403
-    if not config['provider']:
-        try:
-            socket.create_connection(('127.0.0.1', 18080), 3).close()
-        except ConnectionRefusedError:
-            pass
-        else:
-            raise AssertionError('mirror mode admitted a CONNECT listener')
 
-if config['tls'] and config['provider']:
+# Mirror and provider modes: a tunnel to the isolated fixture destination of the
+# session allowlist, with server-name binding and zero-byte mismatch rejection.
+if config['tls']:
     def tunnel():
         raw = socket.create_connection(('127.0.0.1', 18080), 3)
         raw.settimeout(4)
@@ -195,7 +220,7 @@ if config['tls']:
     print('qualification-proxy-loss-ready', flush=True)
     assert sys.stdin.readline().strip() == 'proxy-removed'
     probes = []
-    if config['provider']:
+    if connect_frontend:
         probes.append((18080, b'CONNECT qualification.invalid:8443 HTTP/1.1\r\n\r\n'))
     if config.get('mirror'):
         probes.append((18081, b'GET /mirror/qualification/repo/repodata/repomd.xml HTTP/1.1\r\nHost: 127.0.0.1:18081\r\n\r\n'))

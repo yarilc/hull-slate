@@ -9,7 +9,7 @@ This guide summarizes the filesystem, identity, hardening, resource-budget, and 
 
 1. **Filesystem isolation:** read-only container root filesystem; only the current workspace (or worktree parent) and selected private state directories are mounted writable.
 2. **Network egress enforcement:** restricted modes (`offline`, `mirror`, and `provider`) run a protected static bootstrap applying Landlock ABI >= 3 filesystem rules, an additive seccomp filter, and private network, PID, and IPC namespaces. New Unix sockets, VSOCK, `io_uring`, and `pidfd_getfd` are blocked; only fixed-peer connected Unix pairs, pipes, and own loopback remain.
-3. **No host Podman socket:** sessions never receive the host Podman API (`HULL_SLATE_PODMAN=1` is refused). Container tests use an isolated session engine with image toolchains ([docs/toolchains.md](toolchains.md#container-tests--session-container-engine)).
+3. **No host Podman socket:** sessions never receive the host Podman API (`HULL_SLATE_PODMAN=1` is refused). Every session has an isolated session engine for container tests, unless it is started with `HULL_SLATE_ENGINE=0`; a session with an engine sees the host's `/sys` read-only ([docs/toolchains.md](toolchains.md#container-tests--session-container-engine)).
 4. **Internal application sandboxing (such as `bwrap`):** separate from outer container isolation; binary presence or exit status `0` alone does not prove an internal sandbox operation succeeded (see [docs/validation.md](validation.md)).
 
 ## Workspace & Git Worktrees
@@ -83,12 +83,14 @@ The wrapper never copies or merges credentials automatically. To migrate legacy 
 
 ## Project ACLs & Traffic Log
 
-Project egress ACLs ([docs/mirrors.md](mirrors.md#project-egress-acls-mirror--provider-modes)) are the least-privilege alternative to `unrestricted` mode for a few read-only web locations:
+Project egress ACLs ([docs/mirrors.md](mirrors.md#project-egress-acls-mirror--provider-modes)) are the least-privilege alternative to `unrestricted` mode: read ACLs for a few read-only web locations, and tunnel grants for one exact host at a time:
 
 - **Host-only grants:** ACLs live in a private host store outside every session-writable mount, keyed by the canonical project path; no workspace file can create or widen them, and a linked Git worktree only inherits its main repository's ACLs when that repository names the worktree back.
 - **Read-only enforcement in the trusted proxy:** only bodyless `GET`/`HEAD` under an exact HTTPS host, port and segment-bounded prefix, with no query string; redirects must stay inside the active ACLs. Direct HTTPS from the session stays denied, and no TLS is intercepted.
 - **Residual channel:** the approved host sees each path and its timing, and a path can carry data, for example `/<owner>/<repo>/<secret>`. The prefix bounds this channel to hosts you chose; it is documented, not removed.
-- **Traffic log:** the trusted proxy records mirror, ACL and provider traffic in a log the session cannot write; paths appear only for allowed reads after normalization, and denial records keep only the destination, port, session and reason. Retained logs reveal the project's reading history on the host, so they stay private (`0600`) and bounded to 10 sessions per project.
+- **Tunnel grants are full access to one host:** `--hull-acl add --tunnel <host>` lets the session open CONNECT tunnels to `<host>:443` through the trusted proxy, with the provider tunnel checks (exact destination, TLS server-name binding including a retried ClientHello, ECH and non-TLS rejection, trusted DNS, special-address denial, no LAN exception). It is a destination boundary only: the session gets a two-way channel to everything the host serves, methods, paths and bodies are not inspected, client credentials are not removed, and the host and the services it carries can receive session data. On a multi-tenant host such as `github.com` that includes any account, even one named by a prompt injection. Encrypted HTTP Host, shared services and domain fronting with a matching server name stay out of reach of the proxy, as for provider tunnels.
+- **Mirror sessions run the CONNECT frontend:** every mirror-enabled session gets the proxy variables. Without tunnel grants the allowlist is empty, so each CONNECT is denied and recorded; offline sessions keep no external channel.
+- **Traffic log:** the trusted proxy records mirror, ACL and provider traffic in a log the session cannot write; paths appear only for allowed reads after normalization, tunnels carry the ID of the tunnel grant that admitted them, and denial records keep only the destination, port, session and reason. Retained logs reveal the project's reading history on the host, so they stay private (`0600`) and bounded to 10 sessions per project. `--hull-netlog --denied` groups the denials and prints the tunnel grant commands that would admit them; it never adds a grant.
 
 ## Hardening, Budgets & Lifetime
 

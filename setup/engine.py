@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 # The engine's API service on loopback in the session's network namespace (design D2).
@@ -87,7 +88,7 @@ def write_seccomp(source, destination):
     return hashlib.sha256(data).hexdigest()
 
 
-def container_options(*, name, seccomp, store, mounts=(), ca_bundle='', labels=()):
+def container_options(*, name, seccomp, store='', mounts=(), ca_bundle='', labels=()):
     """podman run options of an engine container (design D2, D4, D5, D6).
 
     SETUID and SETGID serve the user-namespace helpers; SYS_CHROOT serves layer
@@ -102,17 +103,21 @@ def container_options(*, name, seccomp, store, mounts=(), ca_bundle='', labels=(
 
     The caller adds the network and budget options, then the image and PORT. The
     engine mounts only an anonymous storage volume, which --rm removes with the
-    engine, the library's store read-only, the given workspace paths at the same
-    paths, and the CA bundle when trusted.
+    engine, the library's store read-only when one is given, the given workspace
+    paths at the same paths, and the CA bundle when trusted. Without a store the
+    engine keeps its image's own empty additional store and carries no store
+    label, so the toolchain command does not count it (always-start-session-engine,
+    design D2).
     """
     options = ['--name', name, '--rm', '--user', START_USER, USERNS,
                '--cap-drop=all', '--cap-add=SETUID,SETGID,SYS_CHROOT,CHOWN', '--security-opt=no-new-privileges',
                '--security-opt=unmask=ALL', '--security-opt=label=disable', '--security-opt=seccomp=' + str(seccomp),
                '--device=/dev/net/tun', '--http-proxy=false',
                '--mount', 'type=tmpfs,destination=/run/secrets,ro=true',
-               '--volume', STORAGE,
-               '--volume', str(Path(store) / 'storage') + ':' + STORE_MOUNT + ':ro',
-               '--label', STORE_LABEL + '=' + str(store)]
+               '--volume', STORAGE]
+    if store:
+        options += ['--volume', str(Path(store) / 'storage') + ':' + STORE_MOUNT + ':ro',
+                    '--label', STORE_LABEL + '=' + str(store)]
     for label in labels:
         options += ['--label', label]
     for path in mounts:
@@ -125,6 +130,88 @@ def container_options(*, name, seccomp, store, mounts=(), ca_bundle='', labels=(
     return options
 
 
+def _checked_directory(path, parent, name):
+    """Open an existing directory below parent without following a link; refuse a foreign owner."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError as error:
+        raise EngineError(f'cannot inspect the image store path {path}: {error.strerror}') from None
+    if stat.S_ISLNK(info.st_mode):
+        raise EngineError(f'the image store path {path} is a symbolic link')
+    if not stat.S_ISDIR(info.st_mode):
+        raise EngineError(f'the image store path {path} is not a directory')
+    if info.st_uid != os.getuid():
+        raise EngineError(f'the image store path {path} belongs to another user')
+    try:
+        descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except OSError as error:
+        raise EngineError(f'cannot open the image store path {path}: {error.strerror}') from None
+    opened = os.fstat(descriptor)
+    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+        os.close(descriptor)
+        raise EngineError(f'the image store path {path} changed while it was checked')
+    return descriptor
+
+
+def _child(parent, path, name, *, check=False):
+    """Create the private directory name below parent when it is missing, then open it."""
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        pass
+    except OSError as error:
+        raise EngineError(f'cannot create the image store path {path}: {error.strerror}') from None
+    if check:
+        return _checked_directory(path, parent, name)
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    except OSError as error:
+        raise EngineError(f'cannot open the image store path {path}: {error.strerror}') from None
+
+
+def initialize_store(store):
+    """Create the empty image store that engines and the store helper accept (always-start-session-engine, D3).
+
+    The store is the library's .images directory, or a qualification probe's. It
+    gets storage/overlay-images and storage/overlay-layers (0700) with their lock
+    files (0600), the only files an engine needs to start on an empty read-only
+    store. Only what is missing is created; no existing file is truncated or
+    rewritten, so a store that holds images stays unchanged and a concurrent
+    store helper, which creates the same empty files, is harmless. The store and
+    its storage directory must not be symbolic links and must belong to the
+    caller. No overlay marker is written: a store without one is new, and the
+    helper writes it when it first initializes the driver.
+    """
+    store = Path(store)
+    try:
+        parent = os.open(store.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as error:
+        raise EngineError(f'cannot open the directory of the image store {store}: {error.strerror}') from None
+    descriptors = [parent]
+    try:
+        descriptors.append(_child(parent, store, store.name, check=True))
+        storage = _child(descriptors[-1], store / 'storage', 'storage', check=True)
+        descriptors.append(storage)
+        for kind in ('images', 'layers'):
+            directory = store / 'storage' / ('overlay-' + kind)
+            descriptors.append(_child(storage, directory, directory.name))
+            lock = directory / (kind + '.lock')
+            try:
+                handle = os.open(lock.name, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                                 0o600, dir_fd=descriptors[-1])
+            except OSError as error:
+                raise EngineError(f'cannot create the image store lock {lock}: {error.strerror}') from None
+            try:
+                if not stat.S_ISREG(os.fstat(handle).st_mode):
+                    raise EngineError(f'the image store lock {lock} is not a regular file')
+            finally:
+                os.close(handle)
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+    return store
+
+
 def inputs_identity(root):
     """SHA-256 over the engine build inputs of a release or checkout."""
     digest = hashlib.sha256()
@@ -134,8 +221,8 @@ def inputs_identity(root):
 
 
 def parse_options(argv):
-    """engine.py options --name N --seccomp P --store S [--mount PATH]... [--ca-bundle F] [--label L]..."""
-    values = {'mounts': [], 'labels': [], 'ca_bundle': ''}
+    """engine.py options --name N --seccomp P [--store S] [--mount PATH]... [--ca-bundle F] [--label L]..."""
+    values = {'mounts': [], 'labels': [], 'ca_bundle': '', 'store': ''}
     single = {'--name': 'name', '--seccomp': 'seccomp', '--store': 'store', '--ca-bundle': 'ca_bundle'}
     repeated = {'--mount': 'mounts', '--label': 'labels'}
     while argv:
@@ -147,7 +234,7 @@ def parse_options(argv):
         else:
             values[repeated[key]].append(value)
         argv = argv[2:]
-    missing = [key for key in ('name', 'seccomp', 'store') if not values.get(key)]
+    missing = [key for key in ('name', 'seccomp') if not values.get(key)]
     if missing:
         raise EngineError('missing engine option: ' + ', '.join(missing))
     return values
@@ -162,7 +249,7 @@ def main(argv):
         sys.stdout.write(''.join(value + '\0' for value in container_options(**parse_options(argv[1:]))))
         return 0
     print('usage: engine.py seccomp <default-profile> <destination> | options --name N --seccomp P '
-          '--store S [--mount PATH]... [--ca-bundle FILE] [--label LABEL]...', file=sys.stderr)
+          '[--store S] [--mount PATH]... [--ca-bundle FILE] [--label LABEL]...', file=sys.stderr)
     return 2
 
 

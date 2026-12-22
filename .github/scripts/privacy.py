@@ -49,6 +49,10 @@ NOREPLY = re.compile(
 WEBFLOW = b"noreply@github.com"
 IDENTITY = re.compile(rb"[^<>\n]* <([^<>\s]+)> [0-9]+ [+-][0-9]{4}")
 MAILBOX = re.compile(r"\w[\w!#$%&'*+=?^.{|}~+-]*@[\w-]+(?:\.[\w-]+)*\.[a-zA-Z]{2,}(?![\w-])")
+# The synthetic profile name "user" is the conventional placeholder for the
+# local part of an example address, such as the rejected userinfo shape
+# user@github.com; it names no person, whatever the domain.
+PLACEHOLDER_LOCAL_PARTS = frozenset({"user"})
 PROFILE = re.compile(
     r"(?<![\w.-])(?:(?:[a-zA-Z]:|/mnt/[a-zA-Z])/users/|/(?:Users|(?:var/)?home)/)"
     r"([\w.@+-]+(?: [\w.@+-]+)*(?=/)|[\w.@+-]+)",
@@ -253,7 +257,9 @@ def normalized(value):
 
 def permitted_mailbox_like_token(value, match):
     address = match.group()
-    _, domain = address.lower().rsplit("@", 1)
+    local, domain = address.lower().rsplit("@", 1)
+    if local in PLACEHOLDER_LOCAL_PARTS:
+        return True
     if domain in {"example.com", "example.net", "example.org"}:
         return True
     if domain.endswith((".example", ".invalid", ".test")):

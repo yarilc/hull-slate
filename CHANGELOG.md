@@ -7,8 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tunnel grants.** `--hull-acl add --tunnel <host>` stores a project grant
+  that lets mirror and provider sessions open CONNECT tunnels to one DNS host
+  on port 443. Each project can hold up to 64 read ACLs and up to 64 tunnel
+  grants. A grant gives full access to that host. Methods, paths, bodies and
+  client credentials pass through the tunnel, and the host can receive session
+  data. The command prints this before it stores the grant. Special and private
+  addresses stay refused, and the proxy binds the TLS server name to the
+  grant's host. `list` and `remove` cover both kinds, and the traffic log names
+  the grant of each tunnel. See `docs/mirrors.md`.
+- **`--hull-netlog --denied`** groups the denials of a session log by kind,
+  host and port. For each CONNECT to port 443 that policy refused, it prints
+  the `--hull-acl add --tunnel` command without running it, and it marks
+  hosts that the project's grants already hold. Other denials name the reason
+  a grant cannot help.
+- **`HULL_SLATE_ENGINE`.** `0`, `false` or `no` starts a session without its
+  container engine: no `CONTAINER_HOST` or `DOCKER_HOST`, no engine container
+  and no read-only host `/sys`. A restricted session without an engine needs no
+  engine qualification. Engine errors now name this setting. See
+  `docs/toolchains.md`.
+
 ### Changed
 
+- Adopt shared reference `hull-ref-21` (previously `hull-ref-20`), which
+  brings the shared ACL, netlog, engine and mirror changes in this section.
+- **Session engine CPU budget.** The private engine gets the same CPU limit
+  as the agent, with a default of 4 CPUs.
+- **Session engine exec cleanup.** The private engine releases the two tasks
+  held by a finished API exec session after 15 seconds instead of 300.
+- **Container engine in every session.** Every session starts its private
+  container engine, in every network mode and whether or not the toolchain
+  library holds images, so the first image toolchain added during a session is
+  available in it at once. The launch creates an empty image store when the
+  library has none. Every session now waits for the engine's startup, runs
+  beside the engine container with its documented hardening exceptions, and
+  sees the host's `/sys` read-only. Setup's smoke session starts the engine
+  too. `--hull-toolchain remove` still waits for engines that read the image
+  store, which now means every open session of any Hull wrapper, and its
+  message says so.
+- **`HULL_SLATE_TOOLCHAINS=0` keeps the engine.** **Breaking:** a session
+  without the library now still has an engine, without the library's images.
+  Use `HULL_SLATE_ENGINE=0` for a session without an engine.
+- **Mirror sessions run the CONNECT frontend.** Every mirror-enabled session
+  sets `HTTP_PROXY`/`HTTPS_PROXY` (both cases) to `http://127.0.0.1:18080`
+  with the loopback bypass, so a client that honors them gets a recorded
+  CONNECT denial instead of a name resolution failure. In `mirror` mode only
+  the project's tunnel grants are admitted. Mirror qualification now checks
+  the frontend: a denied authority, then a fixture tunnel with matching and
+  mismatched server names. Mirror installations requalify on their next
+  launch.
 - Pin OpenCode `2.6.5` from the official GitHub release archives, admitted at
   the 2026-12-21 update check (previously `2.4.4`). The provider hosts and the
   policy revision are unchanged. For sessions, the upstream changes include:

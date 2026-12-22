@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sandbox_profile import ROOT  # noqa: E402
@@ -58,16 +59,26 @@ def recipe_violations(recipe):
 
 def configuration_violations(text):
     found = []
-    settings = dict(re.findall(r'(?m)^\s*([a-z_]+)\s*=\s*(.+?)\s*$', text))
+    settings = {}
+    table = ''
+    for line in text.splitlines():
+        heading = re.fullmatch(r'\s*\[([^]]+)\]\s*(?:#.*)?', line)
+        if heading:
+            table = heading[1]
+        setting = re.fullmatch(r'\s*([a-z_]+)\s*=\s*(.+?)\s*', line)
+        if setting:
+            settings[table, setting[1]] = setting[2]
     for key in ('netns', 'pidns', 'ipcns', 'utsns', 'userns', 'cgroupns', 'cgroups', 'volumes', 'mounts'):
-        if key in settings:
+        if any(name == key for _, name in settings):
             found.append(key + ' must keep the rootless default')
-    if settings.get('log_driver') != '"k8s-file"':
+    if settings.get(('containers', 'log_driver')) != '"k8s-file"':
         found.append('log_driver must be k8s-file')
-    if settings.get('label') != 'false':
+    if settings.get(('containers', 'label')) != 'false':
         found.append('label must be false for nested containers')
-    if settings.get('runtime') != '"crun"':
+    if settings.get(('engine', 'runtime')) != '"crun"':
         found.append('runtime must be crun')
+    if settings.get(('engine', 'exit_command_delay')) != '15':
+        found.append('[engine] must set exit_command_delay = 15')
     return found
 
 
@@ -106,6 +117,18 @@ class EngineRecipeTests(unittest.TestCase):
         self.assertTrue(configuration_violations(self.configuration.replace('k8s-file', 'journald')))
         self.assertTrue(configuration_violations(self.configuration.replace('label = false\n', '')))
         self.assertTrue(configuration_violations(self.configuration.replace('label = false', 'label = true')))
+
+    def test_exec_cleanup_delay_must_be_set_in_the_engine_table(self):
+        base = re.sub(r'(?m)^exit_command_delay = .*\n', '', self.configuration)
+        expected = '[engine] must set exit_command_delay = 15'
+        cases = {
+            'missing': base,
+            'wrong value': base.replace('[engine]\n', '[engine]\nexit_command_delay = 300\n'),
+            'wrong table': base.replace('[containers]\n', '[containers]\nexit_command_delay = 15\n'),
+        }
+        for name, configuration in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(configuration_violations(configuration), [expected])
 
     def test_build_context_admits_only_engine_inputs(self):
         ignore = (ENGINE / '.containerignore').read_text().splitlines()
@@ -476,6 +499,25 @@ class EngineOptionsTests(unittest.TestCase):
         with self.assertRaises(engine.EngineError):
             self.options(mounts=['/work\nspace'])
 
+    def test_options_without_a_store(self):
+        # always-start-session-engine, design D2: an engine without the library's
+        # store mounts only its storage volume, the workspace and the CA bundle,
+        # and carries no store label, so no removal waits for it.
+        stored = self.options(mounts=['/home/user/project'], ca_bundle='/etc/ssl/ca.pem')
+        options = self.options(store='', mounts=['/home/user/project'], ca_bundle='/etc/ssl/ca.pem')
+        volumes = [options[i + 1] for i, value in enumerate(options) if value == '--volume']
+        self.assertEqual(volumes, [engine.STORAGE, '/home/user/project:/home/user/project:rw',
+                                   '/etc/ssl/ca.pem:' + engine.CA + ':ro'])
+        self.assertFalse([value for value in options if engine.STORE_MOUNT in value or engine.STORE_LABEL in value])
+        # Everything else is the same as with a store.
+        store = '/home/user/.local/share/hull-toolchains/.images'
+        start = stored.index(store + '/storage:' + engine.STORE_MOUNT + ':ro') - 1
+        self.assertEqual(stored[start:start + 4], ['--volume', store + '/storage:' + engine.STORE_MOUNT + ':ro',
+                                                   '--label', engine.STORE_LABEL + '=' + store])
+        self.assertEqual(options, stored[:start] + stored[start + 4:])
+        name_only = dict(name='project-0-engine', seccomp='/release/launcher/engine/seccomp.json')
+        self.assertEqual(engine.container_options(**name_only), self.options(store=''))
+
     def test_command_line_prints_nul_separated_options(self):
         result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/engine.py'), 'options',
                                  '--name', 'n', '--seccomp', '/s.json', '--store', '/lib/.images',
@@ -484,11 +526,139 @@ class EngineOptionsTests(unittest.TestCase):
         self.assertEqual(result.stdout.split('\0')[:-1],
                          engine.container_options(name='n', seccomp='/s.json', store='/lib/.images',
                                                   mounts=['/w'], labels=['a=b']))
-        for argv in (['options', '--name', 'n'], ['options', '--bogus', 'x'], ['other']):
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/engine.py'), 'options',
+                                 '--name', 'n', '--seccomp', '/s.json', '--mount', '/w'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split('\0')[:-1],
+                         engine.container_options(name='n', seccomp='/s.json', mounts=['/w']))
+        for argv in (['options', '--name', 'n'], ['options', '--seccomp', '/s.json'], ['options', '--bogus', 'x'],
+                     ['other']):
             with self.subTest(argv=argv):
                 result = subprocess.run([sys.executable, '-I', str(ROOT / 'setup/engine.py'), *argv],
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
+
+
+
+class EngineStoreTests(unittest.TestCase):
+    """The empty image store a launch creates (always-start-session-engine, design D3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='engine-store-', dir=os.environ.get('HULL_TEST_TMPDIR'))
+        self.addCleanup(self.tmp.cleanup)
+        self.library = Path(self.tmp.name) / 'library'
+        self.library.mkdir(mode=0o700)
+        self.store = self.library / engine.STORE
+
+    def tree(self):
+        """Every path below the store with its type and mode, and a file's modification time and content.
+
+        A directory's modification time changes when a missing child is created.
+        """
+        found = {}
+        for path in sorted(self.store.rglob('*')):
+            info = path.lstat()
+            regular = stat.S_ISREG(info.st_mode)
+            found[str(path.relative_to(self.store))] = (
+                stat.S_IFMT(info.st_mode), stat.S_IMODE(info.st_mode), info.st_mtime_ns if regular else None,
+                path.read_bytes() if regular else None)
+        return found
+
+    def test_creates_the_private_skeleton(self):
+        self.assertEqual(engine.initialize_store(self.store), self.store)
+        tree = self.tree()
+        self.assertEqual(sorted(tree), ['storage', 'storage/overlay-images', 'storage/overlay-images/images.lock',
+                                        'storage/overlay-layers', 'storage/overlay-layers/layers.lock'])
+        for name, (kind, mode, _, content) in tree.items():
+            with self.subTest(name=name):
+                if name.endswith('.lock'):
+                    self.assertEqual((kind, content), (stat.S_IFREG, b''))
+                    self.assertEqual(mode & 0o077, 0)
+                else:
+                    self.assertEqual(kind, stat.S_IFDIR)
+                    self.assertEqual(mode & 0o077, 0)
+        self.assertEqual(stat.S_IMODE(self.store.stat().st_mode) & 0o077, 0)
+        # No overlay marker: the store is new, never old-format.
+        self.assertFalse((self.store / 'storage/overlay').exists())
+
+    def test_second_run_changes_nothing(self):
+        engine.initialize_store(self.store)
+        before = self.tree()
+        time.sleep(0.01)
+        engine.initialize_store(self.store)
+        self.assertEqual(self.tree(), before)
+
+    def test_existing_files_are_kept(self):
+        # A store with images: lock content, other files and modes stay as they are.
+        images = self.store / 'storage/overlay-images'
+        images.mkdir(parents=True, mode=0o755)
+        (images / 'images.lock').write_bytes(b'lock state')
+        (images / 'images.json').write_text('[{"id": "x"}]')
+        (self.store / 'storage/overlay').mkdir()
+        (self.store / 'storage/overlay/.has-mount-program').write_text('false')
+        before = self.tree()
+        engine.initialize_store(self.store)
+        after = self.tree()
+        self.assertEqual({name: value for name, value in after.items() if name in before}, before)
+        self.assertEqual(sorted(set(after) - set(before)),
+                         ['storage/overlay-layers', 'storage/overlay-layers/layers.lock'])
+        self.assertEqual((images / 'images.lock').read_bytes(), b'lock state')
+
+    def test_store_directory_without_lock_files_is_initialized(self):
+        (self.store / 'storage').mkdir(parents=True, mode=0o700)
+        engine.initialize_store(self.store)
+        self.assertTrue((self.store / 'storage/overlay-images/images.lock').is_file())
+        self.assertTrue((self.store / 'storage/overlay-layers/layers.lock').is_file())
+
+    def test_symbolic_links_are_refused(self):
+        elsewhere = Path(self.tmp.name) / 'elsewhere'
+        elsewhere.mkdir(mode=0o700)
+        for link in (self.store, self.store / 'storage'):
+            with self.subTest(link=link):
+                shutil.rmtree(self.store, ignore_errors=True)
+                self.store.unlink(missing_ok=True)
+                if link != self.store:
+                    self.store.mkdir(mode=0o700)
+                link.symlink_to(elsewhere)
+                with self.assertRaises(engine.EngineError) as caught:
+                    engine.initialize_store(self.store)
+                self.assertIn(str(link), str(caught.exception))
+                self.assertIn('symbolic link', str(caught.exception))
+                self.assertEqual(list(elsewhere.iterdir()), [])
+        # A link in place of an overlay directory or a lock file is not followed either.
+        shutil.rmtree(self.store, ignore_errors=True)
+        self.store.unlink(missing_ok=True)
+        (self.store / 'storage').mkdir(parents=True, mode=0o700)
+        (self.store / 'storage/overlay-images').symlink_to(elsewhere)
+        with self.assertRaises(engine.EngineError):
+            engine.initialize_store(self.store)
+        (self.store / 'storage/overlay-images').unlink()
+        (self.store / 'storage/overlay-images').mkdir(mode=0o700)
+        (self.store / 'storage/overlay-images/images.lock').symlink_to(elsewhere / 'lock')
+        with self.assertRaises(engine.EngineError):
+            engine.initialize_store(self.store)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_foreign_owner_is_refused(self):
+        real_stat = os.stat
+        for foreign in (self.store, self.store / 'storage'):
+            with self.subTest(foreign=foreign):
+                def fake_stat(path, *args, **kwargs):
+                    info = real_stat(path, *args, **kwargs)
+                    if Path(path) == foreign:
+                        return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink,
+                                               os.getuid() + 1, info.st_gid, info.st_size,
+                                               int(info.st_atime), int(info.st_mtime), int(info.st_ctime)))
+                    return info
+                with unittest.mock.patch.object(engine.os, 'stat', fake_stat):
+                    with self.assertRaises(engine.EngineError) as caught:
+                        engine.initialize_store(self.store)
+                self.assertIn(str(foreign) + ' belongs to another user', str(caught.exception))
+
+    def test_qualification_uses_the_shared_skeleton(self):
+        qualify = (ROOT / 'network/qualify.py').read_text()
+        self.assertIn("engine_module.initialize_store(work / 'engine-store')", qualify)
+        self.assertNotIn(".lock')).touch()", qualify)
 
 
 if __name__ == '__main__':

@@ -161,8 +161,10 @@ and socket inode, connects once through a held directory FD, rechecks identity,
 and retains that nonblocking connected data channel as FD 3. Offline retains no
 external channel. No unconnected Unix socket, namespace handle, ring or unconfined
 agent supervisor survives; the waiting guard is confined and holds no FD 3. The
-confined relay must close FD 3 in its application
-exec branch. The proxy never transfers descriptors and exposes no administration.
+confined relay must close FD 3 in its application exec branch. The relay worker
+is non-dumpable and a child of the guard, not of the application, so the
+application can neither list its descriptors nor open its memory. The proxy
+never transfers descriptors and exposes no administration.
 Handshake, policy/session readiness and relay integration remain separately tested.
 
 New Unix listeners and unconnected Unix sockets are unavailable even in tmpfs.

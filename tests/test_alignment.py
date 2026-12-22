@@ -150,26 +150,9 @@ def carriage_returns(root):
     return found
 
 
-# Only an exact legacy manifest pin allows the corresponding table difference.
-# Split product-specific identifiers in this shared test.
-AMBER_OPEN_SPEC = ('hull-' + 'amber', 'shared_dirs', '.config/openspec')
-OPAL = 'hull-' + 'opal'
-QUARTZ = 'hull-' + 'quartz'
-SLATE = 'hull-' + 'slate'
-SLATE_CACHE = '.cache/open' + 'code'
-ADOPTION_PENDING = {
-    AMBER_OPEN_SPEC: 'hull-ref-12',
-    (OPAL, 'shared_dirs', '.local/share/acli'): 'hull-ref-17',
-    (OPAL, 'cache_dirs', '.local/share/acli'): 'hull-ref-17',
-    (OPAL, 'agent_mounts', '.agents'): 'hull-ref-17',
-    (QUARTZ, 'shared_dirs', '.agents'): 'hull-ref-17',
-    (QUARTZ, 'agent_mounts', '.npm'): 'hull-ref-17',
-    (QUARTZ, 'agent_mounts', '.gitconfig'): 'hull-ref-17',
-    (SLATE, 'shared_dirs', SLATE_CACHE): 'hull-ref-17',
-    (SLATE, 'cache_dirs', SLATE_CACHE): 'hull-ref-17',
-    (SLATE, 'scratch_dirs', '.local/share/open' + 'code/log'): 'hull-ref-17',
-    (SLATE, 'agent_mounts', '.agents'): 'hull-ref-17',
-}
+# Map (product, kind, path) to the exact reference tag that allows the difference.
+# Remove the entry when the product adopts a later tag.
+ADOPTION_PENDING = {}
 
 
 def product_on_legacy_pin(checkout, pin):
@@ -321,66 +304,34 @@ class FamilyTableAlignment(unittest.TestCase):
             differences, _, _ = family_differences(base / 'one', 'one', table, {})
             self.assertEqual(differences, [f'two has a profile but is missing from {FAMILY_TABLE}'])
 
-    def test_amber_exception_follows_the_legacy_pin(self):
+    def test_pending_exception_follows_the_legacy_pin(self):
+        table = {'one': {'config': '.one'}}
+        pending = {
+            ('one', 'shared_dirs', '.local/share/one'): 'hull-ref-1',
+            ('one', 'agent_mounts', '.cache/one'): 'hull-ref-1',
+        }
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory)
-
-            def checkout(name, config, shared=()):
-                (base / name / 'agent').mkdir(parents=True, exist_ok=True)
-                (base / name / agent_profile.PROFILE).write_text(json.dumps(
-                    {'name': name, 'native': {'config_home': config, 'shared_dirs': list(shared)}}))
-                (base / name / 'agent/launcher.sh').write_text(
-                    'agent_mounts() {\n    agent_mount_specs=()\n}\n')
-
-            core = 'hull-' + 'core'
-            amber_name = 'hull-' + 'amber'
-            amber_config = '.' + 'cla' + 'ude'
-            checkout(core, '.config/' + core)
-            amber = base / amber_name
-            manifest = amber / 'tests/test_reference_copy.py'
-            manifest.parent.mkdir(parents=True, exist_ok=True)
-            table = {core: {'config': '.config/' + core, 'shared_dirs': [], 'agent_mounts': []},
-                     amber_name: {'config': amber_config, 'shared_dirs': [], 'agent_mounts': []}}
-            checkout(amber_name, amber_config, ['.config/openspec'])
-            manifest.write_text("REFERENCE_TAG = 'hull-ref-12'\n")
-            differences, _, used = family_differences(base / core, core, table, ADOPTION_PENDING)
-            self.assertEqual(differences, [])
-            self.assertEqual(used, {AMBER_OPEN_SPEC})
-            # Once Amber adopts, the overlap and its exception both disappear.
-            checkout(amber_name, amber_config)
-            manifest.write_text("REFERENCE_TAG = 'hull-ref-13'\n")
-            differences, _, used = family_differences(base / core, core, table, ADOPTION_PENDING)
-            self.assertEqual(differences, [])
-            self.assertEqual(used, set())
-            self.assertFalse(product_on_legacy_pin(amber, ADOPTION_PENDING[AMBER_OPEN_SPEC]))
-            # Declaring the old path after adoption is a real difference again.
-            checkout(amber_name, amber_config, ['.config/openspec'])
-            differences, _, _ = family_differences(base / core, core, table, ADOPTION_PENDING)
-            self.assertEqual(differences, [f'{amber_name}: shared_dirs .config/openspec is declared by the checkout '
-                                           f'but missing from {FAMILY_TABLE}'])
-
-    def test_storage_migration_exceptions_follow_the_legacy_pin(self):
-        table = {QUARTZ: {'config': '.test'}}
-        with tempfile.TemporaryDirectory() as directory:
-            checkout = Path(directory) / QUARTZ
+            checkout = Path(directory) / 'one'
             (checkout / 'agent').mkdir(parents=True)
-            native = {'config_home': '.test', 'shared_dirs': ['.agents']}
-            (checkout / agent_profile.PROFILE).write_text(json.dumps({'native': native}))
-            (checkout / 'agent/launcher.sh').write_text(
-                'agent_mount_specs=("tmpfs:$home/.npm:256M" "ro:/src:$home/.gitconfig")\n')
+            native = {'config_home': '.one', 'shared_dirs': ['.local/share/one']}
+            (checkout / agent_profile.PROFILE).write_text(json.dumps({'name': 'one', 'native': native}))
+            (checkout / 'agent/launcher.sh').write_text('agent_mount_specs=("ro:/src:$home/.cache/one")\n')
             manifest = checkout / 'tests/test_reference_copy.py'
             manifest.parent.mkdir()
-            entries = {(QUARTZ, 'shared_dirs', '.agents'), (QUARTZ, 'agent_mounts', '.npm'),
-                       (QUARTZ, 'agent_mounts', '.gitconfig')}
-            manifest.write_text("REFERENCE_TAG = 'hull-ref-17'\n")
-            self.assertEqual(family_differences(checkout, QUARTZ, table, ADOPTION_PENDING),
-                             ([], [], entries))
-            manifest.write_text("REFERENCE_TAG = 'hull-ref-18'\n")
-            differences, _, used = family_differences(checkout, QUARTZ, table, ADOPTION_PENDING)
-            self.assertEqual(used, set())
-            self.assertEqual(differences, [
-                f'{product}: {kind} {path} is declared by the checkout but missing from {FAMILY_TABLE}'
-                for product, kind, path in sorted(entries)])
+            manifest.write_text("REFERENCE_TAG = 'hull-ref-1'\n")
+            self.assertEqual(family_differences(checkout, 'one', table, pending),
+                             ([], [], set(pending)))
+
+            expected = [
+                f'one: agent_mounts .cache/one is declared by the checkout but missing from {FAMILY_TABLE}',
+                f'one: shared_dirs .local/share/one is declared by the checkout but missing from {FAMILY_TABLE}',
+            ]
+            manifest.write_text("REFERENCE_TAG = 'hull-ref-2'\n")
+            self.assertEqual(family_differences(checkout, 'one', table, pending), (expected, [], set()))
+
+            manifest.unlink()
+            self.assertFalse(product_on_legacy_pin(checkout, 'hull-ref-1'))
+            self.assertEqual(family_differences(checkout, 'one', table, pending), (expected, [], set()))
 
     def test_opal_paths_conflict_from_another_wrapper(self):
         # Build the sibling's names from parts: shared files contain no agent identifier.

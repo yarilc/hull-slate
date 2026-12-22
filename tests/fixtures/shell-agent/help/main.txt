@@ -24,7 +24,7 @@ Management commands (each must be the first argument):
                          details: --hull-toolchain help
   --hull-mirror     manage dependency mirror profiles
                          details: --hull-mirror help
-  --hull-acl        manage read-only web ACLs of the current project
+  --hull-acl        manage read ACLs and tunnel grants of the current project
                          details: --hull-acl help
   --hull-netlog     show the traffic log of the current project
                          details: --hull-netlog help
@@ -63,6 +63,9 @@ Environment:
                                    library mount (default: mounted)
   FIXTURE_SHELL_TOOLCHAINS_DIR toolchain library shared by the wrappers (default:
                                    ${XDG_DATA_HOME:-~/.local/share}/hull-toolchains)
+  FIXTURE_SHELL_ENGINE         0, false, or no starts the session without its
+                                   container engine, CONTAINER_HOST and DOCKER_HOST
+                                   (default: started in every session)
   FIXTURE_SHELL_ENV_VARS       whitespace-separated host variable names to forward by
                                    name, never by value; an invalid name stops
                                    the launch and reserved names are skipped
@@ -148,4 +151,6 @@ release-measured acceptance records.
 
 Mirror access uses confined HTTP and verified upstream HTTPS. Approved upstreams see allowed request paths and timing.
 Project ACL reads work the same way: the approved hosts see the paths read and their timing,
-and a path itself can carry data to them.
+and a path itself can carry data to them. A project tunnel grant opens one exact host on
+port 443 with full access: methods, paths and bodies are not inspected, client credentials
+are not removed, and the host and its services can receive session data.

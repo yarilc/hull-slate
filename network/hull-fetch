@@ -1,11 +1,13 @@
 #!/bin/sh
 # Read an approved HTTPS URL through the session's ACL gateway route.
 #   hull-fetch <https-url> [curl options]
-# The route list next to this script is a copy of the session's project ACLs,
-# used only for clear messages: the trusted proxy enforces every request.
+# The route and tunnel lists next to this script are copies of the session's
+# project ACLs, used only for clear messages: the trusted proxy enforces every
+# request.
 set -eu
 
 routes=${0%/*}/acl-routes
+tunnels=${0%/*}/acl-tunnels
 gateway=http://127.0.0.1:18081/acl/
 
 fail() {
@@ -74,6 +76,13 @@ if [ -r "$routes" ]; then
     done <"$routes"
 fi
 if [ "$approved" != 1 ]; then
+    if [ "$port" = 443 ] && [ -r "$tunnels" ]; then
+        while read -r tunnel_host; do
+            if [ "$tunnel_host" = "$host" ]; then
+                fail "https://$origin$path is outside every read ACL, but $host has a tunnel grant: use the URL directly, with a client that honors the session's proxy variables (for example curl https://$origin$path)" 3
+            fi
+        done <"$tunnels"
+    fi
     fail "https://$origin$path is outside every active project ACL; on the host, add one from the project directory with --hull-acl add <rule> (for example https://$origin$path) and start a new mirror session" 3
 fi
 command -v curl >/dev/null 2>&1 || fail 'curl is required in the session image' 4

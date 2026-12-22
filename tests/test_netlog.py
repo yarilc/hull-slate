@@ -284,6 +284,151 @@ class NetlogTests(unittest.TestCase):
         self.assertEqual(netlog.readable('not json'), '(unreadable record)')
         self.assertEqual(netlog.readable('[1]'), '(unreadable record)')
 
+    def connect_denial(self, host, port=443, reason='policy-denied', stamp=1796738790):
+        return {'time': stamp, 'session': 's', 'kind': 'connect', 'outcome': 'denied', 'host': host, 'port': port,
+                'reason': reason}
+
+    def retained_log(self, records):
+        self.logs.mkdir(parents=True, mode=0o700, exist_ok=True)
+        path = self.logs / '20261220T100000Z-session.Ret41n3d.jsonl'
+        path.write_text(''.join(json.dumps(item) + '\n' for item in records))
+        return path
+
+    def denied_groups(self, *args):
+        output, error = self.show('--denied', '--json', *args)
+        return [json.loads(line) for line in output.splitlines()], error
+
+    def grant(self, host):
+        import acl
+        env = self.env | {'XDG_DATA_HOME': str(self.base / 'data')}
+        with redirect_stdout(io.StringIO()):
+            acl.main(['add', '--tunnel', host], env)
+        return env
+
+    def test_denied_summary_groups_policy_denials_with_the_grant_command(self):
+        records = [self.connect_denial('github.com', stamp=1796738790 + index) for index in range(14)]
+        self.retained_log([ALLOWED, *records, DENIED, self.connect_denial('api.github.com')])
+        output, error = self.show('--denied')
+        self.assertIn('retained log 20261220T100000Z-session.Ret41n3d.jsonl', error)
+        lines = output.splitlines()
+        first, last = (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(1796738790 + offset)) for offset in (0, 13))
+        self.assertEqual(lines[0], f'connect github.com:443 count=14 first={first} last={last} reasons=policy-denied')
+        self.assertEqual(lines[1], f'  {netlog.PROFILE.name} --hull-acl add --tunnel github.com')
+        self.assertTrue(lines[2].startswith('connect api.github.com:443 count=1 '))
+        self.assertEqual(lines[3], f'  {netlog.PROFILE.name} --hull-acl add --tunnel api.github.com')
+        self.assertTrue(lines[4].startswith('acl docs.test:443 count=1 '))
+        self.assertEqual(lines[5], '  ' + netlog.ROUTE)
+        self.assertEqual(len(lines), 6)
+
+    def test_denials_a_tunnel_grant_cannot_admit_state_why(self):
+        self.retained_log([self.connect_denial('internal.example.org', reason='unsafe-address'),
+                           self.connect_denial('example.org', 8443),
+                           self.connect_denial('github.com', reason='tls-identity'),
+                           self.connect_denial('slow.example.org', reason='upstream-unavailable'),
+                           self.connect_denial('nodns.example.org', reason='dns-failure'),
+                           self.connect_denial('', 0, reason='invalid-request'),
+                           self.connect_denial('odd.example.org', reason='new-code'),
+                           {'time': 1796738791, 'session': 's', 'kind': 'mirror', 'outcome': 'denied', 'host': '',
+                            'port': 0, 'reason': 'mirror-route-denied'}])
+        groups, _ = self.denied_groups()
+        found = {(group['host'], group['port']): group for group in groups if group['kind'] == 'connect'}
+        expected = {('internal.example.org', 443): 'private or special address',
+                    ('example.org', 8443): 'port 443 only',
+                    ('github.com', 443): 'TLS rejection',
+                    ('slow.example.org', 443): 'upstream unavailable',
+                    ('nodns.example.org', 443): 'upstream unavailable',
+                    ('', 0): 'invalid or IP-literal authority',
+                    ('odd.example.org', 443): 'unclassified'}
+        for key, text in expected.items():
+            with self.subTest(destination=key):
+                self.assertIn(text, found[key]['explanation'])
+                self.assertIsNone(found[key]['command'])
+        self.assertEqual([group['explanation'] for group in groups if group['kind'] == 'mirror'], [netlog.ROUTE])
+        self.assertFalse([group for group in groups if group['command']])
+        output, _ = self.show('--denied')
+        self.assertNotIn('--tunnel', output)
+
+    def test_host_granted_after_the_session_is_marked_without_a_command(self):
+        self.retained_log([self.connect_denial('github.com'), self.connect_denial('api.github.com')])
+        self.env = self.grant('github.com')
+        before = sorted(path.relative_to(self.base) for path in (self.base / 'data').rglob('*'))
+        groups, error = self.denied_groups()
+        self.assertNotIn('warning', error)
+        found = {group['host']: group for group in groups}
+        self.assertEqual((found['github.com']['granted'], found['github.com']['command']), (True, None))
+        self.assertEqual(found['api.github.com']['granted'], False)
+        self.assertTrue(found['api.github.com']['command'].endswith('--hull-acl add --tunnel api.github.com'))
+        output, _ = self.show('--denied')
+        self.assertIn("  granted: the project's tunnel grants hold github.com", output)
+        # The summary changes no ACL.
+        self.assertEqual(sorted(path.relative_to(self.base) for path in (self.base / 'data').rglob('*')), before)
+
+    def test_log_without_denials_succeeds_with_a_statement(self):
+        self.retained_log([ALLOWED])
+        output, error = self.show('--denied')
+        self.assertEqual(output, '')
+        self.assertIn('the log has no denials', error)
+
+    def test_machine_readable_summary_prints_one_object_per_group(self):
+        self.retained_log([self.connect_denial('github.com', stamp=1796738790),
+                           self.connect_denial('github.com', reason='tls-timeout', stamp=1796738795),
+                           self.connect_denial('example.org', 8443, stamp=1796738792)])
+        groups, _ = self.denied_groups()
+        self.assertEqual(groups[0], {'kind': 'connect', 'host': 'github.com', 'port': 443, 'count': 2,
+                                     'first': 1796738790, 'last': 1796738795,
+                                     'reasons': ['policy-denied', 'tls-timeout'], 'granted': False,
+                                     'command': f'{netlog.PROFILE.name} --hull-acl add --tunnel github.com',
+                                     'explanation': None})
+        self.assertEqual({key: groups[1][key] for key in ('host', 'port', 'count', 'command')},
+                         {'host': 'example.org', 'port': 8443, 'count': 1, 'command': None})
+        self.assertEqual(groups[1]['explanation'], netlog.NOT_PORT)
+
+    def test_follow_is_refused_without_reading_a_log(self):
+        self.retained_log([self.connect_denial('github.com')])
+        with patch.object(netlog, 'regular', side_effect=AssertionError('read a log')):
+            for args in (('--denied', '--follow'), ('--follow', '--denied', '--json')):
+                with self.subTest(args=args), self.assertRaisesRegex(SetupError, 'usage: --hull-netlog'):
+                    self.show(*args)
+
+    def test_denied_summary_of_a_running_session_reads_complete_lines_only(self):
+        session = self.session(records=())
+        (session / 'logs' / 'traffic.jsonl').write_text(
+            json.dumps(self.connect_denial('github.com')) + '\n' + '{"kind": "connect", "outcome": "den')
+        self.launch('activate', session)
+        groups, error = self.denied_groups()
+        self.assertIn('running session ' + session.name, error)
+        self.assertEqual([(group['host'], group['count']) for group in groups], [('github.com', 1)])
+        # --session selects a retained log, as in the record view.
+        self.retained_log([self.connect_denial('example.org')])
+        groups, error = self.denied_groups('--session', '1')
+        self.assertIn('retained log', error)
+        self.assertEqual([group['host'] for group in groups], ['example.org'])
+
+    def test_denied_summary_of_a_truncated_log_says_denials_are_missing(self):
+        marker = {'time': 1796738799, 'session': 's', 'kind': 'log', 'outcome': 'truncated',
+                  'reason': 'traffic-log-limit'}
+        self.retained_log([self.connect_denial('github.com'), marker])
+        groups, error = self.denied_groups()
+        self.assertIn('truncated; later denials are missing', error)
+        self.assertEqual([group['host'] for group in groups], ['github.com'])
+
+    def test_hostile_records_cannot_forge_a_command(self):
+        self.retained_log([self.connect_denial('evil.example.org; rm -rf ~'), self.connect_denial('10.0.0.1'),
+                           self.connect_denial('gith\x1bub.com'), {'outcome': 'denied', 'kind': 'connect'},
+                           'not an object', self.connect_denial('ok.example.org', port='443')])
+        groups, _ = self.denied_groups()
+        self.assertFalse([group for group in groups if group['command']])
+        self.assertTrue(all(group['explanation'].startswith('not grantable') for group in groups))
+        for group in groups:
+            self.assertNotIn('\x1b', group['host'])
+
+    def test_readable_tunnel_records_name_their_grant(self):
+        opened = {'time': 1, 'kind': 'connect', 'id': '0a1b2c3d', 'method': 'CONNECT', 'host': 'github.com',
+                  'port': 443, 'path': '', 'outcome': 'allowed', 'status': 'open'}
+        closed = {**opened, 'outcome': 'closed', 'bytes_out': 1, 'bytes_in': 2, 'duration_ms': 3}
+        self.assertTrue(netlog.readable(json.dumps(opened)).endswith(' connect open github.com:443 [0a1b2c3d]'))
+        self.assertTrue(netlog.readable(json.dumps(closed)).endswith(' github.com:443 out=1 in=2 3ms [0a1b2c3d]'))
+
     def test_runtime_directory_defaults_to_the_setup_location(self):
         self.assertEqual(netlog.runtime_dir({'HOME': '/home/u'}),
                          Path('/home/u/.local/state') / netlog.PROFILE.state_name)

@@ -593,8 +593,10 @@ try {
     }
     Test-Case 'Arguments reach Bash unchanged / Host data commands' {
         foreach ($arguments in @(@('--hull-mirror', 'list'), @('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
+                @('--hull-acl', 'add', '--tunnel', 'github.com'),
                 @('--hull-acl', 'remove', '4985b2a3'), @('--hull-netlog', '--follow'),
-                @('--hull-netlog', '--session', '2', '--json'), @('--hull-cache', 'list', '--json'),
+                @('--hull-netlog', '--session', '2', '--json'), @('--hull-netlog', '--denied', '--json'),
+                @('--hull-cache', 'list', '--json'),
                 @('--hull-cache', 'prune', '--project', '--dry-run'))) {
             Assert-Equal $arguments (Get-Argument (Invoke-Entry { & $Entry @arguments })) ('arguments ' + $arguments[0])
         }
@@ -605,6 +607,7 @@ try {
     Test-Case 'Environment forwarded by name / Launch settings from PowerShell; Listed variable; Name reserved; Unrelated variable' {
         $env:FIXTURE_AGENT_MEMORY_LIMIT = '2g'
         $env:FIXTURE_AGENT_YOLO = '1'
+        $env:FIXTURE_AGENT_ENGINE = '0'
         $env:FIXTURE_CONFIG_DIR = '/home/user/.fixture'
         $env:FIXTURE_AGENT_WSL_USER = 'user'
         $env:FIXTURE_AGENT_WINDOWS_MACHINE = 'hull'
@@ -615,6 +618,7 @@ try {
         $r = Invoke-Entry { & $Entry }
         $call = Get-LaunchCall $r
         foreach ($pair in @(@('FIXTURE_AGENT_MEMORY_LIMIT', '2g'), @('FIXTURE_AGENT_YOLO', '1'),
+                @('FIXTURE_AGENT_ENGINE', '0'),
                 @('FIXTURE_CONFIG_DIR', '/home/user/.fixture'), @('GH_TOKEN', 'secret'),
                 @('FIXTURE_AGENT_ENV_VARS', 'GH_TOKEN PATH  LD_PRELOAD PATH bad-name'))) {
             Assert-Equal $pair[1] $call.Env[$pair[0]] $pair[0]

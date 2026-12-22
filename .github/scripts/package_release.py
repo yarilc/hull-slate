@@ -738,7 +738,7 @@ def describe(result):
     return f'exit {result.returncode}: {output[-2000:]!r}'
 
 
-def verify_product_tree(tree, stem, home):
+def verify_product_tree(tree, stem, home, *, platform=sys.platform):
     """Check that the extracted product is complete and starts offline; return its file count."""
     name, version = ARCHIVE_STEM.fullmatch(stem).groups()
     if read_profile_name(tree) != name or read_version(tree) != version:
@@ -754,12 +754,17 @@ def verify_product_tree(tree, stem, home):
     if version_run.returncode != 0 or version_run.stdout != f'{name} {version}\n'.encode():
         raise PackagingError(f'{stem}: --hull-version did not print "{name} {version}", {describe(version_run)}')
     help_run = run_extracted(tree, home, ['bash', f'./{name}.sh', '--hull-help'])
-    if help_run.returncode != 0 or help_run.stdout != (tree / 'help/main.txt').read_bytes():
+    common_help = help_run.stdout
+    prefix_valid = True
+    if platform == 'darwin':
+        paragraph, separator, common_help = common_help.partition(b'\n\n')
+        prefix_valid = bool(separator) and paragraph.startswith(f'{name} on macOS '.encode())
+    if help_run.returncode != 0 or not prefix_valid or common_help != (tree / 'help/main.txt').read_bytes():
         raise PackagingError(f'{stem}: --hull-help did not print help/main.txt, {describe(help_run)}')
     return len(listed)
 
 
-def verify_archives(directory, *, product=True):
+def verify_archives(directory, *, product=True, platform=sys.platform):
     """Verify a directory holding both archives and SHA256SUMS; run the product checks unless product is False."""
     directory = Path(directory).resolve()
     if not directory.is_dir():
@@ -771,7 +776,7 @@ def verify_archives(directory, *, product=True):
         if product:
             home = staging / 'home'
             home.mkdir()
-            verify_product_tree(tree, stem, home)
+            verify_product_tree(tree, stem, home, platform=platform)
     return {'stem': stem, 'files': files}
 
 

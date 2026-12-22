@@ -444,8 +444,8 @@ def load(path, *, migrate=False):
     value = read_preferences(path)
     if saved_delegation(value) and not migrate:
         raise SetupError('The saved preferences enable host Podman delegation, which was removed; rerun '
-                         '--hull-setup to migrate them. Sessions get a private container engine when '
-                         'the toolchain library holds images.')
+                         '--hull-setup to migrate them. Every session gets its own private container '
+                         'engine.')
     upgraded = upgrade(value)
     if migrate:
         upgraded = migrate_obsolete_profile_choices(upgraded, source=str(path))
@@ -503,9 +503,12 @@ def runtime_environment(value, release, *, overrides=True):
             name('NETWORK_POLICY'): str(release / agent_profile.POLICY),
         })
     if not overrides:
-        # Setup and smoke never inherit the launch-only forwarding, global skills and read-only switches.
+        # Setup and smoke never inherit the launch-only forwarding, global skills and read-only switches,
+        # nor the engine opt-out: the smoke session checks what every default session does
+        # (always-start-session-engine, design D7).
         for name in (*selected, 'CONTAINER_CONNECTION', PROFILE.env('MAINTENANCE'), PROFILE.env('ENV_VARS'),
-                     PROFILE.env('READONLY_STATE'), PROFILE.env('AGENTS_DIR'), *PROFILE.credential_envs):
+                     PROFILE.env('READONLY_STATE'), PROFILE.env('AGENTS_DIR'), PROFILE.env('ENGINE'),
+                     *PROFILE.credential_envs):
             env.pop(name, None)
     for name, item in selected.items():
         # Podman treats a set CONTAINER_HOST as a remote context even when it

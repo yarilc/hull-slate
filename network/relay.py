@@ -101,9 +101,20 @@ async def run(channel_socket, ready, *, provider=True, dependency=False):
         await channel.close()
 
 
+def listeners(argv):
+    """Whether the loopback mirror listener opens, and the application command.
+
+    The CONNECT frontend (18080) opens in every session. ``--mirror-with-provider``
+    adds the mirror listener (18081) in every mirror-enabled session (design D3
+    of add-acl-tunnel-grants).
+    """
+    if argv and argv[0] == '--mirror-with-provider':
+        return True, argv[1:]
+    return False, list(argv)
+
+
 if __name__ == '__main__':
-    application = sys.argv[1:]
-    mode = application.pop(0) if application and application[0] in ('--mirror-only', '--mirror-with-provider') else ''
+    dependency, application = listeners(sys.argv[1:])
     if not application or not application[0].startswith('/'):
         sys.exit('relay requires an absolute application path')
     channel_socket = socket.socket(fileno=3)
@@ -127,7 +138,7 @@ if __name__ == '__main__':
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
         try:
-            asyncio.run(run(channel_socket, ready_write, provider=mode != '--mirror-only', dependency=bool(mode)))
+            asyncio.run(run(channel_socket, ready_write, provider=True, dependency=dependency))
         except (OSError, ProtocolError, StreamClosed, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
         finally:
