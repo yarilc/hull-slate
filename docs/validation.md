@@ -1,5 +1,56 @@
 # Sandbox Alignment Acceptance
 
+## Adoption of `hull-ref-21`: 2026-12-22
+
+**Adopted.** `hull-core` tag `hull-ref-21`, commit `ac7cbfe45377ed8ba2e18351204abb052e6a5100`, from `hull-ref-20`. `tools/propagate.py` copied 46 changed shared files, with none added or removed: `.github/scripts/package_release.py`, `.github/scripts/privacy.py`, `launcher/core.sh`, `launcher/engine/containers.conf`, `network/README.md`, `network/agent_profile.py`, `network/control.py`, `network/hull-fetch`, `network/mirror_policy.py`, `network/proxy.py`, `network/qualification_probe.py`, `network/qualification_proxy.py`, `network/qualification_records.py`, `network/qualify.py`, `network/relay.py`, `network/session.py`, `setup/acl.py`, `setup/common.py`, `setup/engine.py`, `setup/netlog.py`, `setup/setup.py`, `setup/toolchains.py`, `tests/fake_podman.py`, the eight fixture help files `tests/fixtures/{agent,shell-agent}/help/{acl,main,netlog,toolchain}.txt`, `tests/test_acl.py`, `tests/test_alignment.py`, `tests/test_engine.py`, `tests/test_guard.py`, `tests/test_launcher.py`, `tests/test_macos_launcher.py`, `tests/test_netlog.py`, `tests/test_network_policy.py`, `tests/test_qualification.py`, `tests/test_release_packaging.py`, `tests/test_session.py`, `tests/test_setup.py`, `tests/test_tls_proxy.py`, `tests/test_toolchains.py` and `tests/windows/shim_tests.ps1`. The `tests/test_reference_copy.py` manifest moved to the tag. `README.md`, `docs/{mirrors,security,toolchains,windows}.md` and `help/{acl,main,netlog,toolchain}.txt` were re-rendered from `hull-core`'s templates, and the tag references in `AGENTS.md`, `docs/setup.md` and `docs/network-contract.md` moved to `hull-ref-21`. The 13 commit-pinned record links of `docs/network-contract.md` were kept unchanged. The plan listed no `review:` or `migration:` line.
+
+**Evidence.** The [reference validation](https://github.com/yarilc/hull-core/blob/ac7cbfe45377ed8ba2e18351204abb052e6a5100/docs/validation.md#release-hull-ref-21-2026-12-22) lists the 13 reference changes the tag carries and holds the reference's checks of the shared files, with its runner modes. The adoption checklist used map SHA-256 `8219f96c605262d19e594a56823e48a248eb02e950c80f8467145236d72efea9`.
+
+**Wrapper edits:**
+
+- The `[Unreleased]` section of `CHANGELOG.md` carries the reference's entries since `hull-ref-20`, worded for this wrapper: tunnel grants, `--hull-netlog --denied`, `HULL_SLATE_ENGINE`, the engine's CPU budget and exec cleanup, the engine in every session, `HULL_SLATE_TOOLCHAINS=0` keeping the engine (breaking) and the mirror sessions' CONNECT frontend.
+- `tests/test_wrapper.py`, `RuntimeTests` in `tests/test_runtime.py` and `tests/test_network_runtime.py` set `HULL_SLATE_ENGINE=0` by default, as the reference's harnesses do (design D8 of `always-start-session-engine`). `SessionEngineTests` keeps the engine.
+- In `SessionEngineTests`, `test_no_engine_without_library_images` became `test_engine_without_library_images`, as in the reference: without library images a session now has an engine on `tcp://127.0.0.1:2375` with an empty image store.
+
+**Specs.** By rule D4 of `define-two-cycle-process`, the reference deltas were applied directly to this wrapper's main specs, with no wrapper OpenSpec change. Each requirement is a three-way merge of this wrapper's text, the reference's `hull-ref-20` text and its `hull-ref-21` text, with this wrapper's names:
+
+- `network-egress`, from `add-acl-tunnel-grants`: "Restricted sessions have no direct external path" merged by hand: the reference's edit applied to this wrapper's wording; "Client compatibility does not establish enforcement" merged by hand: the reference's edit applied to this wrapper's wording; "Credential-free local enforcement qualification" merged word by word without conflict.
+- `session-container-engine`, from `always-start-session-engine` and `tune-session-engine-capacity`: "Engine for sessions with library images" was renamed "Engine in every session". "Engine in every session" merged word by word without conflict; "Engine mounts only the workspace and the image store" replaced, because this wrapper held the old reference text; "Engine documentation" merged word by word without conflict. "Engine storage on kernel overlay" and "Engine budgets" were replaced, because this wrapper held the old reference text. "Empty image store at launch", "Engine errors name the opt-out", "Engine setting in wrapper help" and "Prompt cleanup of finished exec sessions" were added.
+- `toolchain-library`, from `always-start-session-engine`: "Self-describing library for the agent" merged by hand: the reference's edit applied to this wrapper's wording; "Image removal waits for idle engines" replaced, because this wrapper held the old reference text.
+- `container-setup`, from `fix-hull-ref-20-adoption-defects`: "State mode explanation names the shared directories" was added.
+
+The other reference changes carry no delta for a capability of this wrapper.
+
+**Session.** Linux `aarch64`, kernel `7.2.11-300.fc45.aarch64`, Python 3.11.2, with the workspace on `virtiofs` and `/tmp` `noexec`. The session reached a shared rootless Podman 6.2.1 engine over TCP (client 4.3.1, `crun`, `cgroupfs`), and could not start a session container engine there (`newuidmap`), as the reference's record states.
+
+- Claude Haiku subagents ran a prepared script with its own log: the checklist's unit command with a private workspace `HULL_TEST_TMPDIR`, then `tests/test_wrapper.py` with a native `TMPDIR`. A first run used a longer fixture path. Each report was checked against its log, and none of these checks used the container engine.
+- `--hull-build` refuses a TCP engine, so `localhost/hull-slate:latest` was built with `podman build --format docker`, the `build-ca` secret and the launcher's `build-inputs-hash` label `2baa7d6b3f5ec68aa7b4ac99af7dadcf1425220df2f2af4b0e44c3a4b2530d88`: image `680a706da4f1d5c9519bf9e2d5e534db945dcfe8ed07f1a8a364b52124039b97`, `arm64`. `localhost/hull-slate-engine:latest` (`podman build --pull=never launcher/engine`) is image `7721eb39db932ce7a4326272579d8abdae8225607414264e20beb960d53cf177`, and `localhost/hull-slate-guard-toolchain:development` is image `0af81efbad8d0c3dd46ca63c960248424aa313e32712e5d94db861ae7fbaa05d`, both the reference's images.
+- The runner modes ran serially in the main session, on the working tree that became the adoption commit. A scratch copy of `tests/run-runtime.sh` ran from the checkout's absolute path and as the engine user (`--user 1000:1000`), because the session UID 501 cannot write the engine-owned test volume. It also bound the engine's own Unix socket, `/run/user/1000/podman/podman.sock`, in place of the lines that ask a Unix `CONTAINER_HOST` or the session user's socket for its path, because the session reaches the engine over TCP. The first queue run of this wrapper stopped at that lookup (exit 125) before any test. No other line changed.
+- A sampler counted the running containers every second. No run had more than two.
+
+| Check | Result |
+| --- | --- |
+| `HULL_TEST_TMPDIR=<private directory> python3 -m unittest tests.test_reference_copy tests.test_alignment tests.test_agent_profile tests.test_image_pins tests.test_setup_wrapper` | Passed: 82 tests, none skipped. |
+| `python3 -I ../hull-core/tools/legacy-names.py .` | Passed. |
+| Beyond the checklist: `python3 -m unittest tests.test_wrapper` on the host | 16 tests, 1 failure: `test_restricted_shell_and_probe_get_no_bypass`, because its isolated qualification home lies under the workspace fixture, and the launcher refuses a guest cache on `virtiofs`. It passed in `--wrapper` mode on native storage. |
+| `bash tests/run-runtime.sh --setup-runtime`, `test_unrestricted_fresh_setup_and_shell` | Failed for the session's reason: setup's smoke session now starts the container engine (`always-start-session-engine`), and the engine did not start in this session: it did not answer as a rootless engine, or it was gone before its budget inspection (`no such container`). The reference's `--setup-runtime` failed the same way. |
+| `bash tests/run-runtime.sh --qualification`, 56 of 62 cases | Passed, none skipped: the 54 `QualificationContracts` cases, `test_ordinary_report_check_interruption_preserves_shutdown_budget` and `test_record_publication_is_atomic_and_refuses_unsafe_paths`. |
+| `bash tests/run-runtime.sh --wrapper` | Passed: 16 tests, none skipped. |
+| `bash tests/run-runtime.sh`, 19 of 23 `RuntimeTests` cases | 18 passed and none skipped. `test_tools_without_capabilities` failed for the session's reason, as at `hull-ref-20`: `bwrap: Can't mount proc on /proc: Operation not permitted`, because this session refuses a new `proc` mount. Not run, because each needs a third container at once: `test_concurrent_reservation_with_stopped_container`, `test_process_rlimit_counts_per_container`, `test_containerized_caller_with_remapped_socket` and `test_toolchain_library_sources_environment_and_read_only_mount`. |
+| `bash tests/run-runtime.sh --network` | `NetworkRuntimeInstallation`: `test_checkout_installation_holds_every_qualified_file` passed. |
+| Unavailable in the session | `bash tests/run-runtime.sh -k SessionEngineTests` (6 cases), the other `--setup-runtime` cases (`test_fresh_provider_new_terminal_rerun_offline_and_failed_update`), the other six `QualificationRuntime` cases of `--qualification` and the 6 `NetworkRuntime` cases of `--network`. They need at least three containers at once, and the session runs at most two; the session engine also cannot start here. |
+| Reference renderer, `--check --target ../hull-slate --tag hull-ref-21` | Passed. |
+| `git diff --check` | Passed, on the working tree before the commit. |
+| `openspec validate --specs --strict` (OpenSpec 2.4.1) | No errors. 21 warnings in 10 of 17 specs, the same requirements and messages as on `main`: all for requirement text that already exceeded 500 characters. |
+| CI-equivalent packaging dry-run at adoption commit `648581985796f82200237817c2ad15a67d25d906` | Passed (`--source-repository yarilc/hull-slate`, `--source-revision 648581985796f82200237817c2ad15a67d25d906`, `SOURCE_DATE_EPOCH=1797973547`, `sha256sum -c SHA256SUMS` OK). `Verified hull-slate-v1.2.0.tar.gz and hull-slate-v1.2.0.zip (91 files): identical trees, manifest complete, --hull-version and --hull-help passed`. The temporary archives were removed. |
+| `python3 -I .github/scripts/privacy.py check --ref refs/heads/adopt-hull-ref-21` | Passed. |
+
+Follow-up after closure:
+
+- On WSL or the native Linux host, from `hull-core`, at the next product release: `bash tools/adoption-run.sh ../hull-slate hull-ref-20 hull-ref-21` (pending). It runs the runner modes in full, including those unavailable here.
+- On a Windows host, from `hull-core`: `.\tools\windows-validate.ps1 -Checkout <the Windows checkout>`, on Windows PowerShell 5.1 (pending).
+- On each host where this wrapper is installed (pending): rerun `--hull-setup`, because the engine image and the shared setup change, then open a session and confirm that its container engine starts.
+
 ## OpenCode update (2026-12-21)
 
 An update check at 2026-12-21T10:27Z, under the admission policy in `hull-core`
