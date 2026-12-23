@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "exceptions": [
+    {
+      "capability": "container-launcher",
+      "requirement": "Offline is the default runtime mode",
+      "kind": "omitted",
+      "reference": "2837846e9434aa89a9e469373a079a9bf233beffb601989cee10c3d2b68fa5bf",
+      "reason": "OpenCode declares authentication methods, so the shared rule defaults to provider mode and `Runtime modes with an offline default` states it."
+    },
+    {
+      "capability": "network-egress",
+      "requirement": "Destination-binding acceptance evidence",
+      "kind": "omitted",
+      "reference": "33bafb2c9de17e7ba9f961b6aae1c024c1d244e56fbcb47912237879ea295618",
+      "reason": "The requirement states the reference repository's acceptance evidence; wrapper adoptions carry their own validation records."
+    },
+    {
+      "capability": "persistent-state",
+      "requirement": "Explicit isolated application home",
+      "kind": "variant",
+      "reference": "db95478ff13fd1fac150a3e99549763a43c2157b7253395c6cf056eeff19b1ba",
+      "reason": "The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory."
+    },
+    {
+      "capability": "persistent-state",
+      "requirement": "Private credential directories",
+      "kind": "variant",
+      "reference": "d1649a3eaa40bc6db0e456ccff02c5717b2909f8707eff5a9b7501ffc2155306",
+      "reason": "The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory."
+    },
+    {
+      "capability": "persistent-state",
+      "requirement": "Resolved state paths and isolation scope",
+      "kind": "variant",
+      "reference": "b555fc7be30998bbb209979483396f57f47a254154124645334896b63206f3cf",
+      "reason": "The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory."
+    },
+    {
+      "capability": "persistent-state",
+      "requirement": "Shared state by default",
+      "kind": "variant",
+      "reference": "de023d019084fa23a01a3b6efe7c76ba8760751b51894fe36989d9c5235480a1",
+      "reason": "The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory."
+    },
+    {
+      "capability": "runtime-image",
+      "requirement": "The runtime image starts Bash",
+      "kind": "omitted",
+      "reference": "ae36b0909946c3d587d054d4bc8f38434e2af6f570c25afc24ff0c1b24824d3f",
+      "reason": "The OpenCode runtime image starts the agent CLI."
+    }
+  ]
+}

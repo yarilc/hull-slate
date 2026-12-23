@@ -2,15 +2,15 @@
 
 ## Purpose
 
-Run managed OpenCode setup and restricted sessions on Apple Silicon through a verified rootless Podman Machine with shared workspace paths and host-backed state.
+Run managed sandbox setup and sessions from Apple Silicon by entering an explicitly selected rootless Podman Machine and using the qualified Linux guest launcher.
 
 ## Requirements
 
 ### Requirement: Local machine selection
-The macOS entry SHALL target the shared dedicated `hull` Podman Machine by default, or the local machine explicitly named by `HULL_SLATE_MACOS_MACHINE`. Setup and session entry SHALL verify rootless Linux `aarch64` operation and SHALL refuse to start or modify any machine when another Podman Machine (such as `podman-machine-default`) is already running. Ordinary launches SHALL NOT initialize or recreate a missing machine, and help SHALL work without Podman or a running machine.
+The macOS entry SHALL target the shared dedicated `hull` Podman Machine by default, or the local machine explicitly named by `<P>_MACOS_MACHINE`. Setup and session entry SHALL verify rootless Linux `aarch64` operation and SHALL refuse to start or modify any machine when another Podman Machine (such as `podman-machine-default`) is already running. Ordinary launches SHALL NOT initialize or recreate a missing machine, and help SHALL work without Podman or a running machine.
 
 #### Scenario: Explicit machine
-- **WHEN** the default Podman connection points elsewhere and the operator selects another local Podman Machine with `HULL_SLATE_MACOS_MACHINE`
+- **WHEN** the default Podman connection points elsewhere and the operator selects another local Podman Machine with `<P>_MACOS_MACHINE`
 - **THEN** setup and launch stay bound to the selected machine and its non-root user
 
 #### Scenario: Machine is unavailable or ineligible
@@ -25,7 +25,7 @@ The macOS entry SHALL target the shared dedicated `hull` Podman Machine by defau
 
 #### Scenario: Help on a fresh Mac
 - **WHEN** the operator invokes help without Podman, a running machine or installed release
-- **THEN** the entry describes requirements, the default dedicated `hull` machine, `HULL_SLATE_MACOS_MACHINE`, `HULL_SLATE_MACOS_INSTALL_DIR` and both setup commands, followed by the common wrapper help of its checkout or installed copy
+- **THEN** the entry describes requirements, the default dedicated `hull` machine, `<P>_MACOS_MACHINE`, `<P>_MACOS_INSTALL_DIR` and both setup commands, followed by the common wrapper help of its checkout or installed copy
 - **AND** it does not query, initialize or start a machine or create state
 
 #### Scenario: Management command help on the Mac
@@ -34,17 +34,17 @@ The macOS entry SHALL target the shared dedicated `hull` Podman Machine by defau
 - **AND** it does not query, initialize or start a machine or create state
 
 ### Requirement: Protected managed installation in the guest
-The macOS entry SHALL run setup and launches as the guest non-root user on its verified rootless engine. Releases, guest settings, images, toolchains, guest caches (`~/.cache/hull/{projects,mirror}/`) and scratch (`~/.local/state/hull/scratch/`) SHALL reside on native guest storage. OpenCode state, preferences, shared directories, mirror profiles, project ACLs, toolchain recipes and optional global skills SHALL default to the verified host sandbox root. Setup guidance SHALL name the macOS entry.
+The macOS entry SHALL run setup and launches as the guest non-root user on the guest-local Podman engine. Releases, `setup.json`, egress assets, images, toolchains, guest caches (`~/.cache/hull/{projects,mirror}/`), and scratch (`~/.local/state/hull/scratch/`) SHALL stay on native guest storage. Wrapper state, `preferences.json`, shared dirs, mirrors, ACLs, recipes, and optional `.agents` SHALL default to host `~/.config/hull/`. Setup guidance SHALL name the Mac entry.
 
 #### Scenario: First setup and ordinary launch
-- **WHEN** an eligible machine has no managed release and the operator runs `--hull-setup` from the OpenCode checkout
-- **THEN** the entry reaches guided setup, the accepted release is installed in native guest storage, and wrapper configuration/state defaults to `~/.config/hull/hull-slate/config`
+- **WHEN** an eligible machine has no managed release and the operator runs `--hull-setup` from its checkout
+- **THEN** the entry reaches guided setup, the accepted release is installed in native guest storage, and wrapper configuration/state defaults to `~/.config/hull/<wrapper>/config`
 - **AND** ordinary invocation uses that release from other projects and reports setup guidance if the release is missing
 
 #### Scenario: Machine recreation preserves host sandbox data
 - **WHEN** the dedicated `hull` Podman Machine is removed and recreated by rerunning `--hull-setup` on the Mac
-- **THEN** wrapper configuration/state under `~/.config/hull/hull-slate/`, shared directories, mirror profiles under `~/.config/hull/shared/mirrors/`, project ACLs under `~/.config/hull/shared/acl/`, optional global skills under `~/.config/hull/shared/.agents`, portable `preferences.json`, and saved toolchain recipes under `~/.config/hull/shared/toolchains/` remain intact on the Mac
-- **AND** guest project caches (including the OpenCode `.cache/opencode` guest cache), trusted mirror cache (`~/.cache/hull/mirror/`), and scratch directories are recreated clean inside the new machine
+- **THEN** wrapper configuration/state under `~/.config/hull/<wrapper>/`, shared directories, mirror profiles under `~/.config/hull/shared/mirrors/`, project ACLs under `~/.config/hull/shared/acl/`, optional global skills under `~/.config/hull/shared/.agents`, portable `preferences.json`, and saved toolchain recipes under `~/.config/hull/shared/toolchains/` remain intact on the Mac
+- **AND** guest project caches, trusted mirror cache (`~/.cache/hull/mirror/`), and scratch directories are recreated clean inside the new machine
 - **AND** setup seeds defaults from `preferences.json` and offers to restore missing saved toolchains
 
 #### Scenario: Advanced setup from a checkout
@@ -72,7 +72,7 @@ The macOS entry SHALL run setup and launches as the guest non-root user on its v
 - **AND** a label refusal says to run its `chcon` command inside the machine
 
 ### Requirement: Workspace mapping and entry protection
-The macOS entry SHALL map the physical workspace and optional worktree parent to identical guest paths on an existing share. The workspace bind SHALL exclude protected guest assets, launch and machine control paths, the host sandbox root and session locks. Writable state binds SHALL stay within their allowed wrapper or shared subtree, away from `machine.json`, `preferences.json`, `shared/{mirrors,toolchains,acl,.agents}` and siblings. Share-probe files SHALL be removed before session start.
+The macOS entry SHALL map the canonical project at the same absolute guest path (honoring worktree scope) while excluding protected guest assets, launch/machine control files, `~/.config/hull`, and session locks from workspace binds. Writable state binds under `~/.config/hull` SHALL exclude `machine.json`, `preferences.json`, `shared/{mirrors,toolchains,acl,.agents}`, and siblings. Share-probe files SHALL be removed before session start.
 
 #### Scenario: Shared project and Git worktree
 - **WHEN** setup or launch runs from a shared project path containing spaces or Unicode and the required worktree parent is also shared
@@ -87,11 +87,16 @@ The macOS entry SHALL map the physical workspace and optional worktree parent to
 - **WHEN** any workspace bind would expose the host entry, an entry alias or its writable ancestor, machine connection state, `~/.config/hull`, shared session-lock state, or protected guest assets, or when a writable state bind would expose `machine.json`, `preferences.json`, `shared/mirrors/`, `shared/toolchains/`, `shared/acl/`, `shared/.agents`, or another wrapper's directory
 - **THEN** the entry or guest launcher refuses the launch, including when overlap is reached through a path alias or case-folded spelling
 
+#### Scenario: Share probe removed before agent starts
+- **WHEN** the macOS entry verifies a workspace share using a `.hull-macos-share-<token>` probe file
+- **THEN** the guest removes the probe file immediately after verifying the mount, before launching the agent container
+- **AND** the running session does not see an active `.hull-macos-share-*` file in the workspace root
+
 ### Requirement: Transparent terminal and argument transfer
 The macOS entry SHALL preserve the managed launcher's arguments, stdin, stdout, stderr, terminal selection, signals and exit status across the guest transport. Only `--hull-*` options SHALL be the entry's own; every other argument, including a bare `--help`, SHALL reach the session command as on the Linux and Windows entries.
 
 #### Scenario: Pipeline with literal arguments
-- **WHEN** the operator pipes input and supplies empty arguments, quotes, whitespace, Unicode or shell metacharacters
+- **WHEN** the operator pipes input and supplies empty arguments, quotes, whitespace, Unicode or metacharacters
 - **THEN** the guest sees the exact arguments and stdin bytes, with separate stdout and stderr and no allocated pseudo-terminal
 - **AND** the wrapper returns the session exit status
 
@@ -109,15 +114,19 @@ The macOS entry SHALL preserve the managed launcher's arguments, stdin, stdout, 
 - **AND** `<name> --hull-help` remains the way to print the wrapper help
 
 ### Requirement: Bounded environment forwarding
-The macOS entry SHALL forward only wrapper settings and environment names permitted by the launcher contract. Guest runtime and transport controls SHALL come from the selected machine and protected installation. Credentials SHALL travel through a private channel without appearing in remote command arguments, a workspace file or diagnostics.
+The macOS entry SHALL forward only wrapper settings, profile `native.forwarded_env` entries, and contract-permitted names, blocking shell, loader, temp-dir, and Podman control variables (`SHELLOPTS`, `BASHOPTS`, `PS4`, `CDPATH`, `GLOBIGNORE`, `CONTAINERS_*`, `PODMAN_*`, `TMPDIR`, `LD_*`, `DYLD_*`) on both host and guest sides. Credentials SHALL travel privately without appearing in command arguments, workspace files, or diagnostics.
 
 #### Scenario: Approved variables and reserved names
-- **WHEN** the operator configures a supported credential or explicitly lists a permitted variable alongside guest transport variables
+- **WHEN** the operator configures a supported credential, a variable matching `native.forwarded_env`, or an explicitly listed variable alongside guest transport variables
 - **THEN** the guest wrapper receives only eligible overrides and continues to apply the selected mode's credential rules
 - **AND** the session receives no SSH agent forwarding, connection identity material or host Podman control socket
 
+#### Scenario: Shell and Podman hijack variables blocked
+- **WHEN** `<P>_ENV_VARS` lists `SHELLOPTS`, `PS4`, `CONTAINERS_CONF`, or `TMPDIR` on macOS
+- **THEN** neither the macOS entry nor the guest launcher forwards those variables into the guest session or `podman` environment
+
 ### Requirement: macOS validation instructions
-The macOS guide SHALL document Apple Silicon setup, shared paths, managed command use, machine lifecycle, host-backed state, support checks and manual removal.
+`README.md` (Quick Start) and the linked `docs/macos.md` guide SHALL describe Apple Silicon rootless Podman Machine (`libkrun`) prerequisites, Homebrew installation, wrapper-managed provisioning and automatic start/stop of the dedicated `hull` machine (with default 4 CPUs, 8 GiB memory, 100 GiB disk, `/Users` and `/Volumes` mounts, and CPU and memory choices in both setup modes), conflict handling when `podman-machine-default` is running, preliminary `~/.local/bin` PATH setup in `~/.zshrc`, protected guest installation, the `~/.config/hull/` host persistence layout and machine recovery workflow (including `--hull-toolchain restore`), the managed Mac command, network modes, and validation checks, stating that mount root directories must deny group write.
 
 #### Scenario: Working session has no Apple Silicon machine
 - **WHEN** synthetic launcher tests and Linux or Windows regressions run without the target macOS host
@@ -134,6 +143,11 @@ The macOS guide SHALL document Apple Silicon setup, shared paths, managed comman
 - **AND** it distinguishes a read/write share for the operator from group write permissions on the Mac
 - **AND** it explains that machine control paths, `~/.config/hull`, and their ancestors are rejected if writable by the group or by others
 
+#### Scenario: Machine CPU and memory guidance
+- **WHEN** an operator reads the machine sizing instructions
+- **THEN** the documentation distinguishes the shared VM capacity from the per-sandbox limits and explains how both setup modes ask for CPU and memory
+- **AND** it describes manual removal, the loss of guest-resident data, and rerunning setup to choose different CPU or memory
+
 #### Scenario: Operator reads how to start sessions on the Mac
 - **WHEN** an operator reads the macOS Quick Start in `README.md` and `docs/macos.md`
 - **THEN** they show sessions started with the managed command from a shared project, automatic machine start/stop across concurrent sessions, stopping `podman-machine-default` if it is running, how to add `~/.local/bin` to `~/.zshrc`, where the installed copy and `~/.config/hull/` host data live, and how to remove the command and copy by hand
@@ -141,11 +155,6 @@ The macOS guide SHALL document Apple Silicon setup, shared paths, managed comman
 #### Scenario: Operator reads host persistence and machine recovery guidance
 - **WHEN** an operator reads `docs/macos.md`
 - **THEN** it documents the `~/.config/hull/` layout (per-wrapper `config/`, `state/`, `preferences.json`, and `shared/` mirrors, toolchains, and shared directories), what stays inside the guest machine, and how recreating the dedicated machine preserves host data and restores toolchains via `--hull-toolchain restore` or the post-setup prompt
-
-#### Scenario: Machine CPU and memory guidance
-- **WHEN** an operator reads the machine sizing instructions
-- **THEN** the documentation distinguishes the shared VM capacity from the per-sandbox limits and explains how both setup modes ask for CPU and memory
-- **AND** it describes manual removal, the loss of guest-resident data, and rerunning setup to choose different CPU or memory
 
 ### Requirement: Managed command on the Mac
 After setup from the macOS entry activates the guest release, the entry SHALL install a private copy of the setup inputs on the Mac and a managed command `~/.local/bin/<name>` that runs it. The setup plan SHALL list the command before applying in either workflow. An unrelated file at that path SHALL stop setup before the guest is contacted. Shell startup files SHALL stay unchanged, and a failed setup SHALL keep the previous command and copy.
@@ -183,7 +192,7 @@ After setup from the macOS entry activates the guest release, the entry SHALL in
 - **THEN** the entry refuses the launch, as for the checkout entry
 
 ### Requirement: Dedicated macOS machine provisioning in setup
-In either setup mode, the macOS entry SHALL initialize the dedicated rootless machine if absent, persist shared settings in `~/.config/hull/machine.json`, and configure `/Users:/Users`, `/Volumes:/Volumes`, and host CA import before guest setup starts. Both modes SHALL ask for CPU and memory, offering inspected values for an existing machine and saved values or first-run defaults for a missing machine. Advanced setup SHALL also offer disk size and extra volumes.
+During `--hull-setup` or `--hull-advanced-setup`, the macOS entry SHALL initialize the dedicated rootless machine if absent, persist shared settings in `~/.config/hull/machine.json`, and configure `/Users:/Users`, `/Volumes:/Volumes`, and host CA import before guest setup starts. Both modes SHALL ask for CPU and memory, offering inspected values for an existing machine and saved values or first-run defaults for a missing machine. Advanced setup SHALL also offer disk size and extra volumes.
 
 #### Scenario: First basic setup initializes the dedicated machine
 - **GIVEN** the dedicated `hull` machine and its saved settings are absent
@@ -262,7 +271,7 @@ The managed macOS launcher SHALL hold its machine session lease from guest start
 - **THEN** qualification uses its own fixed fixture input and the application receives the original input after the gate succeeds
 
 ### Requirement: Host data directory handoff on macOS
-The macOS entry SHALL verify `~/.config/hull` is caller-owned, non-symlink, and `0700`, forwarding it to the guest. The guest SHALL verify it lies on writable `virtiofs`, admit writable state mounts only inside wrapper/shared subtrees (excluding `shared/acl` and `shared/.agents`) with `0700`, admit `shared/.agents` strictly read-only under `HULL_SLATE_AGENTS_DIR=1`, and require native guest storage for guest project cache, trusted mirror cache, and scratch roots.
+The macOS entry SHALL verify `~/.config/hull` is caller-owned, non-symlink, and `0700`, forwarding it to the guest. The guest SHALL verify it lies on writable `virtiofs`, admit writable state mounts only inside wrapper/shared subtrees (excluding `shared/acl` and `shared/.agents`) with `0700`, admit `shared/.agents` strictly read-only under `<P>_AGENTS_DIR=1`, and require native guest storage for guest project cache, trusted mirror cache, and scratch roots.
 
 #### Scenario: Host sandbox root forwarded and verified on virtiofs
 - **WHEN** the macOS entry runs `--hull-setup`, `--hull-advanced-setup`, or an ordinary launch
@@ -278,9 +287,39 @@ The macOS entry SHALL verify `~/.config/hull` is caller-owned, non-symlink, and 
 - **THEN** the guest launcher refuses the launch before container creation
 
 #### Scenario: Read-only global skills admitted under ~/.config/hull
-- **WHEN** `HULL_SLATE_AGENTS_DIR=1` is forwarded on macOS and `~/.config/hull/shared/.agents` exists and is accessible
+- **WHEN** `<P>_AGENTS_DIR=1` is forwarded on macOS and `~/.config/hull/shared/.agents` exists and is accessible
 - **THEN** the guest launcher mounts `~/.config/hull/shared/.agents` read-only at `/hull-home/.agents`
 
 #### Scenario: Guest cache or scratch redirected onto virtiofs refused
 - **WHEN** `XDG_CACHE_HOME` or `XDG_STATE_HOME` inside the guest points `~/.cache/hull/projects`, `~/.cache/hull/mirror`, or `~/.local/state/hull/scratch` onto a `virtiofs` host share
 - **THEN** the guest launcher refuses the launch before container creation naming the non-native storage path
+
+### Requirement: Machine lease contract on macOS
+The macOS machine lease SHALL be a published contract that host tools may join. Its directory SHALL be `~/.local/state/hull/machines/<machine>/`: start and stop transitions hold an exclusive `flock` on `lifecycle.lock`, and each user of the machine holds an exclusive `flock` on its own private file in `sessions/` for as long as it uses the machine. Wrappers SHALL treat every held session lock as a live user, whichever program holds it.
+
+#### Scenario: Host tool lease keeps the machine running
+- **WHEN** a host tool holds an exclusive `flock` on its own file in `sessions/` and the last wrapper session exits
+- **THEN** the wrapper removes its own session lock and leaves the dedicated machine running
+
+#### Scenario: Host tool ends without removing its lock
+- **WHEN** a host tool process ends while its file in `sessions/` remains, and a wrapper session later exits
+- **THEN** the wrapper removes the unlocked file as stale and stops the dedicated machine when no other session lock is held
+
+#### Scenario: Host tool lease blocks machine changes in setup
+- **WHEN** a host tool holds a session lock and setup would change the dedicated machine's host CA import, or recreate it for a disk or volume change
+- **THEN** setup refuses as it does for another wrapper session and leaves the machine unchanged
+
+### Requirement: Machine lease documented for host tools on macOS
+The macOS guide SHALL document the machine lease for host tools: the directory with its private `0700` modes, the lock files, the steps to join (lifecycle lock, refusal of another running machine, own session lock, start when stopped, lifecycle lock released) and to leave (lifecycle lock, own session lock removed, stop when no session lock is held), and that `podman machine` commands run with standard input closed.
+
+#### Scenario: Kit author reads the macOS guide
+- **WHEN** the author of a toolchain kit that builds a local image reads `docs/macos.md`
+- **THEN** it names the lease directory and lock files, the join and leave steps, and the refusals for another running machine and for a missing dedicated machine
+- **AND** it states that a lease held by the tool keeps the machine running for the wrappers, and that the last user to leave stops it
+
+### Requirement: Native macOS --hull-version reporting
+The macOS entry `launcher/macos/entry.py` SHALL handle `--hull-version` locally on macOS by reading `VERSION` and printing `<name> <version>` without initializing, starting, or querying the Podman Machine.
+
+#### Scenario: Report version on macOS without a running Podman Machine
+- **WHEN** the operator runs `<name>.sh --hull-version` or `~/.local/bin/<name> --hull-version` on macOS
+- **THEN** `entry.py` prints `<name> <version>` and exits 0 without invoking `podman` or starting the `hull` machine

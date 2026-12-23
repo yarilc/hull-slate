@@ -2,49 +2,57 @@
 
 ## Purpose
 
-Let the operator expose one host CA bundle, read-only, to OpenCode sessions so that TLS clients behind an intercepting proxy can verify servers, without making the host trust store writable or enabling it by default.
+Controls whether a wrapper exposes a host CA certificate bundle to tools running inside the container, and which bundle is used.
 
 ## Requirements
 
 ### Requirement: Host CA trust is disabled by default
 The wrapper SHALL NOT mount any host certificate bundle and SHALL NOT set CA bundle environment variables unless host CA trust is enabled.
 
-#### Scenario: Variable not set or disabled
-- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA` unset, or set to `0`, `false` or `no`
-- **THEN** the container has no host certificate mount and no `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS` set by the wrapper
+#### Scenario: Variable not set
+- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA` unset
+- **THEN** the container has no host certificate mount and no `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` or `NODE_EXTRA_CA_CERTS` variables set by the wrapper
+
+#### Scenario: Variable disabled explicitly
+- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA` set to `0`, `false` or `no`
+- **THEN** the behavior is the same as when the variable is unset
 
 ### Requirement: Host CA trust is enabled by an explicit flag
-The wrapper SHALL enable host CA trust when `HULL_SLATE_TRUST_HOST_CA` is `1`, `true` or `yes`, case-insensitively. Any other nonempty value SHALL fail before image operations or container creation, with a message naming the variable and the accepted values.
+The wrapper SHALL enable host CA trust when `HULL_SLATE_TRUST_HOST_CA` is set to `1`, `true` or `yes`, case-insensitively. Any other non-empty value SHALL cause the wrapper to fail before starting the container, with an error message that names the variable and the accepted values.
 
 #### Scenario: Variable enabled
-- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA=1`
+- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA` set to `1`
 - **THEN** host CA trust is enabled
 
 #### Scenario: Invalid value
-- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA=maybe`
-- **THEN** it exits nonzero naming the variable and the accepted values, and no container starts
+- **WHEN** the wrapper starts with `HULL_SLATE_TRUST_HOST_CA` set to `maybe`
+- **THEN** the wrapper exits with a non-zero status and prints an error naming `HULL_SLATE_TRUST_HOST_CA` and the accepted values, and no container is started
 
 ### Requirement: Bundle selection
-When host CA trust is enabled, the wrapper SHALL use the file named by `HULL_SLATE_CA_BUNDLE` if set. Otherwise it SHALL use the first existing file among `/etc/ssl/certs/ca-certificates.crt` and `/etc/pki/tls/certs/ca-bundle.crt`.
+When host CA trust is enabled, the wrapper SHALL use the file named by `HULL_SLATE_CA_BUNDLE` if that variable is set. If it is not set, the wrapper SHALL use the first existing file among `/etc/ssl/certs/ca-certificates.crt` and `/etc/pki/tls/certs/ca-bundle.crt`.
 
 #### Scenario: Explicit bundle path
-- **WHEN** trust is enabled and `HULL_SLATE_CA_BUNDLE` names an existing file
+- **WHEN** host CA trust is enabled and `HULL_SLATE_CA_BUNDLE` names an existing file
 - **THEN** that file is the bundle exposed to the container
 
-#### Scenario: Explicit bundle path missing
-- **WHEN** trust is enabled and `HULL_SLATE_CA_BUNDLE` names a missing file
-- **THEN** the wrapper exits nonzero naming the variable and the path, and no container starts
+#### Scenario: Default bundle path
+- **WHEN** host CA trust is enabled, `HULL_SLATE_CA_BUNDLE` is unset, and `/etc/ssl/certs/ca-certificates.crt` exists
+- **THEN** that file is the bundle exposed to the container
 
-#### Scenario: No default bundle
-- **WHEN** trust is enabled, `HULL_SLATE_CA_BUNDLE` is unset and neither default path exists
-- **THEN** the wrapper exits nonzero asking the user to set `HULL_SLATE_CA_BUNDLE`
+#### Scenario: No bundle found
+- **WHEN** host CA trust is enabled, `HULL_SLATE_CA_BUNDLE` is unset, and neither default path exists
+- **THEN** the wrapper exits with a non-zero status and prints an error asking the user to set `HULL_SLATE_CA_BUNDLE`
+
+#### Scenario: Explicit bundle path missing
+- **WHEN** host CA trust is enabled and `HULL_SLATE_CA_BUNDLE` names a file that does not exist
+- **THEN** the wrapper exits with a non-zero status and prints an error naming the variable and the path, and no container is started
 
 ### Requirement: Read-only bundle mount
-When host CA trust is enabled, the wrapper SHALL expose only a private, read-only `0400` staged copy of the selected bundle file to the container at `/hull-home/ca/bundle.pem`, and SHALL pass a private `0400` staged copy for `build-ca` image build secrets (in both the wrapper and setup builds). It SHALL NOT mount the host certificate directory or make the host trust store writable from the container, and SHALL NOT relabel or modify the operator's host CA bundle file. Staged copies SHALL be removed when the session or build ends. With an isolated state home, the wrapper SHALL create the private `ca` mount parent itself.
+When host CA trust is enabled, the wrapper SHALL expose only a private, read-only `0400` staged copy of the selected bundle file to the container at the fixed path, and SHALL pass a private `0400` staged copy for `build-ca` image build secrets (in both the wrapper and setup builds). It SHALL NOT mount the host certificate directory, SHALL NOT make the host trust store writable from the container, and SHALL NOT relabel or modify the operator's host CA bundle file. Staged copies SHALL be removed when the session or build ends.
 
 #### Scenario: Bundle mounted read-only
 - **WHEN** host CA trust is enabled
-- **THEN** the container sees the selected bundle at `/hull-home/ca/bundle.pem` read-only, and the image's own certificate directory remains in place
+- **THEN** the container sees the selected bundle at the fixed path with read-only access, and the image's own certificate directory remains in place
 
 #### Scenario: Bundle is staged without relabeling the host file
 - **WHEN** host CA trust is enabled with a custom bundle file on an SELinux engine
@@ -57,11 +65,11 @@ When host CA trust is enabled, the wrapper SHALL expose only a private, read-onl
 - **AND** the original host bundle file is never relabeled or modified
 
 ### Requirement: Tools use the mounted bundle
-When host CA trust is enabled, the wrapper SHALL set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` to `/hull-home/ca/bundle.pem`. Documentation SHALL record whether the installed OpenCode client (Bun) honors that bundle.
+When host CA trust is enabled, the wrapper SHALL set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` to the fixed path of the mounted bundle.
 
 #### Scenario: Environment variables set
 - **WHEN** host CA trust is enabled
-- **THEN** all four variables point at the mounted bundle path
+- **THEN** all four variables are present in the container environment and each points at the mounted bundle path
 
 ### Requirement: Qualification stages the CA bundle on SELinux
 With host CA trust enabled on an SELinux engine, restricted qualification SHALL hash the selected bundle from a private, read-only staged copy in the confined identity probe. It SHALL preserve the source bytes and label, remove the stage after success or failure, and fail qualification if staging or the probe fails.

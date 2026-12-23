@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Give OpenCode sessions a private, rootless container engine that runs operator-installed library images inside the session's own network and filesystem boundaries, so agents can run container-based tests without host Podman authority.
+Give every wrapper's sessions a private, rootless container engine that runs the operator's library images inside the session's own network and filesystem boundaries, so agents can run container-based tests without host Podman authority.
 
 ## Requirements
 
 ### Requirement: Engine in every session
-A session SHALL get a private container engine in every network mode, to OpenCode and `--hull-shell` sessions alike, whether or not the toolchain library is mounted or holds images. `HULL_SLATE_ENGINE` set to `0`, `false` or `no` SHALL start the session without an engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL then be absent from it. An unset or empty value SHALL start the engine, and any other value SHALL stop the launch before engine queries.
+A session SHALL get a private container engine in every network mode, to application and `--hull-shell` sessions alike, whether or not the toolchain library is mounted or holds images. `HULL_SLATE_ENGINE` set to `0`, `false` or `no` SHALL start the session without an engine, and `CONTAINER_HOST` and `DOCKER_HOST` SHALL then be absent from it. An unset or empty value SHALL start the engine, and any other value SHALL stop the launch before engine queries.
 
 #### Scenario: Library with an image
 - **GIVEN** the operator added a toolchain with an image
@@ -241,7 +241,16 @@ The launcher SHALL start the engine before the application runs and verify that 
 - **THEN** the engine container and its storage are removed before the wrapper returns the application's status
 
 ### Requirement: Engine containment is qualified
-Restricted local qualification SHALL include engine containment checks (no route outside the session, private procfs and UTS for nested containers, read-only image store, no secrets, workspace-only mounts, unwritable engine cgroup root limit files, and nested cgroups below the engine's on eligible engines). A restricted session SHALL NOT start an engine on an installation whose current qualification lacks them.
+Restricted local qualification SHALL include engine containment checks:
+- no route outside the session;
+- private procfs and UTS for nested containers;
+- a read-only image store;
+- no secrets;
+- workspace-only mounts;
+- unwritable limit files of the engine's cgroup root;
+- on an eligible engine, nested cgroups below the engine's.
+
+A restricted session SHALL NOT start an engine on an installation whose current qualification lacks them.
 
 #### Scenario: Qualified installation
 - **WHEN** qualification runs on an installation with the engine image
@@ -249,8 +258,7 @@ Restricted local qualification SHALL include engine containment checks (no route
 
 #### Scenario: Qualification without engine checks
 - **WHEN** a restricted session would start an engine and the installation's qualification predates the engine checks or failed them
-- **THEN** the managed bootstrap requires a successful fixed gate including engine containment before starting OpenCode, if the installed engine prerequisites are eligible
-- **AND** missing or ineligible prerequisites, a failed gate, or a direct manual launch lacking matching evidence stops before OpenCode startup
+- **THEN** the launch stops before the application with requalification guidance
 
 #### Scenario: Ineligible engine host
 - **WHEN** qualification runs where the engine is ineligible
@@ -272,7 +280,7 @@ Each engine start SHALL measure whether the engine is eligible for cgroup delega
 - **THEN** the engine is ineligible, and nothing is delegated
 
 ### Requirement: Delegated engine cgroup subtree
-On an eligible engine, the engine's startup step SHALL delegate a cgroup subtree below the engine's cgroup root to the engine user and enable the controllers available in the engine's cgroup. The engine's cgroup root and its limit files SHALL remain unwritable to the engine user and to nested containers.
+On every eligible engine, the engine user SHALL own the engine's cgroup subtree as the kernel's delegation model defines it. Every engine process SHALL run in a leaf below the subtree's root, and every controller available to the engine SHALL be enabled for nested containers. The files of the subtree's root that hold limits SHALL stay unwritable from the engine and from nested containers.
 
 #### Scenario: Nested container cgroup
 - **WHEN** a nested container starts on an eligible engine
@@ -335,14 +343,14 @@ When an engine is ineligible, the launch SHALL announce that systemd containers 
 - **THEN** no such notice is printed
 
 ### Requirement: Engine documentation
-The README SHALL describe:
+`docs/toolchains.md` (linked from `README.md`) SHALL describe:
 - that every session has an engine unless `HULL_SLATE_ENGINE=0`, its endpoint and how images reach it;
 - its storage lifecycle and driver, budgets and hardening exceptions;
 - that a session with an engine sees the host's `/sys` read-only;
 - systemd containers and explicit nested limits: the engines where they work, the delegation exception, and what a test cannot exercise on an engine without controllers.
 
 #### Scenario: Operator reads the documentation
-- **WHEN** an operator reads the README section on container tests
+- **WHEN** an operator reads the container-tests section of `docs/toolchains.md`
 - **THEN** it shows how to add an image toolchain and run it from a session, and lists the engine's limits and exceptions
 
 #### Scenario: Operator opts out of the engine
@@ -350,7 +358,7 @@ The README SHALL describe:
 - **THEN** it names `HULL_SLATE_ENGINE=0`, states that the engine is started by default, and states what a session without an engine lacks: `CONTAINER_HOST`, `DOCKER_HOST` and the engine's startup time, hardening exceptions and read-only host `/sys`
 
 #### Scenario: Systemd containers documented
-- **WHEN** an operator reads the README section on container tests
+- **WHEN** an operator reads the container-tests section of `docs/toolchains.md`
 - **THEN** it shows how to run a systemd image from a session, names the platforms where it works, and states that resource-control unit settings have no effect on an engine without controllers
 
 #### Scenario: Storage driver and keep-id cost documented

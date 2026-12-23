@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the four Hull storage classes (`persistent`, `cache`, `scratch`, and `memory`), isolate agent-writable caches against cross-project and cross-state poisoning, back per-session scratch on native Linux guest storage with crash reconciliation, and standardize profile-declared guest caches, scratch paths, and read-only global skills mounts. Here `<P>` is the profile's variable prefix, `HULL_SLATE`.
+Define the four Hull storage classes (`persistent`, `cache`, `scratch`, and `memory`), isolate agent-writable caches against cross-project and cross-state poisoning, back per-session scratch on native Linux guest storage with crash reconciliation, and standardize profile-declared guest caches, scratch paths, and read-only global skills mounts.
 
 ## Requirements
 
@@ -108,7 +108,7 @@ An agent profile MAY declare `native.cache_dirs` (`{path, exec=false}`) and `nat
 - **THEN** the launcher does not mutate the read-only parent and skips the unmountable child scratch bind without crashing before container start
 
 ### Requirement: Centralized read-only global skills opt-in
-The wrapper SHALL mount operator-managed global skills strictly read-only at `/hull-home/.agents:ro,nosuid,nodev` only when exact `<P>_AGENTS_DIR=1` is set, sourcing `<host_root>/shared/.agents` on Podman Machine hosts or `$HOME/.agents` on native Linux. Any other value leaves it unmounted. When enabled, a missing, inaccessible, or Windows-sandbox-symlink source SHALL fail launch before any engine query without creating the directory.
+Every wrapper SHALL mount operator-managed global skills strictly read-only at `/hull-home/.agents:ro,nosuid,nodev` only when exact `<P>_AGENTS_DIR=1` is set, sourcing `<host_root>/shared/.agents` on Podman Machine hosts or `$HOME/.agents` on native Linux. Any other value leaves it unmounted. When enabled, a missing, inaccessible, or Windows-sandbox-symlink source SHALL fail launch before any engine query without creating the directory.
 
 #### Scenario: Global skills omitted by default
 - **WHEN** `<P>_AGENTS_DIR` is unset or set to any value other than `1`
