@@ -1,5 +1,19 @@
 # Sandbox Alignment Acceptance
 
+## Real-account checks (2026-12-23)
+
+The operator reported that they tested every version of `hull-slate` pushed
+to GitHub with a real account, in provider mode, on the Mac and on Windows.
+That covers `v1.2.0`, with OpenCode 2.4.4, and `main` as pushed on
+2026-12-23, with OpenCode 2.6.5. The account was the operator's OpenCode Go
+subscription, through the `opencode` profile, the only one the policy
+declares.
+
+This resolves the real-account follow-up of
+[OpenCode update (2026-12-21)](#opencode-update-2026-12-21).
+Authenticated checks that older records list as not yet covered stay as
+they are.
+
 ## Stale engine wording (2026-12-23)
 
 The [`hull-ref-21` adoption](#adoption-of-hull-ref-21-2026-12-22) of the reference found text that still tied the session engine to the images of the toolchain library. A search of the family's current documents and specs by this update found the rest. Since `always-start-session-engine`, every session starts the engine unless `HULL_SLATE_ENGINE=0`. This maintenance update corrects:
@@ -250,7 +264,7 @@ Follow-up after closure:
 - The runner modes, through `tools/adoption-run.sh` after the next product
   release that ships this pin.
 - A provider session with a real account, separately authorized by the
-  operator.
+  operator: passed, see "Real-account checks (2026-12-23)" above.
 - 2.6.6 reaches 36 hours at 2026-12-21T19:28Z. The next update check decides on
   it.
 
