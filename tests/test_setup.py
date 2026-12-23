@@ -109,6 +109,7 @@ FAKE_PODMAN_TEMPLATE = r'''#!/usr/bin/env python3
 import hashlib, json, os, sys
 from pathlib import Path
 args=sys.argv[1:]
+arch={'x86_64':'amd64','aarch64':'arm64'}[os.uname().machine]
 with open(os.environ['SETUP_TEST_LOG'], 'a') as output:
     output.write(json.dumps({'args':args, 'maintenance':os.environ.get('@MAINTENANCE@'),
                             'endpoint':os.environ.get('CONTAINER_HOST')})+'\n')
@@ -123,7 +124,7 @@ if 'info' in args:
     elif 'SECCOMPProfilePath' in template: print(os.environ.get('SETUP_TEST_SECCOMP', ''))
     elif 'SELinuxEnabled' in template: print(os.environ.get('SETUP_TEST_SELINUX', 'false'))
     elif 'json .Host' in template:
-        print(json.dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':'amd64',
+        print(json.dumps({'kernel':'6.6.87.2-microsoft-standard-WSL2','arch':arch,
            'security':{'seccompEnabled':True,'selinuxEnabled':False,'apparmorEnabled':False}}))
     else: print(os.environ.get('SETUP_TEST_ENGINE','true linux '+('true' if os.environ.get('CONTAINER_HOST') else 'false')))
 elif args[0]=='version': print('4.9.3')
@@ -131,7 +132,7 @@ elif args[:2]==['image','exists']:
     sys.exit(125 if os.environ.get('SETUP_TEST_FAIL')=='inspect' else 1 if os.environ.get('SETUP_TEST_MISSING')=='1' else 0)
 elif args[:2]==['image','inspect']:
     if '{{.Os}} {{.Architecture}}' in args:
-        print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + 'amd64'))
+        print(os.environ.get('SETUP_TEST_IMAGE_PLATFORM', 'linux ' + arch))
     elif '{{json .Labels}}' in args:
         print(os.environ.get('SETUP_TEST_IMAGE_LABELS', 'null'))
     else:
@@ -735,7 +736,9 @@ class SetupTests(unittest.TestCase):
         real_run = setup.run
         def platform(command, *args, **kwargs):
             if command[-1] == '{{json .Host}}':
-                return json.dumps({'kernel': 'other', 'arch': 'amd64', 'security': {}})
+                host = json.loads(real_run(command, *args, **kwargs))
+                host['security'] = {}
+                return json.dumps(host)
             return real_run(command, *args, **kwargs)
         with patch.object(setup, 'run', side_effect=platform):
             with self.assertRaisesRegex(common.SetupError, 'Unsupported restricted platform'):
@@ -744,9 +747,10 @@ class SetupTests(unittest.TestCase):
 
     def test_shared_platform_rules_admit_native_and_active_lsm_without_version_pins(self):
         env = self.env | {'CONTAINER_HOST':'unix:///some/socket'}
+        arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[os.uname().machine]
         for kernel, selinux, apparmor in (('6.12-native', True, False), ('6.8-ubuntu', False, True),
                                          ('6.6.99-microsoft-standard-WSL2', False, False)):
-            host = dict(kernel=kernel, arch='amd64', security=dict(
+            host = dict(kernel=kernel, arch=arch, security=dict(
                 seccompEnabled=True, selinuxEnabled=selinux, apparmorEnabled=apparmor))
             def response(command, *args, **kwargs):
                 return {'{{json .Host}}':json.dumps(host), '{{.Server.Version}}':'5.4.0',

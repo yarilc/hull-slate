@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-21'
-REFERENCE_COMMIT = 'ac7cbfe45377ed8ba2e18351204abb052e6a5100'
+REFERENCE_TAG = 'hull-ref-22'
+REFERENCE_COMMIT = '439f7409ac242912037f36332bb44010534fdf12'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -113,7 +113,7 @@ MANIFEST = {
     'tests/fixtures/shell-agent/profile.json': '1bc80a9c06c6ca9935ca46914046b7631d97908e6ab4262987b3fddca9566c6b',
     'tests/guard_bind_fixture.py': 'd6e4eb85cedb249ec9c6b4f2a026d14acbd5e1309a63ac036647be06781287cc',
     'tests/guard_mux_fixture.py': 'c641e419f5f2939c0c0af34d8a19dfcbcdf42302e0686e2d446bfad1bfc85f3d',
-    'tests/guard_runtime_fixture.py': 'cf5e7a7742676449e2509b21708247093cfd897aad682c1794cb761650b1b6c3',
+    'tests/guard_runtime_fixture.py': 'cc62af33f2fa432fe134b7ed3381db7125b489ce72b47eb0c1b39c0d72bafd0b',
     'tests/guard_syscall_mock.c': '09d46dd752fdbdf544c5b65e9cc03d9bd24b2badfd9a07f260f8e3050915dd6b',
     'tests/guard_terminal_probe.py': 'a4e5a6486c73c8cd3a43867e349e9cbe7b3721514e763152e2045c9cb6155f03',
     'tests/idle_mux_fixture.py': 'a85aff09892732f71f1c8436465a9d531dd027eab7cdc158c9073005d6508d58',
@@ -139,8 +139,8 @@ MANIFEST = {
     'tests/test_platform.py': 'b1062436cc2685d61aef8719c7e89dea715d34ba5215cc8b4fd8cbc306728de8',
     'tests/test_qualification.py': '0f4859e2dd9531e206ac629b34d127d9e429b549dc4f009392fa6d1d25944b86',
     'tests/test_release_packaging.py': '854acdcac8f84c6640dc0b02b114775bbe2d8172db8ba632c7ec63bfde12ba56',
-    'tests/test_session.py': '2858f806daf5d34a0bd82c15cc9407a0f86be8276589b70fe3fc77dd00bc74df',
-    'tests/test_setup.py': 'c9151b31aa325d0445d698144387790dbe90dad0ff9c62ca3c8b249003010f2a',
+    'tests/test_session.py': '18d023815f245ff9e85bf34ca0b718f531648f2d48158157641f1cfc827bf238',
+    'tests/test_setup.py': 'ee49f47c6dddd23d8993eb09864955011a1cca2e7e89eb01d4c5e0b26a0389b8',
     'tests/test_tls_client_hello.py': '7d8f889af0c4a8f6d40038bdbda915f3afa3adc08c47b5506a02180b595b7ccc',
     'tests/test_tls_proxy.py': 'd52af06d9d3e470f8cf42c8dfdacfe2ab24e407d14b1aae0fd4318675fe57650',
     'tests/test_toolchains.py': '4c720523f6e95bfc5c0984a893289e5098dc78dfa14c9095ff38840cf77ca4ff',

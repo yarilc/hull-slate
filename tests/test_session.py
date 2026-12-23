@@ -28,7 +28,9 @@ DIGEST = 'c' * 64
 PROXY = 'b' * 64
 POLICY_IDENTITY = 'fixture-policy 0123'
 TOKEN = 'e' * 32
-PLATFORM = json.dumps({'kernel': '6.6.87.2-microsoft-standard-WSL2', 'arch': 'amd64',
+ARCH = os.uname().machine
+PLATFORM = json.dumps({'kernel': '6.6.87.2-microsoft-standard-WSL2',
+                       'arch': {'x86_64': 'amd64', 'aarch64': 'arm64'}[ARCH],
                        'security': {'seccompEnabled': True, 'selinuxEnabled': False, 'apparmorEnabled': False}})
 
 FAKE_ENGINE = r'''#!/usr/bin/env python3
@@ -327,7 +329,7 @@ class SessionHelper(unittest.TestCase):
     def ready_env(self, ready=None):
         if not unix_sockets_available():
             self.skipTest('AF_UNIX unavailable; run on the host')
-        filter_id = GUARD_FILTERS[os.uname().machine]
+        filter_id = GUARD_FILTERS[ARCH]
         return {'FAKE_READY': ready or
                 f'{POLICY_IDENTITY} guard={DIGEST} mux={MUX_PROTOCOL} tls={TLS_ENFORCEMENT} filter={filter_id}'}
 
@@ -780,7 +782,7 @@ class SessionHelper(unittest.TestCase):
         command = ('/usr/local/bin/agent', '-p', 'hello world', '', 'line\nbreak', '--help', '--')
         options, args, stderr = self.agent_args('offline', command=command)
         self.assertEqual(args, ['--offline', '--', *command])
-        self.assertIn(f'guard={self.guard_digest()} abi-min=3 filter=native-x86_64-v1 mux={MUX_PROTOCOL}', stderr)
+        self.assertIn(f'guard={self.guard_digest()} abi-min=3 filter={GUARD_FILTERS[ARCH]} mux={MUX_PROTOCOL}', stderr)
         for option in ('--network=none', '--pid=private', '--ipc=private', '--cap-drop=all',
                        '--security-opt=no-new-privileges'):
             self.assertIn(option, options)
