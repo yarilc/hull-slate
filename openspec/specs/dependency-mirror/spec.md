@@ -2,12 +2,13 @@
 
 ## Purpose
 
-Give restricted sessions read-only access to approved dependency repositories while retaining operator control of destinations and client package verification.
+Give restricted sessions read-only access to approved dependency repositories
+while retaining operator control of destinations and client package verification.
 
 ## Requirements
 
 ### Requirement: Operator-managed mirror library
-The host SHALL provide `--hull-mirror` `add <profile.json>`, `list`, `remove <name>` and `verify [<name>]`, storing validated versioned profiles on protected native Linux storage, or under `<host_root>/shared/mirrors` when a macOS (`virtiofs` POSIX `0700`) or Windows (host-NTFS-ACL-verified `drvfs`) host sandbox root is active. `add` SHALL treat its argument strictly as a file path. Go upstreams MAY declare an HTTPS `sumdb` origin, verified on Python 3.9+.
+The host SHALL provide `--hull-mirror` `add <profile.json>`, `list`, `remove <name>` and `verify [<name>]` through each wrapper, storing validated, versioned operator profiles on protected native storage on Linux, or under `<host_root>/shared/mirrors` when a macOS (`virtiofs` POSIX `0700`) or Windows (host-NTFS-ACL-verified `drvfs`) host sandbox data root is active. `add` SHALL treat its argument strictly as a profile file path. Go upstreams MAY declare an HTTPS `sumdb` origin; verification SHALL work on Python 3.9+ and check `sumdb` origins.
 
 #### Scenario: Catalog profile
 - **WHEN** the operator passes a bare non-existent name such as `rocky9` to `--hull-mirror add`
@@ -62,7 +63,7 @@ The host SHALL provide `--hull-mirror` `add <profile.json>`, `list`, `remove <na
 - **AND** if an upstream probe times out, the command prints `<profile> <upstream> failed upstream unavailable` and returns exit status `1` instead of raising an uncaught `asyncio.TimeoutError`
 
 ### Requirement: Launch-time mirror profile selection
-In mirror-enabled modes, the launcher SHALL validate and snapshot installed defaults and installed profiles named by `.hull-mirrors.json` or eligible default toolchains before startup. The workspace file SHALL have bounded size and exactly one `profiles` array of names. Missing workspace selections SHALL produce a warning. Missing names suggested only by default toolchain `registries` SHALL be omitted silently.
+In mirror-enabled modes, the launcher SHALL resolve installed default profiles and installed profiles named by `.hull-mirrors.json` or eligible default toolchains. The workspace file SHALL have bounded size and one `profiles` array. Uninstalled names in `.hull-mirrors.json` SHALL warn and be omitted, while uninstalled names declared only by toolchain `registries` SHALL be omitted silently. The launcher SHALL validate and snapshot effective profiles before launch.
 
 #### Scenario: Project selection by name
 - **WHEN** the workspace requests a profile that is installed but not a default
@@ -73,13 +74,13 @@ In mirror-enabled modes, the launcher SHALL validate and snapshot installed defa
 - **THEN** the launcher warns and omits that name
 - **AND** a malformed or oversized selection, duplicate JSON keys or a selection file outside the workspace fails mirror-enabled startup with a concise diagnostic
 
-#### Scenario: Snapshot isolation
-- **WHEN** the workspace selection, the toolchain library or the installed profiles change after launch
-- **THEN** the active profiles and upstream identities for the running mirror remain the ones resolved at launch
-
 #### Scenario: Uninstalled toolchain registry suggestion
 - **WHEN** an eligible default toolchain declares a profile name in `registries` that is not installed in the operator's mirror library and is not requested by `.hull-mirrors.json`
 - **THEN** the launcher omits that name without printing a missing-profile warning and continues starting the session
+
+#### Scenario: Snapshot isolation
+- **WHEN** the workspace selection, the toolchain library or the installed profiles change after launch
+- **THEN** the active profiles and upstream identities for the running mirror remain the ones resolved at launch
 
 ### Requirement: Read-only requests on approved routes
 The trusted mirror SHALL accept only bodyless `GET` and `HEAD` requests on protocol routes under an active upstream's approved base or artifact prefixes, or under an active project ACL `web` route. It SHALL generate upstream authority and framing from validated inputs, forward only approved read-related headers and omit all client credentials. It SHALL bound request and response processing and redact rejected input from diagnostics.
@@ -145,7 +146,7 @@ The mirror SHALL persist complete HTTP 200 artifact responses in a bounded cross
 - **THEN** published entries appear atomically only after complete byte verification, active readers finish streaming safely across concurrent evictions, abandoned partial files are reclaimed without disrupting live writers, and disk usage and entry count remain bounded within the configured limits
 
 #### Scenario: Read-only state mode reuses warm cache without writing
-- **WHEN** `HULL_SLATE_READONLY_STATE=1` is set on a mirror- or provider-mode launch
+- **WHEN** `<P>_READONLY_STATE=1` is set on a mirror- or provider-mode launch
 - **THEN** an existing valid trusted mirror cache is mounted read-only (`/cache:ro`) so warm hits are served without updating timestamps, writing new entries, or running eviction
 - **AND** if the persistent mirror cache directory does not exist, the launcher does not create it and the proxy uses its disposable per-session `/logs/cache` directory
 

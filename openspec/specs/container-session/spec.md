@@ -79,27 +79,6 @@ Session containers SHALL carry the ownership label `io.hull-slate.session=<priva
 - **WHEN** a container labeled `io.opencode.managed=true` named `project-0` exists and a new session starts in `project`
 - **THEN** the new session reserves `project-1` and leaves the old container untouched
 
-### Requirement: Optional session lifetime limit
-`HULL_SLATE_RUN_TIMEOUT` SHALL set the native engine lifetime of the session container in whole seconds. When it is unset, empty or `0`, no lifetime limit SHALL apply. Any other value that is not a positive decimal integer of at most ten digits SHALL fail with status 1 before engine queries. The limit SHALL be independent of the wrapper's interruption and cleanup deadlines.
-
-#### Scenario: Lifetime disabled by default
-- **WHEN** `HULL_SLATE_RUN_TIMEOUT` is unset
-- **THEN** the session container is created without a lifetime limit
-
-#### Scenario: Lifetime expires
-- **WHEN** `HULL_SLATE_RUN_TIMEOUT=60` is set and the application is still running after 60 seconds
-- **THEN** the engine stops the session container
-- **AND** the wrapper prints a stderr notice that the session lifetime limit was reached
-- **AND** the wrapper exits with the engine client's status and removes only its owned container
-
-#### Scenario: Session ends before the limit
-- **WHEN** the application exits before the limit
-- **THEN** the wrapper propagates the application exit status unchanged and prints no lifetime notice
-
-#### Scenario: Invalid lifetime value
-- **WHEN** `HULL_SLATE_RUN_TIMEOUT` is negative, fractional or non-numeric
-- **THEN** the wrapper exits with status 1 and names the variable before any engine query or state creation
-
 ### Requirement: Explicit network mode admission
 Direct invocations of `hull-slate.sh` without a network mode SHALL apply OpenCode's provider default only when provider settings are present; otherwise they SHALL exit with status 1 and setup guidance before any engine call, state creation, or image operation. Explicit `mirror` launches without private egress runtime and immutable proxy image settings SHALL likewise stop with setup guidance. Only `--hull-help`, `--hull-setup`, `--hull-toolchain` and `--hull-mirror` SHALL bypass this gate.
 
@@ -124,116 +103,6 @@ Direct invocations of `hull-slate.sh` without a network mode SHALL apply OpenCod
 #### Scenario: Mirror command without a mode
 - **WHEN** `--hull-mirror list` runs with no `HULL_SLATE_NETWORK` and no provider settings
 - **THEN** the host mirror library command runs without engine queries or session startup
-
-### Requirement: Restricted launches require current local qualification
-Before ordinary offline, mirror or provider execution, the wrapper SHALL validate a protected successful qualification report matching the effective launch inputs and current Linux boot, using the resolved mode including OpenCode's provider default. A protected managed launch SHALL run the fixed gate if matching evidence is absent. Direct manual launches without evidence SHALL stop with qualification guidance. Per-launch enforcement checks remain mandatory, and unrestricted launches and help skip it.
-
-#### Scenario: Changed environment or artifacts
-- **WHEN** a managed restricted launch has a different eligible boot, engine, code, launcher core or agent part, image, mode, profile, policy or hardening identity
-- **THEN** the bootstrap runs the credential-free gate using the effective identity and starts OpenCode only after it succeeds
-- **AND** the current report identifies what actually passed
-
-#### Scenario: No matching report for a direct manual launch
-- **WHEN** an operator starts a manually prepared restricted installation with no current report outside the managed bootstrap
-- **THEN** ordinary restricted startup fails before application execution and requests `--hull-qualify`
-- **AND** changing environment variables never suppresses that failure
-
-#### Scenario: Missing prerequisites or unsafe evidence
-- **WHEN** required prepared assets are missing or ineligible, the qualification report path is unsafe, or an existing report for the current identity is invalid
-- **THEN** startup fails before application execution with a diagnostic and no unrestricted fallback
-- **AND** bootstrap does not repair permissions or replace unsafe evidence
-
-#### Scenario: Gate fails during bootstrap
-- **WHEN** a managed restricted launch cannot complete all mandatory gate checks for its effective identity
-- **THEN** startup reports the failed qualification, cleans up owned gate resources, and never starts OpenCode
-
-#### Scenario: Concurrent launches require the same evidence
-- **WHEN** two managed launches need new reusable evidence for the same identity in the same release
-- **THEN** one runs the gate at a time and the other checks for its successful report before running a gate of its own
-
-#### Scenario: Default mode is qualified as provider
-- **WHEN** `HULL_SLATE_NETWORK` is unset and the provider settings are present
-- **THEN** the launcher and every Python helper check or qualify the provider report for the active OpenCode provider profile
-
-#### Scenario: Matching evidence
-- **WHEN** a trusted complete report matches the effective restricted workflow and all per-launch checks pass
-- **THEN** OpenCode starts with its existing argument, stdin, terminal and exit-status semantics
-- **AND** a locally qualified combination without release acceptance is visibly identified as not release-measured
-
-#### Scenario: Explicit qualification operation
-- **WHEN** the operator runs `--hull-qualify` without a current report
-- **THEN** only the protected gate fixtures run through normal confinement and resource preparation
-- **AND** no supplied application command or writable fixture can execute through the report-check exception
-
-#### Scenario: No restricted session is requested
-- **WHEN** the operator invokes help, a host management command that starts no session, or an unrestricted session
-- **THEN** startup does not run restricted qualification
-
-#### Scenario: Missing or stale mirror qualification
-- **WHEN** a restricted mirror launch has no current qualified report
-- **THEN** managed bootstrap runs the fixed mirror gate before OpenCode starts, or a direct manual launch stops and requests explicit qualification
-- **AND** failure leaves the mirror launch blocked
-
-#### Scenario: Explicit mirror mode requires qualification
-- **WHEN** an operator launches directly outside managed bootstrap with `HULL_SLATE_NETWORK=mirror` and no matching mirror qualification report
-- **THEN** startup fails before application execution and requests `--hull-qualify`
-
-### Requirement: Consistent restricted prerequisite decisions
-Restricted startup and qualification SHALL use the same protected platform eligibility rules and diagnostic categories. Malformed or unavailable engine or platform evidence SHALL fail closed. The rules SHALL keep launch endpoint verification and SHALL NOT reject SELinux or AppArmor merely for being enabled.
-
-#### Scenario: Qualification and startup receive the same evidence
-- **WHEN** qualification and direct restricted startup inspect equivalent host and engine evidence
-- **THEN** they agree on eligibility and identify the same failed prerequisite
-
-### Requirement: Qualification binds agent hardening settings
-The qualification identity of a restricted installation SHALL include agent capability and no-new-privileges settings, selected memory/CPU/process budgets, enforced agent and proxy budgets determined by delegated engine controllers, each process budget enforcement mechanism (cgroup controller, process rlimit, or none), and session lifetime. Different effective settings SHALL require new qualification evidence before OpenCode executes.
-
-#### Scenario: Budget changed after qualification
-- **WHEN** an installation was qualified with default budgets and the operator launches through the managed command with `HULL_SLATE_PIDS_LIMIT=2048`
-- **THEN** the managed bootstrap qualifies the effective 2048-process budget and starts OpenCode only after qualification succeeds
-
-#### Scenario: Direct manual launch with changed budget
-- **WHEN** an operator starts a direct manual restricted launch outside managed bootstrap with `HULL_SLATE_PIDS_LIMIT=2048`
-- **THEN** the qualification check reports mismatched evidence and OpenCode does not start
-
-#### Scenario: Matching settings
-- **WHEN** the operator qualifies and launches with the same budgets and lifetime
-- **THEN** the qualification check accepts the report
-
-#### Scenario: Controller delegation changed after qualification
-- **WHEN** an installation was qualified while `cpu` was not delegated and the engine later delegates `cpu`
-- **THEN** the previous report does not qualify the new enforcement configuration and startup requires a new successful gate
-
-#### Scenario: Process budget mechanism changed after qualification
-- **WHEN** an installation was qualified with the agent process budget on the process rlimit fallback and the engine later delegates `pids`
-- **THEN** the previous report does not qualify the new enforcement configuration and startup requires a new successful gate
-
-### Requirement: Unenforced budgets are announced
-Each launch SHALL print one notice per unenforced agent or proxy budget, naming the budget, its container and the reason: the missing cgroup controller, or a cgroup manager that applies no cgroup limits. A process budget enforced through the process rlimit fallback SHALL get one notice naming the budget, its container and the rlimit mechanism instead. Notices SHALL NOT ask for confirmation. When every budget is enforced by its cgroup controller, no notice SHALL be printed.
-
-#### Scenario: CPU controller missing
-- **WHEN** a session starts on an engine delegating only `memory` and `pids`
-- **THEN** stderr shows a notice that the agent CPU budget is not enforced because the `cpu` controller is not delegated to the rootless engine
-- **AND** the session starts without waiting for input
-
-#### Scenario: All controllers delegated
-- **WHEN** the engine delegates `cpu`, `memory` and `pids`
-- **THEN** no budget notice is printed
-
-#### Scenario: Engine with the cgroupfs manager
-- **WHEN** a session starts on a rootless engine with the `cgroupfs` cgroup manager that reports `cpu`, `memory` and `pids`
-- **THEN** stderr shows notices that the agent memory and CPU budgets are not enforced because the rootless engine uses the `cgroupfs` cgroup manager, which applies no cgroup limits
-- **AND** the process budget notice names the process rlimit fallback, or the reason it was not applied
-
-#### Scenario: Process budget on the rlimit fallback
-- **WHEN** a session starts on an engine delegating `cpu` and `memory` but not `pids`, on a host that counts the process rlimit per container
-- **THEN** stderr shows a notice that the agent process budget is enforced through the process rlimit because the `pids` controller is not delegated
-- **AND** the notice states that the limit counts the session user's tasks, threads included
-- **AND** no notice reports the agent process budget as unenforced
-
-#### Scenario: Process rlimit fallback not applied
-- **WHEN** a session starts without the `pids` controller on a host where per-container counting is not established
-- **THEN** stderr shows a notice that the agent process budget is not enforced, naming the missing `pids` controller and why the rlimit fallback was not applied
 
 ### Requirement: Name collisions are confirmed by ownership
 When container creation fails without returning an ID and a container with the candidate name exists, the wrapper SHALL treat it as another session's container only when its session ownership label differs from this session's token. A container carrying this session's label SHALL be reconciled and removed as this session's own, never skipped.
@@ -279,25 +148,252 @@ README, wrapper help and setup guidance SHALL name `--hull-setup` as the first s
 - **WHEN** an operator reads the guidance
 - **THEN** it explains that `HULL_SLATE_NETWORK` selects offline, mirror, provider or unrestricted, that builds need `HULL_SLATE_MAINTENANCE=1`, and that selecting a mode does not prove restricted readiness
 
-### Requirement: A released name is created once more
-When create fails without publishing a container ID and the engine then reports the name absent, the wrapper SHALL create the same name once more within its bounded attempts. A second such failure for that name SHALL be reported with that attempt's diagnostics and status. A name the engine cannot confirm absent, because the lookup timed out or failed, SHALL NOT be retried. A name whose ownership lookup fails SHALL count as released only when a second existence lookup reports it absent.
+### Requirement: Consistent effective HOME and XDG layout
+Sessions SHALL use `HOME=/hull-home` with the four XDG bases below it. Without `HULL_SLATE_STATE_DIR`, `/hull-home` SHALL be per-session guest scratch with the caller's validated OpenCode config, data and state directories (native or verified desktop paths) mounted at fixed paths; host `XDG_*_HOME` SHALL NOT relocate them. `.cache/opencode` SHALL use guest cache and `.local/share/opencode/log` guest scratch. Other host HOME content MUST NOT become writable or be mounted implicitly.
 
-#### Scenario: Colliding container removed before the lookup
-- **WHEN** create fails because another session's container holds the name, and that container is removed before the wrapper's existence lookup
-- **THEN** the wrapper creates the same name once more and starts the session, without deleting another container
+#### Scenario: Default layout with host state
+- **WHEN** a native Linux session starts without `HULL_SLATE_STATE_DIR`
+- **THEN** `HOME` is `/hull-home`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` are `/hull-home/.config`, `/hull-home/.local/share`, `/hull-home/.cache` and `/hull-home/.local/state`
+- **AND** the caller's fixed host OpenCode directories are mounted read/write at the `opencode` subdirectory of the configuration, data and state bases
+- **AND** `/hull-home/.cache/opencode` is an executable bind from the project's guest cache that persists across the project's sessions, and `/hull-home/.local/share/opencode/log` is per-session guest scratch
+- **AND** files written elsewhere below `/hull-home` do not survive the session
 
-#### Scenario: Failure unrelated to the name
-- **WHEN** create fails for the same name twice without publishing an ID, and the name is absent after each failure
-- **THEN** the wrapper has run create exactly twice and reports the second attempt's diagnostics once, with its status
+#### Scenario: Nonstandard HOME and symlinked XDG base
+- **WHEN** the native Linux HOME is nonstandard and a fixed host OpenCode directory resolves through a symlink
+- **THEN** the physical validated OpenCode directories are mounted at the fixed destinations under `/hull-home`
 
-#### Scenario: Name taken again before the retry
-- **WHEN** the second create of a released name fails and the name now holds another session's container
-- **THEN** the wrapper tries the next numeric name
+#### Scenario: Host XDG variables are set
+- **WHEN** the native Linux host sets `XDG_CONFIG_HOME=/srv/config` and `XDG_DATA_HOME=/srv/data`
+- **THEN** the session still mounts `~/.config/opencode`, `~/.local/share/opencode` and `~/.local/state/opencode` below the caller's home, and nothing below `/srv` is created or mounted
 
-#### Scenario: Existence lookup fails
-- **WHEN** create fails and the existence lookup times out or exits with an engine error
-- **THEN** the wrapper reports the create failure with its status after one create
+#### Scenario: Configuration directory override
+- **WHEN** `HULL_SLATE_CONFIG_DIR` names a private absolute directory
+- **THEN** that directory is validated like the other state and mounted at `/hull-home/.config/opencode`, while the data and state directories keep their fixed paths
+- **AND** a relative value fails before engine queries, naming the variable
 
-#### Scenario: Name removed between the lookups
-- **WHEN** create fails, the existence lookup finds the name, its ownership lookup fails, and a second existence lookup reports the name absent
-- **THEN** the wrapper creates the same name once more
+#### Scenario: Session names the effective configuration directory
+- **WHEN** any session starts, with or without a host `HULL_SLATE_CONFIG_DIR`
+- **THEN** the session has `HULL_SLATE_CONFIG_DIR=/hull-home/.config/opencode` and the host value is not forwarded
+
+#### Scenario: Shared state under the verified desktop root
+- **WHEN** a managed macOS or Windows session uses shared state and a verified host sandbox root
+- **THEN** the default configuration source is `<host_root>/hull-slate/config` and the OpenCode data and state directories come from their existing XDG-relative paths under `<host_root>/shared`
+- **AND** the mount destinations retain the OpenCode XDG paths under `/hull-home`, and `.cache/opencode` comes from guest cache inside the machine, never from `<host_root>`
+
+### Requirement: Physical bind paths and integration boundaries
+The wrapper SHALL preserve physical absolute workspace and state bind sources, support spaces and commas without argument splitting, and start in the original physical working directory. Only the workspace, the three host OpenCode directories (configuration, data and state), and explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts MUST be read-only.
+
+#### Scenario: Paths contain delimiters
+- **WHEN** workspace, XDG, opted-in integration, or reported socket paths contain spaces or commas
+- **THEN** the intended complete paths are mounted with the specified access mode
+
+#### Scenario: Optional integrations
+- **WHEN** integration directories are opted in and exist
+- **THEN** they are mounted read-only at their intended destinations
+- **AND** the host home, `.claude`, SSH/AWS/Docker directories, global Git configuration, and Podman configuration are not implicitly mounted
+
+### Requirement: Explicit environment allowlist without credential arguments
+The wrapper MUST forward only nonempty inherited values of `TERM`, `COLORTERM`, `LANG`, `LC_ALL`, in unrestricted mode the proxy variables (`ALL_PROXY` included), OpenCode native variables, the mode's allowed credential and `HULL_SLATE_ENV_VARS`, by name and out of engine arguments. Sessions SHALL set `USER`, `EDITOR=nano`, `VISUAL=nano` explicitly and never override disabled delegation. Restricted modes (`offline`, `mirror`, `provider`) SHALL forward no inherited proxy or CA variable.
+
+#### Scenario: Credential forwarding
+- **WHEN** a key of the selected provider, `OPENCODE_SERVER_PASSWORD`, a key of another provider and an unlisted variable are set
+- **THEN** the selected key and the password reach the session through `--env VARIABLE` and are absent from wrapper-generated Podman arguments
+- **AND** the other provider's key and the unlisted value are not forwarded
+- **AND** documentation states that container processes and engine inspection can still observe forwarded credentials
+
+#### Scenario: Host proxy settings in a restricted mode
+- **WHEN** the host sets `HTTPS_PROXY`, `no_proxy` and `NODE_EXTRA_CA_CERTS`, and the mode is offline, mirror or provider
+- **THEN** none of these host values reaches the session, and provider sessions see only the relay values and `NO_PROXY=localhost,127.0.0.1,::1`
+- **AND** in unrestricted mode `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lowercase forms are forwarded by name
+
+#### Scenario: Fixed identity and editor
+- **WHEN** the host sets `EDITOR=vim` and `VISUAL=code`
+- **THEN** the session has `USER` with the caller's name, `EDITOR=nano` and `VISUAL=nano`
+
+### Requirement: Optional integrations require exact opt-in
+The shared core SHALL mount `$HOME/.agents` (or `<host_root>/shared/.agents`) at `/hull-home/.agents` with `ro,nosuid,nodev` only for exact `HULL_SLATE_AGENTS_DIR=1`; the agent part SHALL mount `/etc/opencode` read-only only for exact `HULL_SLATE_SYSTEM_CONFIG=1`. Any other value, including empty, `true` or `yes`, SHALL leave the directory unmounted. An opt-in whose directory does not exist SHALL stop with status 1 and name the variable and the path, before any engine query or state creation.
+
+#### Scenario: Integration directories exist without opt-in
+- **WHEN** `$HOME/.agents` and `/etc/opencode` exist and neither variable is set
+- **THEN** neither directory is mounted
+
+#### Scenario: Exact opt-in
+- **WHEN** `HULL_SLATE_AGENTS_DIR=1` and `HULL_SLATE_SYSTEM_CONFIG=1` are set and both directories exist
+- **THEN** both are mounted read-only from their physical sources, at `/hull-home/.agents` (`ro,nosuid,nodev`) and `/etc/opencode`
+- **AND** a write attempt inside the session fails
+
+#### Scenario: Non-exact opt-in value
+- **WHEN** either variable is set to a value other than `1`
+- **THEN** the corresponding directory is not mounted and startup continues
+
+#### Scenario: Opt-in for a missing directory
+- **WHEN** `HULL_SLATE_AGENTS_DIR=1` is set and `$HOME/.agents` does not exist
+- **THEN** the wrapper exits with status 1, printing `HULL_SLATE_AGENTS_DIR=1 requires an existing directory:` followed by the path
+- **AND** no engine query, state directory or image operation occurs
+
+### Requirement: Provider credentials follow the selected provider
+`HULL_SLATE_PROVIDER` SHALL optionally select one provider whose API-key variables a `provider` or `unrestricted` session forwards by name; accepted values SHALL include the supported fixed-host providers, `amazon-bedrock`, `azure`, and `none` (the default when unset). Unselected provider variables, `GH_TOKEN`, and `GITHUB_TOKEN` SHALL NOT be forwarded unless listed in `HULL_SLATE_ENV_VARS`. Offline and mirror modes SHALL forward no provider variable.
+
+#### Scenario: Profile variable sets
+- **WHEN** a supported `HULL_SLATE_PROVIDER` value is selected in `provider` or `unrestricted` mode
+- **THEN** the nonempty variables of that provider's documented set (as listed in `docs/providers.md`) are forwarded by name, with `OPENAI_BASE_URL` forwarded only in `unrestricted` mode and `none` forwarding no variable
+
+#### Scenario: Selected provider
+- **WHEN** `HULL_SLATE_PROVIDER=anthropic` is set in `provider` or `unrestricted` mode and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `GH_TOKEN` are set on the host
+- **THEN** only `ANTHROPIC_API_KEY` among them reaches the session, by name
+
+#### Scenario: Profile with several variables
+- **WHEN** `HULL_SLATE_PROVIDER=amazon-bedrock` is set in `unrestricted` mode and some of its variables are set on the host
+- **THEN** each nonempty variable of that profile reaches the session by name and unset ones are omitted
+
+#### Scenario: No provider selected
+- **WHEN** `HULL_SLATE_PROVIDER` is unset or `none`
+- **THEN** no provider variable, `GH_TOKEN`, or `GITHUB_TOKEN` reaches the session, and no notice is printed
+- **AND** credentials stored by `opencode auth login` in the mounted OpenCode data directory remain usable
+
+#### Scenario: Unsupported provider value
+- **WHEN** `HULL_SLATE_PROVIDER` is empty, differs in case, or names an unsupported provider
+- **THEN** the wrapper exits with status 1 naming the variable and listing the accepted values, before any engine query or state creation
+
+#### Scenario: Restricted modes select the credential from the network profile
+- **WHEN** `offline` or `mirror` mode runs with `HULL_SLATE_PROVIDER=openai` and `OPENAI_API_KEY` set on the host, or `provider` mode runs with `HULL_SLATE_PROVIDER=openai` and both `OPENAI_API_KEY` and `OPENAI_BASE_URL` set on the host
+- **THEN** `offline` and `mirror` modes forward no provider variable, and `provider` mode forwards `OPENAI_API_KEY` by name while omitting `OPENAI_BASE_URL`
+
+### Requirement: Exposure controls are documented
+Wrapper help, the README, and `docs/providers.md` SHALL document `HULL_SLATE_PROVIDER`, `HULL_SLATE_ENV_VARS`, `HULL_SLATE_AGENTS_DIR`, `HULL_SLATE_SYSTEM_CONFIG`, and the 32 supported providers with their enabled hosts. The documentation SHALL state that `~/.claude` is never mounted, and that from the Windows entry OpenCode's native variables and provider variables require `HULL_SLATE_ENV_VARS`. Help SHALL remain free of engine queries and state creation.
+
+#### Scenario: Operator reads wrapper help
+- **WHEN** the operator runs `--hull-help`
+- **THEN** the output names the four variables, the accepted `HULL_SLATE_PROVIDER` values, and `docs/providers.md`
+- **AND** no engine query or state creation occurs
+
+#### Scenario: Operator reads the provider catalog
+- **WHEN** the operator opens `docs/providers.md`
+- **THEN** it lists every provider included in the `opencode` profile with its enabled HTTPS:443 host and credential variable, and documents why excluded providers (dynamic-host cloud, browser-callback OAuth, local servers) are outside the base profile
+
+#### Scenario: Operator reads about variables from Windows
+- **WHEN** the operator reads the README's Windows section or session notes
+- **THEN** it states that `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT`, `OPENCODE_SERVER_PASSWORD`, the active `OPENCODE_DISABLE_*` controls, and provider variables need `HULL_SLATE_ENV_VARS` there, and that path values must be distribution paths
+
+### Requirement: YOLO switch
+`HULL_SLATE_YOLO` SHALL accept `1`, `true`, `yes` to enable and unset, empty, `0`, `false`, `no` to disable (case-insensitive), rejecting other values with status 1 before engine queries. Enabled, an OpenCode session SHALL receive `OPENCODE_CONFIG_CONTENT={"permissions":[{"action":"*","resource":"*","effect":"allow"}]}`; shell mode and the qualification probe SHALL ignore it. The switch SHALL NOT change mounts, environment forwarding, delegation, or hardening.
+
+#### Scenario: Bypass scope
+- **WHEN** YOLO is enabled and the OpenCode configuration contains `ask` or `deny` rules for user tools (such as `read` or `shell`)
+- **THEN** OpenCode auto-approves those permission requests across every subcommand, including configured `deny` rules, leaving only OpenCode's built-in trailing rules untouched
+
+#### Scenario: YOLO enabled
+- **WHEN** `HULL_SLATE_YOLO=TRUE` is set
+- **THEN** `opencode debug agents --standalone` reports `{"action":"*","resource":"*","effect":"allow"}` after user-configured permission rules on the `build` agent
+- **AND** the mounts, forwarded names, and delegation settings equal those of the same launch without YOLO
+
+#### Scenario: YOLO disabled
+- **WHEN** `HULL_SLATE_YOLO` is unset, empty, `0`, `false`, or `no`
+- **THEN** the wrapper adds no `OPENCODE_CONFIG_CONTENT` setting, and configured OpenCode permissions apply unchanged
+
+#### Scenario: Invalid value
+- **WHEN** `HULL_SLATE_YOLO=maybe` is set
+- **THEN** the wrapper exits with status 1 naming the variable before any engine query
+
+#### Scenario: Conflicting permission input
+- **WHEN** YOLO is enabled for an OpenCode session and a nonempty `OPENCODE_CONFIG_CONTENT` is set on the host
+- **THEN** the wrapper exits with status 1 explaining that the two cannot be combined, before any engine query
+
+### Requirement: OpenCode local services and tools under the outer boundary
+OpenTUI, the local OpenCode server, LSP servers, formatters, plugins, and local MCP servers SHALL run under the guard in offline, mirror, and provider modes, limited to own-loopback TCP, pipes, and connected socket pairs. A component needing a named Unix socket, host service, or unapproved endpoint SHALL fail with documented guidance. OpenCode permissions and YOLO SHALL NOT broaden or weaken the guard.
+
+#### Scenario: Interactive session in a restricted mode
+- **WHEN** OpenTUI starts in a PTY in offline, mirror, or provider mode, connects to its local server, and quits
+- **THEN** the interface renders and exits cleanly, with the server reached over loopback without the relay
+
+#### Scenario: Component needs an unavailable transport
+- **WHEN** an LSP server, plugin, or local MCP server requires a named Unix socket, a host service, or an unapproved remote host
+- **THEN** that component fails while the session and its outer restrictions stay unchanged
+- **AND** the README and the validation record name the component and the failure
+
+#### Scenario: Permission bypass enabled
+- **WHEN** `HULL_SLATE_YOLO` or `OPENCODE_CONFIG_CONTENT` allows every tool
+- **THEN** the outer guard, network, and proxy restrictions remain unchanged
+
+### Requirement: Separate OpenCode provider profiles
+Provider mode SHALL provide a single base protected profile named `opencode` covering the 32 fixed-host HTTPS:443 inference providers compatible with `hull-slate` (measured against the pinned OpenCode release). Wildcards SHALL NOT be used. The complete list of supported providers and enabled hosts SHALL be documented in `docs/providers.md`.
+
+#### Scenario: API profile
+- **WHEN** the `opencode` provider profile is selected
+- **THEN** only the 32 approved fixed HTTPS:443 provider hosts recorded in `agent/policies/default.json` are reachable
+- **AND** unrelated feature hosts (such as `models.opencode.ai`), unapproved domains, and private or loopback addresses remain denied
+
+#### Scenario: Gateway profile inventory
+- **WHEN** `agent/policies/default.json` is validated
+- **THEN** its `opencode` profile lists the exact measured HTTPS:443 host inventory, records the pinned OpenCode version and source date, and matches `agent/profile.json` and `docs/providers.md`
+
+#### Scenario: Credential follows the profile
+- **WHEN** a provider session runs with the `opencode` profile
+- **THEN** credentials stored by `opencode auth login`, operator-listed variables in `HULL_SLATE_ENV_VARS`, and the variable set selected by `HULL_SLATE_PROVIDER` (when set) reach the container by name without exposing values in engine arguments
+- **AND** offline sessions receive no provider credential from the wrapper
+
+### Requirement: Other upstreams need named profiles
+Cloud providers, custom `baseURL` values, other gateways, local model servers and account logins SHALL need separately named, operator-approved profiles. Writable OpenCode configuration, plugins and model metadata SHALL NOT add hosts.
+
+#### Scenario: Configuration names another upstream
+- **WHEN** `opencode.json`, `OPENCODE_CONFIG_CONTENT` or a plugin configures a provider or `baseURL` outside the selected profile
+- **THEN** requests to it are denied and no host is added to the session policy
+
+#### Scenario: Browser-callback login remains unsupported
+- **WHEN** a user starts an `opencode auth login` method that needs a host browser to reach a callback port in the container
+- **THEN** no port is published and no host-network exception is added
+- **AND** documentation names API keys, from the environment or stored by `opencode auth login`, as the supported method
+
+### Requirement: Generic image with the common toolset
+The image SHALL be built on `docker.io/library/node:24-bookworm-slim` referenced by digest and SHALL provide OpenCode and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
+
+#### Scenario: Common toolset
+- **WHEN** the recipe is inspected
+- **THEN** it installs `bash`, `bubblewrap`, `bzip2`, `ca-certificates`, `coreutils`, `curl`, `diffutils`, `file`, `findutils`, `gawk`, `git`, `grep`, `jq`, `less`, `nano`, `patch`, `podman`, `procps`, `python3`, `ripgrep`, `sed`, `tar`, `unzip`, `util-linux`, `xz-utils` and `zip`
+
+#### Scenario: Tool inventory
+- **WHEN** image verification runs in a session as the mapped non-root user with the operator toolchain library disabled
+- **THEN** each listed tool and `opencode` are available, `openspec` is absent, and the image metadata defines no user-specific build argument
+
+#### Scenario: Interactive interface on glibc
+- **WHEN** OpenTUI starts in a PTY on the generic image with the executable `/tmp`
+- **THEN** the interface renders and quits cleanly
+
+### Requirement: OpenCode XDG bases from the agent part
+Every session SHALL receive `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` at `/hull-home/.config`, `/hull-home/.local/share`, `/hull-home/.cache` and `/hull-home/.local/state`. These names SHALL be reserved for `HULL_SLATE_ENV_VARS`.
+
+#### Scenario: Fixed XDG bases
+- **WHEN** a session starts with `XDG_CONFIG_HOME=/srv/config` on the host, or with `XDG_DATA_HOME` listed in `HULL_SLATE_ENV_VARS`
+- **THEN** the session has the four XDG bases below `/hull-home`
+- **AND** the forwarding list skips `XDG_DATA_HOME` with a notice
+
+### Requirement: OpenCode restricted settings from the agent part
+Offline, mirror, and provider sessions SHALL receive `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1` after toolchain and forwarded variables. Removed OpenCode v1 switches (`OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, and `OPENCODE_DISABLE_SHARE`) SHALL NOT be set by the launcher.
+
+#### Scenario: Restricted settings win
+- **WHEN** a toolchain sets `OPENCODE_DISABLE_AUTOUPDATE=0` or `HULL_SLATE_ENV_VARS` lists `OPENCODE_DISABLE_MODELS_FETCH` in an offline, mirror, or provider session
+- **THEN** the session has `OPENCODE_DISABLE_AUTOUPDATE=1` and `OPENCODE_DISABLE_MODELS_FETCH=1`
+- **AND** the forwarding list skips `OPENCODE_DISABLE_MODELS_FETCH` with a notice
+
+### Requirement: OpenCode native variables from the agent part
+Every session SHALL forward, by name when set, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT`, and `OPENCODE_SERVER_PASSWORD`. Unrestricted sessions SHALL also forward `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`, and `OPENCODE_DISABLE_FREE_MODELS`. Removed v1 names (`OPENCODE_PERMISSION`, `OPENCODE_SERVER_USERNAME`) SHALL be omitted. No value SHALL appear in engine arguments.
+
+#### Scenario: Native variables by name
+- **WHEN** an unrestricted session starts with `OPENCODE_CONFIG_CONTENT`, `OPENCODE_CLI_CONFIG_CONTENT`, `OPENCODE_DISABLE_MODELS_FETCH`, and `OPENCODE_DISABLE_FREE_MODELS` set on the host
+- **THEN** each reaches the session by name and its value is absent from engine arguments
+- **AND** in offline, mirror, or provider mode `OPENCODE_DISABLE_MODELS_FETCH` has the protected value `1`
+
+### Requirement: OpenCode standalone server mode from the agent part
+`agent_command_args` SHALL prepend `--standalone` for server-backed OpenCode launches so containers never spawn detached daemons or write shared `service.json` files. It SHALL omit `--standalone` when `--standalone` or `--server` is already supplied, or on subcommands that reject or disallow it.
+
+#### Scenario: Server-backed launch receives standalone
+- **WHEN** an OpenCode session launches the default TUI or a server-backed subcommand (such as `run`, `models`, `auth`, `session`, `debug agents`, `debug config`, `mcp list`, or `plugin list`) without `--standalone` or `--server`
+- **THEN** the launcher prepends `--standalone` before the forwarded caller arguments in every network mode
+
+#### Scenario: Explicit server or standalone flag preserved
+- **WHEN** the caller passes `--standalone`, `--server <url>`, or `--server=<url>`
+- **THEN** the launcher does not inject a second `--standalone`
+
+#### Scenario: Local-only subcommand omits standalone
+- **WHEN** the caller invokes `service`, `upgrade`, `update`, `uninstall`, `acp`, `pair`, `serve`, `machine`, bare `debug`/`mcp`/`plugin`, `debug paths`, `debug heap-dump`, `mcp add`, `plugin add`, or `plugin remove`
+- **THEN** the launcher omits `--standalone` so OpenCode does not reject it

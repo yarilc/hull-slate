@@ -7,7 +7,7 @@ Lets operators inspect disk usage and manually prune Hull-managed native Linux g
 ## Requirements
 
 ### Requirement: Host cache management command dispatch
-The wrapper SHALL accept `--hull-cache` as its first argument to invoke the shared host guest-storage management command without starting a session or container. Passing `--hull-cache` in any later position SHALL fail with usage guidance. Subcommands SHALL be `list`, `prune`, and `help` (or `--help`), and invalid invocations SHALL exit non-zero naming `--hull-cache` usage and `help`.
+Every wrapper SHALL accept `--hull-cache` as its first argument to invoke the shared host guest-storage management command without starting a session or container. Passing `--hull-cache` in any later position SHALL fail with usage guidance. Subcommands SHALL be `list`, `prune`, and `help` (or `--help`), and invalid invocations SHALL exit non-zero naming `--hull-cache` usage and `help`.
 
 #### Scenario: Management command runs only as first argument
 - **WHEN** the operator invokes `<wrapper> --hull-shell --hull-cache list`
