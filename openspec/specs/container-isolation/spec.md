@@ -425,8 +425,8 @@ When the process budget uses the rlimit fallback, each launch SHALL require the 
 ### Requirement: Sessions receive no Podman socket
 No OpenCode or shell session container SHALL receive a host Podman socket mount or private `/var/lib/containers` / `/run/containers` delegation mounts in any network mode. When no session container engine is started, both `CONTAINER_HOST` and `DOCKER_HOST` SHALL be absent from the session environment.
 
-#### Scenario: Unrestricted session without library images
-- **WHEN** an unrestricted session starts with no image toolchains in the library
+#### Scenario: Unrestricted session without an engine
+- **WHEN** an unrestricted session starts with `HULL_SLATE_ENGINE=0`
 - **THEN** `/run/podman/podman.sock` is absent and neither `CONTAINER_HOST` nor `DOCKER_HOST` is set
 
 ### Requirement: Launch inputs on SELinux hosts
