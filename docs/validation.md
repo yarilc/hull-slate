@@ -1,5 +1,38 @@
 # Sandbox Alignment Acceptance
 
+## Spec alignment with the reference (2026-12-23)
+
+**Change:** `align-wrapper-specs` in `hull-core`.
+
+**Plan counts.** Before: 244 `before` items (111 different, 79 missing, 48 extra, 6 missing capabilities) and 2 `range` items. After: no `before` items and only the two `range` items of `align-nested-task-limit` (`session-container-engine` "Nested containers have no default task limit" and "Nested engine defaults and PID-namespace-safe reconciliation").
+
+**Capabilities created:** egress-traffic-log, persistent-state, project-egress-acl, provider-mode-guidance, toolchain-state and wrapper-help.
+
+**Exceptions (`openspec/reference-exceptions.json`):**
+- `container-launcher` "Offline is the default runtime mode" - `omitted`: OpenCode declares authentication methods, so the shared rule defaults to provider mode and `Runtime modes with an offline default` states it.
+- `network-egress` "Destination-binding acceptance evidence" - `omitted`: The requirement states the reference repository's acceptance evidence; wrapper adoptions carry their own validation records.
+- `persistent-state` "Explicit isolated application home" - `variant`: The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory.
+- `persistent-state` "Private credential directories" - `variant`: The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory.
+- `persistent-state` "Resolved state paths and isolation scope" - `variant`: The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory.
+- `persistent-state` "Shared state by default" - `variant`: The wrapper's native configuration directory is `.config/opencode`; its requirement text names that directory.
+- `runtime-image` "The runtime image starts Bash" - `omitted`: The OpenCode runtime image starts the agent CLI.
+
+**Extras moved:** `container-isolation` "Consistent effective HOME and XDG layout" to `container-session`; `container-isolation` "Explicit environment allowlist without credential arguments" to `container-session`; `container-isolation` "Exposure controls are documented" to `container-session`; `container-isolation` "Optional integrations require exact opt-in" to `container-session`; `container-isolation` "Physical bind paths and integration boundaries" to `container-session`; `container-isolation` "Provider credentials follow the selected provider" to `container-session`; `container-launcher` "YOLO switch" to `container-session`; `network-egress` "OpenCode local services and tools under the outer boundary" to `container-session`; `network-egress` "Other upstreams need named profiles" to `container-session`; `network-egress` "Separate OpenCode provider profiles" to `container-session`; `runtime-image` "Generic image with the common toolset" to `container-session`; `shared-launcher` "OpenCode XDG bases from the agent part" to `container-session`; `shared-launcher` "OpenCode native variables from the agent part" to `container-session`; `shared-launcher` "OpenCode restricted settings from the agent part" to `container-session`; `shared-launcher` "OpenCode standalone server mode from the agent part" to `container-session`.
+
+**Extras deleted or replaced by the reference text:** `container-isolation` "Explicit ephemeral storage"; `container-isolation` "Hardening controls are documented"; `container-isolation` "Isolated persistent state option"; `container-isolation` "Operator-listed extra variables"; `container-isolation` "Other agents' state is never mounted"; `container-isolation` "Preserve sandbox identity and hardening"; `container-isolation` "Private persistent state preflight"; `container-isolation` "Read-only persistent state"; `container-isolation` "Sessions have explicit resource budgets"; `container-isolation` "Sessions receive no Podman socket"; `container-launcher` "Common entry point"; `container-launcher` "Complete launch verification responses"; `container-launcher` "Explicit image refresh and error handling"; `container-launcher` "Explicit parent workspace exposure"; `container-launcher` "Image name override"; `container-launcher` "Shell mode"; `container-launcher` "Transparent arguments and wrapper help"; `network-egress` "Guard runtime test uses the wrapper's native home"; `network-egress` "Launcher files are protected restricted inputs"; `network-egress` "Mandatory TLS server-name binding"; `network-egress` "Operator-selected runtime modes"; `runtime-image` "Default-deny build context"; `runtime-image` "Image working directory exists in the image"; `runtime-image` "Pinned CLI matches the tested policy version"; `runtime-image` "Proxy image acquisition requires maintenance and a digest"; `runtime-image` "Restricted sessions use an immutable runtime image identity"; `runtime-image` "Separate runtime and session engine images"; `runtime-image` "Version updates follow explicit maintenance"; `shared-launcher` "OpenCode agent launcher part"; `shared-launcher` "OpenCode launcher tests cover only OpenCode's part"; `shared-launcher` "Guest storage in the shared core"; `shared-launcher` "Launcher runs on the shared core"; `toolchain-library` "OpenCode variables are protected from toolchains".
+
+**Copies removed from own capabilities:** `container-session` "Optional session lifetime limit"; `container-session` "Restricted launches require current local qualification"; `container-session` "Consistent restricted prerequisite decisions"; `container-session` "Qualification binds agent hardening settings"; `container-session` "Unenforced budgets are announced"; `container-session` "A released name is created once more".
+
+**Defects found:** None.
+
+**Checks:**
+- `python3 -I tools/propagate.py ../hull-slate hull-ref-22 HEAD` from `hull-core`: 2 requirement work items, both `range`; exit 0.
+- `openspec validate --specs` in `hull-slate`: 23 passed, 0 failed.
+- `git diff --check`, `python3 -I ../hull-core/tools/legacy-names.py .` and a title search for the renamed titles outside `openspec/changes/archive/`: passed. The shared `tests/windows/shim_tests.ps1` keeps the pre-`hull-ref-23` test labels until the adoption.
+- `python3 -I .github/scripts/privacy.py check --ref refs/heads/align-wrapper-specs`: passed.
+
+No runner mode covers these specification and document changes.
+
 ## Real-account checks (2026-12-23)
 
 The operator reported that they tested every version of `hull-slate` pushed
