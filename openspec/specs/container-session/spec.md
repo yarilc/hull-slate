@@ -26,7 +26,7 @@ Sessions SHALL mount the caller's validated OpenCode configuration, data and sta
 - **THEN** configuration comes from `<host_root>/hull-slate/config` and OpenCode data and state come from their XDG-relative paths under `<host_root>/shared`, while `.cache/opencode` comes from guest cache inside the machine
 
 ### Requirement: Physical bind paths and integration boundaries
-Only the workspace, the three host OpenCode directories (configuration, data and state), and an explicitly enabled service socket SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts SHALL be read-only. Host home, `.claude`, SSH/AWS/Docker directories, global Git configuration and Podman configuration SHALL NOT be implicitly mounted.
+Only the workspace and the three host OpenCode directories (configuration, data and state) SHALL be host-writable. Opted-in `.agents` and `/etc/opencode` mounts SHALL be read-only. Host home, `.claude`, SSH/AWS/Docker directories, global Git configuration and Podman configuration SHALL NOT be implicitly mounted.
 
 #### Scenario: Optional integrations
 - **WHEN** integration directories are opted in and exist
@@ -111,7 +111,7 @@ When `HULL_SLATE_YOLO` is enabled, an OpenCode session SHALL receive `OPENCODE_C
 #### Scenario: YOLO enabled
 - **WHEN** `HULL_SLATE_YOLO=TRUE` is set
 - **THEN** `opencode debug agents --standalone` reports `{"action":"*","resource":"*","effect":"allow"}` after user-configured permission rules on the `build` agent
-- **AND** the mounts, forwarded names, and delegation settings equal those of the same launch without YOLO
+- **AND** the mounts and forwarded names equal those of the same launch without YOLO
 
 #### Scenario: Conflicting permission input
 - **WHEN** YOLO is enabled for an OpenCode session and a nonempty `OPENCODE_CONFIG_CONTENT` is set on the host
