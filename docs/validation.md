@@ -55,6 +55,26 @@ No runner mode covers these specification and document changes.
 
 No runner mode covers these specification and document changes.
 
+### Warning fixes after verification (2026-12-24)
+
+**Housekeeping.** Branch `align-wrapper-specs-warnings` from `main`. Product specs take the reference texts of group 13: `runtime-image` "The runtime image home and working directory" and "The runtime image provides the common toolset" added, "The runtime image sets the default editor" removed, and `container-launcher` "Session containers carry one ownership label" added with `io.hull-slate` names; the own requirement "Common label namespace" is removed.
+
+**Revised own-capability decisions.**
+- `container-session` "Generic image with the common toolset" supersedes the 10.2 decision `agent rule` with `split`: the pinned base and absence of OpenSpec are `runtime-image` "Runtime image inputs are pinned"; the common package list is `runtime-image` "The runtime image provides the common toolset"; Python 3, Bubblewrap and `nano` have product requirements of their own; the entrypoint is stated by `container-session` "Runtime image entrypoint"; the requirement keeps `opencode` availability, the absence of caller-derived user identity and the OpenTUI interactive scenario.
+- `container-session` "Common label namespace" supersedes the 10.2 decision `agent rule` and is removed: the ownership label, the absence of other `io.hull-slate.*` labels and the pre-rename rejection are `container-launcher` "Session containers carry one ownership label".
+- `container-session` "Runtime image entrypoint and home" becomes "Runtime image entrypoint" (supersedes the entrypoint requirement added after the 10.2 list): it states only the `opencode` entrypoint; `Containerfile` sets no configuration variable (the shared launcher sets `HULL_SLATE_CONFIG_DIR`), and `runtime-image` "The runtime image home and working directory" states the home and working directory.
+
+**Exceptions edited.** `runtime-image` "The runtime image starts Bash" carries the new digest `f35bfa64762ef87e6b6ba51e443bcbd08c8c2741ce2171fbb33c13501cc1c855` and names `container-session` "Runtime image entrypoint".
+
+**Checks.**
+- `python3 -I tools/propagate.py ../hull-slate hull-ref-22 HEAD` from `hull-core`: `requirement work: 2`, both `range` (`session-container-engine` "Nested containers have no default task limit" and "Nested engine defaults and PID-namespace-safe reconciliation", both missing); no stale, unknown or unneeded exception.
+- `openspec validate --specs`: 23 passed, 0 failed.
+- `git diff --check`, `python3 -I ../hull-core/tools/legacy-names.py .` and the title and sentence search outside archive and validation record: passed.
+- Image check: each `runtime-image` product requirement that names an image fact and the own entrypoint requirement match `Containerfile`; "The runtime image starts Bash" is declared `omitted`.
+- `python3 -I .github/scripts/privacy.py check --ref refs/heads/align-wrapper-specs-warnings`: passed.
+
+No runner mode covers these specification and document changes.
+
 ## Real-account checks (2026-12-23)
 
 The operator reported that they tested every version of `hull-slate` pushed
