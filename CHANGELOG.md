@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Adopt shared reference `hull-ref-23` (previously `hull-ref-22`), which
+  brings the shared runtime cases, engine updates and documentation
+  changes in this section.
 - Adopt shared reference `hull-ref-21` (previously `hull-ref-20`), which
   brings the shared ACL, netlog, engine and mirror changes in this section.
 - **Session engine CPU budget.** The private engine gets the same CPU limit
@@ -83,6 +86,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `hull-slate -p <prompt>`, the short form of `--prompt` since OpenCode `2.4.5`,
   gets `--standalone` also when the prompt is a single word that names a
   subcommand, such as `serve`.
+- **Nested task limits.** The engine's `containers.conf` no longer sets the
+  `pids_limit` that the engine ignored. `docs/toolchains.md` states that nested
+  containers have no default task limit, and how to limit one of them.
+- **Image tools in the security guide.** `docs/security.md` no longer says
+  that the image installs no npm package, which was false for agents
+  installed with npm. It says that every npm package or agent CLI an image
+  installs comes from pinned inputs, and that every session sets `EDITOR`
+  and `VISUAL` to `nano`.
 
 ## [1.2.0]
 

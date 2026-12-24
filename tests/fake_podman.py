@@ -258,6 +258,9 @@ elif args[0] == 'create':
         sys.exit(125)
     # FAKE_RELEASED: another session's container held the name and is gone by the
     # lookup. 1 and inspect fail the first create only, always every create.
+    # FAKE_NAME_LABELS: key=value lines for the labels of a container behind a
+    # colliding name; inspect answers {{index .Config.Labels "<key>"}} with the
+    # value, or an empty line for a missing key.
     released = Path(str(log) + '.released')
     if os.environ.get('FAKE_RELEASED') and (os.environ['FAKE_RELEASED'] == 'always' or not released.exists()):
         released.touch()
@@ -365,6 +368,16 @@ elif args[0] == 'inspect':
         # The name went away between the existence and ownership lookups.
         print(f'Error: no such container {args[-1]}', file=sys.stderr)
         sys.exit(125)
+    if os.environ.get('FAKE_NAME_LABELS') and args[-1] != 'a' * 64:
+        labels = {}
+        for line in os.environ['FAKE_NAME_LABELS'].splitlines():
+            key, separator, value = line.partition('=')
+            if separator:
+                labels[key] = value
+        template = args[-2]
+        key = template.split('"')[1] if template.startswith('{{index .Config.Labels "') else ''
+        print(labels.get(key, ''))
+        sys.exit(0)
     owner = Path(str(log) + '.collision-token')
     if os.environ.get('FAKE_NAME_OWNER') == 'self' and owner.exists() and args[-1] != 'a' * 64:
         print(owner.read_text())

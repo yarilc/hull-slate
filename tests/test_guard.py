@@ -457,7 +457,11 @@ class GuardTests(unittest.TestCase):
         os.link(self.fixture / 'stream.sock', self.fixture / 'hardlink.sock')
         image = os.environ.get(profile_env('IMAGE'), AGENT_IMAGE)
         # Unguarded network=none positive control reaches every synthetic type.
-        control = "import socket;\nfor path,kind in [('stream.sock',1),('dgram.sock',2),('seq.sock',5)]:\n s=socket.socket(socket.AF_UNIX,kind); s.connect('/workspace/'+path); s.send(b'unguarded-control'); s.close()\nsocket.socket(40,socket.SOCK_STREAM).close()"
+        # The control makes no AF_VSOCK step, because the release hosts' standard
+        # seccomp profile denies that family without the guard, and the guard's denial
+        # of it is the branch that tests/guard_runtime_fixture.py checks with families
+        # the engine admits.
+        control = "import socket;\nfor path,kind in [('stream.sock',1),('dgram.sock',2),('seq.sock',5)]:\n s=socket.socket(socket.AF_UNIX,kind); s.connect('/workspace/'+path); s.send(b'unguarded-control'); s.close()"
         result = subprocess.run(['podman', 'run', '--rm', '--network=none',
             '--userns=keep-id', '--user', f'{os.getuid()}:{os.getgid()}',
             '--volume', f'{self.fixture}:/workspace:rw', '--entrypoint', 'python3', image,

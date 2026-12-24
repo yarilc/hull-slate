@@ -79,6 +79,8 @@ def configuration_violations(text):
         found.append('runtime must be crun')
     if settings.get(('engine', 'exit_command_delay')) != '15':
         found.append('[engine] must set exit_command_delay = 15')
+    if any(name == 'pids_limit' for _, name in settings):
+        found.append('pids_limit must stay unset: rootless Podman on cgroupfs ignores it')
     return found
 
 
@@ -117,6 +119,14 @@ class EngineRecipeTests(unittest.TestCase):
         self.assertTrue(configuration_violations(self.configuration.replace('k8s-file', 'journald')))
         self.assertTrue(configuration_violations(self.configuration.replace('label = false\n', '')))
         self.assertTrue(configuration_violations(self.configuration.replace('label = false', 'label = true')))
+
+    def test_configuration_refuses_a_nested_pids_limit(self):
+        expected = ['pids_limit must stay unset: rootless Podman on cgroupfs ignores it']
+        for table in ('containers', 'engine'):
+            with self.subTest(table=table):
+                mutated = self.configuration.replace(f'[{table}]\n', f'[{table}]\npids_limit = 512\n')
+                self.assertNotEqual(mutated, self.configuration)
+                self.assertEqual(configuration_violations(mutated), expected)
 
     def test_exec_cleanup_delay_must_be_set_in_the_engine_table(self):
         base = re.sub(r'(?m)^exit_command_delay = .*\n', '', self.configuration)

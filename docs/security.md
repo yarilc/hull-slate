@@ -127,4 +127,4 @@ Standard OCI seccomp, SELinux, and AppArmor policies stay in force; workspaces a
 
 ## Included Tools & Image Pinning
 
-The runtime image bundles Bash, the base image's Node.js/npm (no npm package is installed), Python 3, Bubblewrap (`bwrap`), the Podman client, Git, `rg`, `nano` (`EDITOR`/`VISUAL`), `jq`, and archive utilities, installed from verified HTTPS sources over a digest-pinned base image. Change pinned inputs only with `HULL_SLATE_MAINTENANCE=1` and rerun setup or qualification.
+The runtime image bundles Bash, Node.js and npm from the base image, Python 3, Bubblewrap (`bwrap`), the Podman client, Git, `rg`, `nano`, `jq`, and archive utilities, installed from verified HTTPS sources over a digest-pinned base image. Every npm package or agent CLI that the image installs comes from pinned inputs, and every session sets `EDITOR` and `VISUAL` to `nano`. Change pinned inputs only with `HULL_SLATE_MAINTENANCE=1` and rerun setup or qualification.
