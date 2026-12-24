@@ -451,7 +451,7 @@ The wrapper SHALL support local Podman and an explicit same-host absolute Unix `
 - **THEN** help succeeds without contacting an engine or creating state
 
 ### Requirement: Transparent invocation and terminal handling
-The wrapper SHALL start the session's application with the selected mounts and identity, forward its arguments preserving order, spaces and empty values, and enter the protected bootstrap in restricted modes before untrusted initialization. `--hull-shell` SHALL start Bash with the remaining arguments in every mode. The session SHALL receive `USER`, `EDITOR=nano`, `VISUAL=nano`, and locale, terminal, permitted proxy and credential variables by name as the scenarios describe.
+The wrapper SHALL start the session's application with the selected mounts and identity, forward its arguments preserving order, spaces and empty values, and enter the protected bootstrap in restricted modes before untrusted initialization. `--hull-shell` SHALL start Bash with the remaining arguments in every mode. It SHALL preserve stdin and allocate a TTY only when stdin and stdout are terminals. The session SHALL receive `USER`, `EDITOR=nano`, `VISUAL=nano` and the scenarios' variables.
 
 #### Scenario: Pipeline invocation
 - **WHEN** the wrapper is invoked with redirected stdin and session arguments containing spaces or empty values
@@ -462,8 +462,8 @@ The wrapper SHALL start the session's application with the selected mounts and i
 - **THEN** the wrapper allocates a TTY and forwards an existing `TERM` by name
 
 #### Scenario: Shell invocation
-- **WHEN** the same arguments and input are passed with and without `--hull-shell`
-- **THEN** the session application receives the same arguments and input and the exit status is the same
+- **WHEN** the wrapper is invoked with `--hull-shell`, arguments and input
+- **THEN** Bash receives the remaining arguments and input unchanged, and the wrapper returns Bash's exit status
 
 #### Scenario: Bootstrap rejects preparation
 - **WHEN** restricted-mode bootstrap validation or confinement fails
@@ -477,7 +477,7 @@ The wrapper SHALL start the session's application with the selected mounts and i
 
 #### Scenario: Guarded pipeline and terminal
 - **WHEN** a supported restricted session receives piped input or an interactive terminal
-- **THEN** the bootstrap preserves empty/spaced arguments and input/terminal behavior
+- **THEN** the bootstrap preserves empty/spaced arguments, input/terminal behavior, signals and exit status
 - **AND** bootstrap diagnostics do not contaminate session stdout
 
 #### Scenario: Locale and proxy forwarding
@@ -516,3 +516,38 @@ Each launch, setup plan and setup smoke SHALL print one notice per unenforced bu
 #### Scenario: Process rlimit fallback not applied
 - **WHEN** a session starts without the `pids` controller on a host where per-container counting is not established
 - **THEN** stderr shows a notice that the agent process budget is not enforced, naming the missing `pids` controller and why the rlimit fallback was not applied
+
+### Requirement: Approval bypass preference validation
+A profile's approval-bypass variable SHALL accept `0`, `1`, `true`, `false`, `yes`, `no` and empty, case-insensitively; other values SHALL fail first. Enabled SHALL affect only application approvals, never shell mode or qualification probes, and change no mounts, forwarding, delegation or hardening. Help documents it.
+
+#### Scenario: Invalid value
+- **WHEN** it has another value
+- **THEN** launch fails before engine or state operations
+
+### Requirement: Launch verification boundaries are documented
+Wrapper help SHALL explain the absolute Unix `CONTAINER_HOST` path beyond `/`, one-record launch verification with no terminator or one final LF, and that extra records stop startup; `docs/linux.md` SHALL state the endpoint rule.
+
+#### Scenario: Launch guidance
+- **WHEN** help or `docs/linux.md` is read
+- **THEN** the endpoint and response boundaries are stated
+
+### Requirement: Workspace-index container names
+The wrapper SHALL derive the name prefix from the physical launch directory with sanitization and fallback, list running and stopped containers, and start above the highest one-to-nine-digit decimal suffix; other suffixes SHALL be ignored, and a listing failure SHALL stop startup.
+
+#### Scenario: Existing suffixes
+- **WHEN** names include `project-08` and `project-2`
+- **THEN** the first candidate is `project-9` and invalid suffixes are ignored
+
+### Requirement: Owned container identity evidence
+The wrapper SHALL track its container in a private creation record with one full 64-character hexadecimal ID and at most one final LF; malformed, empty or extra records SHALL NOT authorize removal. Removal SHALL target only a verified owned ID, never a name; create diagnostics SHALL stay separate from the ID.
+
+#### Scenario: Failed create
+- **WHEN** create fails after a valid record
+- **THEN** only that ID is removed, preserving status
+
+### Requirement: Interrupted creation reconciliation
+A handled signal during creation SHALL cancel the client within the shutdown budget and recover a container from the validated record, create output, then ownership label. It SHALL remove only that verified container, never start or retry the application, report unresolved creation, and claim no engine cancellation.
+
+#### Scenario: Stalled create
+- **WHEN** a signal arrives during creation
+- **THEN** it exits with that status after cleanup
