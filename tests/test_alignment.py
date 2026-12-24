@@ -7,6 +7,7 @@ launcher core run every wrapper; ``agent/launcher.sh`` and the agent image stay
 per agent and must agree with the profile.
 """
 from pathlib import Path
+import ast
 import re
 import json
 import shutil
@@ -19,10 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Alignment checks the checkout itself: its shared files, its wrapper and its image.
 from sandbox_profile import PROFILE as FIXTURE_PROFILE, REAL_PROFILE as PROFILE, REAL_ROOT as ROOT
 import agent_profile
+import spec_alignment
 
 SHARED_DIRECTORIES = ('.github', 'network', 'setup', 'launcher')
 SHARED_TESTS = (
-    'tests/sandbox_profile.py', 'tests/test_alignment.py', 'tests/test_agent_profile.py',
+    'tests/sandbox_profile.py', 'tests/engine_runtime_cases.py', 'tests/common_runtime_cases.py', 'tests/test_alignment.py', 'tests/spec_alignment.py', 'tests/test_agent_profile.py',
     'tests/test_network_policy.py', 'tests/test_mux.py', 'tests/test_tls_client_hello.py',
     'tests/test_tls_proxy.py', 'tests/test_platform.py', 'tests/test_qualification.py',
     'tests/test_guard.py', 'tests/test_setup.py', 'tests/test_network_feasibility.py',
@@ -49,8 +51,13 @@ SHARED_TESTS = (
     'tests/test_launcher.py', 'tests/test_windows_bootstrap.py', 'tests/test_windows_enter.py',
     'tests/test_macos_launcher.py', 'tests/test_release_packaging.py',
     'tests/windows/shim_tests.ps1',
+    'tests/systemd-sample.x86_64.Containerfile', 'tests/systemd-sample.aarch64.Containerfile',
 )
 FIXTURE_FILES = 'tests/fixtures/'
+MANIFEST_FILE = 'openspec/reference-requirements.json'
+EXCEPTIONS_FILE = 'openspec/reference-exceptions.json'
+REFERENCE_COPY = 'tests/test_reference_copy.py'
+CLASSES_FILE = 'tools/spec-classes.json'
 SKIPPED_PARTS = ('__pycache__', 'bin')
 # The privacy policy must exclude the family guidance file named by the
 # packaging contract. Allow only the reviewed declaration in that checker.
@@ -113,8 +120,8 @@ def violations(root, identifiers):
 # Shared tests that may read the checkout's own profile: the profile view
 # itself, the checkout checks, and the qualification gate run through the
 # checkout's wrapper. Every other shared test uses the fixture profile.
-REAL_READERS = ('tests/sandbox_profile.py', 'tests/test_alignment.py', 'tests/test_agent_profile.py',
-                'tests/test_qualification.py')
+REAL_READERS = ('tests/sandbox_profile.py', 'tests/engine_runtime_cases.py', 'tests/common_runtime_cases.py',
+                'tests/test_alignment.py', 'tests/test_agent_profile.py', 'tests/test_qualification.py')
 REAL_NAMES = re.compile(r'\bREAL_(?:ROOT|PROFILE|WRAPPER|POLICY_FILE)\b|\breal_env\b')
 NEUTRAL_NAME = re.compile(r'\bHULL_[A-Z0-9_]+')
 
@@ -122,6 +129,36 @@ NEUTRAL_NAME = re.compile(r'\bHULL_[A-Z0-9_]+')
 def real_profile_readers(root):
     return [name for name in SHARED_TESTS if name.endswith('.py') and name not in REAL_READERS
             and REAL_NAMES.search((root / name).read_text())]
+
+
+def runtime_case_problems(root, module, class_name):
+    """The checkout's test_runtime.py imports the shared case class and defines none."""
+    name = 'tests/test_runtime.py'
+    path = root / name
+    try:
+        tree = ast.parse(path.read_text())
+    except (OSError, SyntaxError) as error:
+        return [f'{name}: cannot read the shared {class_name} import: {error}']
+    problems = []
+    imported = any(isinstance(node, ast.ImportFrom) and node.level == 0
+                   and node.module == module
+                   and any(alias.name == class_name and alias.asname is None for alias in node.names)
+                   for node in tree.body)
+    if not imported:
+        problems.append(f'{name} must import {class_name} from {module}')
+    if any(isinstance(node, ast.ClassDef) and node.name == class_name for node in ast.walk(tree)):
+        problems.append(f'{name} must not define its own {class_name}; import the shared class')
+    return problems
+
+
+def engine_runtime_case_problems(root):
+    """The checkout's test_runtime.py imports the shared engine cases and defines none."""
+    return runtime_case_problems(root, 'engine_runtime_cases', 'SessionEngineTests')
+
+
+def common_runtime_case_problems(root):
+    """The checkout's test_runtime.py imports the shared common cases and defines none."""
+    return runtime_case_problems(root, 'common_runtime_cases', 'CommonRuntimeTests')
 
 
 def neutral_collisions(root, prefix):
@@ -176,6 +213,40 @@ def product_paths(root):
         if 'agent_mount_specs' in line:
             found |= {('agent_mounts', path) for path in MOUNT_DESTINATION.findall(line)}
     return found
+
+
+def checkout_spec_problems(root, profile):
+    """Problems of the checkout's spec alignment: a wrapper's manifest comparison or the reference's titles."""
+    root = Path(root)
+    if (root / REFERENCE_COPY).is_file():
+        manifest_path = root / MANIFEST_FILE
+        if not manifest_path.is_file():
+            return [f'{root.name}: {MANIFEST_FILE} is missing']
+        try:
+            manifest = spec_alignment.load_manifest(manifest_path)
+            exceptions = spec_alignment.load_exceptions(root / EXCEPTIONS_FILE)
+            departures = spec_alignment.compare_checkout(root, profile, manifest, exceptions)
+        except spec_alignment.SpecAlignmentError as error:
+            return [f'{root.name}: {error}']
+        problems = []
+        for departure in departures:
+            subject = departure.capability + (f': {departure.requirement}' if departure.requirement else '')
+            problems.append(f'{root.name}: {departure.kind}: {subject}')
+        return problems
+    try:
+        classes = spec_alignment.parse_classes(json.loads((root / CLASSES_FILE).read_text()))
+        specs = spec_alignment.read_specs(root / 'openspec/specs')
+    except (OSError, ValueError, spec_alignment.SpecAlignmentError) as error:
+        return [f'{root.name}: {CLASSES_FILE}: {error}']
+    problems = []
+    for capability in sorted(capability for capability, kind in classes.items() if kind == 'product'):
+        if capability not in specs:
+            problems.append(f'{root.name}: {capability}: no main spec')
+            continue
+        _, duplicates = spec_alignment.normalized_requirements(specs[capability], profile)
+        for title in sorted(set(duplicates)):
+            problems.append(f'{root.name}: {capability}: duplicate requirement title {title!r}')
+    return problems
 
 
 def family_differences(root, own_name, table, pending):
@@ -406,6 +477,50 @@ class SharedComponentAlignment(unittest.TestCase):
 
     def test_shared_tests_do_not_read_the_checkout_profile(self):
         self.assertEqual(real_profile_readers(ROOT), [])
+
+    def test_checkout_imports_the_shared_engine_cases(self):
+        self.assertEqual(engine_runtime_case_problems(ROOT), [])
+
+    def test_checkout_engine_case_definition_is_detected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            (copy / 'tests').mkdir()
+            original = (ROOT / 'tests/test_runtime.py').read_text()
+            target = copy / 'tests/test_runtime.py'
+            target.write_text(original)
+            self.assertEqual(engine_runtime_case_problems(copy), [])
+            import_line = 'from engine_runtime_cases import SessionEngineTests'
+            self.assertIn(import_line, original)
+            target.write_text(original.replace(import_line, '# removed', 1))
+            problems = engine_runtime_case_problems(copy)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn('tests/test_runtime.py', problems[0])
+            target.write_text(original + '\nclass SessionEngineTests(unittest.TestCase):\n    pass\n')
+            problems = engine_runtime_case_problems(copy)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn('tests/test_runtime.py', problems[0])
+
+    def test_checkout_imports_the_shared_common_runtime_cases(self):
+        self.assertEqual(common_runtime_case_problems(ROOT), [])
+
+    def test_checkout_common_runtime_case_definition_is_detected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory)
+            (copy / 'tests').mkdir()
+            original = (ROOT / 'tests/test_runtime.py').read_text()
+            target = copy / 'tests/test_runtime.py'
+            target.write_text(original)
+            self.assertEqual(common_runtime_case_problems(copy), [])
+            import_line = 'from common_runtime_cases import CommonRuntimeTests'
+            self.assertIn(import_line, original)
+            target.write_text(original.replace(import_line, '# removed', 1))
+            problems = common_runtime_case_problems(copy)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn('tests/test_runtime.py', problems[0])
+            target.write_text(original + '\nclass CommonRuntimeTests(unittest.TestCase):\n    pass\n')
+            problems = common_runtime_case_problems(copy)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn('tests/test_runtime.py', problems[0])
 
     def test_checkout_profile_reader_is_detected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -690,6 +805,308 @@ class LauncherConsistency(unittest.TestCase):
         legacy = re.compile(r'/(?:opt|run)/(?!hull-egress)[a-z0-9-]+-egress\b|\b(?!hull-)[a-z0-9]+-egress-guard\b')
         self.assertEqual(legacy.findall(self.core), [])
         self.assertEqual(legacy.findall(self.image), [])
+
+class SpecAlignmentMechanics(unittest.TestCase):
+    """wrapper-spec-alignment, comparison mechanics on fixture profiles and synthetic specs."""
+
+    CAPABILITY = 'sample-capability'
+    FAMILY = 'sample-family'
+    OWN = 'sample-own'
+
+    def setUp(self):
+        self.profile = FIXTURE_PROFILE
+        self.other_profile = agent_profile.load(ROOT / 'tests/fixtures/shell-agent/profile.json')
+
+    @staticmethod
+    def requirement(title, text='The reference rule.', then='the check passes'):
+        return (f'### Requirement: {title}\n{text}\n\n'
+                f'#### Scenario: Check\n- **WHEN** the check runs\n- **THEN** {then}\n')
+
+    @staticmethod
+    def spec(*blocks):
+        return '# Capability\n\n' + '\n'.join(block.rstrip('\n') + '\n\n' for block in blocks)
+
+    def manifest_of(self, specs, classes=None, tag='hull-ref-2', commit='a' * 40):
+        classes = classes or {capability: 'product' for capability in specs}
+        return spec_alignment.build_manifest(specs, self.profile, classes, tag, commit)
+
+    @staticmethod
+    def exception(capability, requirement, kind, reference, reason='Reviewed departure.'):
+        return {'capability': capability, 'requirement': requirement, 'kind': kind,
+                'reference': reference, 'reason': reason}
+
+    def exceptions(self, *entries):
+        return spec_alignment.parse_exceptions({'schema': 1, 'exceptions': list(entries)})
+
+    def test_requirement_blocks_stop_at_the_next_requirement_or_section(self):
+        text = ('# Capability\n\n### Requirement: First\nFirst text.\n\n#### Scenario: A\n- **WHEN** x\n\n'
+                '### Requirement: Second\nSecond text.\n\n#### Scenario: B\n- **THEN** y\n\n'
+                '## Notes\nOut of scope.\n')
+        requirements = spec_alignment.parse_requirements(text)
+        self.assertEqual([requirement.title for requirement in requirements], ['First', 'Second'])
+        self.assertIn('First text.', requirements[0].block)
+        self.assertNotIn('Second text.', requirements[0].block)
+        self.assertIn('Second text.', requirements[1].block)
+        self.assertNotIn('Out of scope.', requirements[1].block)
+
+    def test_profile_values_become_placeholders_and_generic_prefix_does_too(self):
+        profile = self.profile
+        text = (f'{profile.label_namespace} {profile.env_prefix}_NETWORK {profile.wrapper} '
+                f'{profile.name} {profile.display_name} {profile.name.title()} <P>_CA')
+        self.assertEqual(spec_alignment.normalize(text, profile),
+                         '<LABELS> <PREFIX>_NETWORK <WRAPPER> <NAME> <DISPLAY> <TITLE> <PREFIX>_CA')
+
+    def test_same_rule_under_another_products_names_and_wrapping_has_one_digest(self):
+        agent = self.profile
+        shell = self.other_profile
+        agent_text = (f'### Requirement: Rule for {agent.name}\n'
+                      f'{agent.name} uses {agent.env_prefix}_NETWORK and {agent.display_name}.\n\n'
+                      f'#### Scenario: Start\n'
+                      f'- **WHEN** {agent.env_prefix} launches {agent.wrapper}\n'
+                      f'- **THEN** {agent.name} stays ready.\n')
+        shell_text = (f'### Requirement: Rule for {shell.name}\n'
+                      f'{shell.name} uses {shell.env_prefix}_NETWORK and {shell.display_name}.\n\n'
+                      f'#### Scenario: Start\n'
+                      f'- **WHEN** {shell.env_prefix} launches {shell.wrapper}\n'
+                      f'- **THEN** {shell.name} stays ready.\n')
+        wrapped = agent_text.replace('uses ', 'uses\n  ').replace(' and ', '\n and\n\n')
+        normalized = spec_alignment.normalize(agent_text, agent)
+        self.assertEqual(normalized, spec_alignment.normalize(shell_text, shell))
+        self.assertEqual(normalized, spec_alignment.normalize(wrapped, agent))
+        self.assertEqual(spec_alignment.digest(normalized),
+                         spec_alignment.digest(spec_alignment.normalize(shell_text, shell)))
+
+    def test_product_name_inside_a_longer_word_is_kept(self):
+        display = self.profile.display_name
+        prefix = self.profile.env_prefix
+        self.assertEqual(spec_alignment.normalize(
+            f'Pipeline {display}ware x{display} Pre{display} {display}', self.profile),
+            f'Pipeline {display}ware x{display} Pre{display} <DISPLAY>')
+        self.assertEqual(spec_alignment.normalize(f'x{prefix} {prefix}_NETWORK', self.profile),
+                         f'x{prefix} <PREFIX>_NETWORK')
+
+    def test_digest_is_the_sha256_of_the_normalized_block(self):
+        self.assertEqual(spec_alignment.NORMALIZATION, 1)
+        self.assertEqual(spec_alignment.digest('abc'),
+                         'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+
+    def test_changed_scenario_changes_the_digest_and_is_reported_different(self):
+        reference = self.spec(self.requirement('Rule'))
+        changed = self.spec(self.requirement('Rule', then='the scenario changed'))
+        manifest = self.manifest_of({self.CAPABILITY: reference})
+        changed_block = spec_alignment.normalize(
+            spec_alignment.parse_requirements(changed)[0].block, self.profile)
+        self.assertNotEqual(manifest['product'][self.CAPABILITY]['Rule'],
+                            spec_alignment.digest(changed_block))
+        self.assertEqual(spec_alignment.compare_specs({self.CAPABILITY: changed}, self.profile, manifest),
+                         [spec_alignment.Departure(self.CAPABILITY, 'Rule', 'different')])
+
+    def test_manifest_builder_and_writer_are_sorted_and_deterministic(self):
+        specs = {
+            'cap-b': self.spec(self.requirement('Zeta')),
+            'cap-a': self.spec(self.requirement('Beta'), self.requirement('Alpha')),
+            self.FAMILY: self.spec(self.requirement('Family rule')),
+        }
+        classes = {'cap-b': 'product', 'cap-a': 'product', self.FAMILY: 'family'}
+        manifest = spec_alignment.build_manifest(specs, self.profile, classes, 'hull-ref-9', 'c' * 40)
+        self.assertEqual(list(manifest), ['schema', 'normalization', 'tag', 'commit', 'family', 'product'])
+        self.assertEqual(manifest['family'], [self.FAMILY])
+        self.assertEqual(list(manifest['product']), ['cap-a', 'cap-b'])
+        self.assertEqual(list(manifest['product']['cap-a']), ['Alpha', 'Beta'])
+        self.assertEqual(manifest['product']['cap-a']['Alpha'],
+                         spec_alignment.digest(spec_alignment.normalize(
+                             self.requirement('Alpha'), self.profile)))
+        text = spec_alignment.manifest_text(manifest)
+        self.assertTrue(text.endswith('\n'))
+        parsed = spec_alignment.parse_manifest(json.loads(text))
+        self.assertEqual(parsed, manifest)
+        self.assertEqual(spec_alignment.manifest_text(parsed), text)
+
+    def test_read_specs_and_compare_checkout_use_the_specs_directory(self):
+        specs = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(specs)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = root / 'openspec/specs' / self.CAPABILITY / 'spec.md'
+            spec.parent.mkdir(parents=True)
+            spec.write_text(specs[self.CAPABILITY])
+            self.assertEqual(spec_alignment.read_specs(root / 'openspec/specs'), specs)
+            self.assertEqual(spec_alignment.compare_checkout(root, self.profile, manifest), [])
+            self.assertEqual(spec_alignment.read_specs(root / 'missing'), {})
+
+    def test_reviewed_variant_is_accepted_with_its_manifest_digest(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(reference)
+        reference_digest = manifest['product'][self.CAPABILITY]['Rule']
+        wrapper = {self.CAPABILITY: self.spec(self.requirement('Rule', text='Its own text.'))}
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest),
+                         [spec_alignment.Departure(self.CAPABILITY, 'Rule', 'different')])
+        entries = self.exceptions(self.exception(self.CAPABILITY, 'Rule', 'variant', reference_digest))
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest, entries), [])
+
+    def test_reference_text_changed_after_review_makes_the_exception_stale(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(reference)
+        reviewed = manifest['product'][self.CAPABILITY]['Rule']
+        entries = self.exceptions(self.exception(self.CAPABILITY, 'Rule', 'variant', reviewed))
+        wrapper = {self.CAPABILITY: self.spec(self.requirement('Rule', text='Its own text.'))}
+        changed = self.manifest_of({self.CAPABILITY: self.spec(self.requirement('Rule', text='New rule.'))})
+        departures = spec_alignment.compare_specs(wrapper, self.profile, changed, entries)
+        self.assertIn(spec_alignment.Departure(self.CAPABILITY, 'Rule', 'stale-exception'), departures)
+        self.assertIn(spec_alignment.Departure(self.CAPABILITY, 'Rule', 'different'), departures)
+
+    def test_omitted_exception_accepts_absence_and_refuses_a_carried_requirement(self):
+        reference = {self.CAPABILITY: self.spec(
+            self.requirement('Kept'), self.requirement('Omitted'))}
+        manifest = self.manifest_of(reference)
+        digest_of_omitted = manifest['product'][self.CAPABILITY]['Omitted']
+        wrapper = {self.CAPABILITY: self.spec(self.requirement('Kept'))}
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest),
+                         [spec_alignment.Departure(self.CAPABILITY, 'Omitted', 'missing')])
+        entries = self.exceptions(self.exception(self.CAPABILITY, 'Omitted', 'omitted', digest_of_omitted))
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest, entries), [])
+        carried = {self.CAPABILITY: self.spec(self.requirement('Kept'), self.requirement('Omitted'))}
+        self.assertIn(spec_alignment.Departure(self.CAPABILITY, 'Omitted', 'omitted-present'),
+                      spec_alignment.compare_specs(carried, self.profile, manifest, entries))
+
+    def test_wrapper_check_reports_missing_different_and_extra_requirements(self):
+        reference = {self.CAPABILITY: self.spec(
+            self.requirement('Kept'), self.requirement('Missing'), self.requirement('Different'))}
+        manifest = self.manifest_of(reference)
+        wrapper = {self.CAPABILITY: self.spec(
+            self.requirement('Kept'), self.requirement('Different', text='Changed wrapper text.'),
+            self.requirement('Extra'))}
+        departures = spec_alignment.compare_specs(wrapper, self.profile, manifest)
+        for departure in (spec_alignment.Departure(self.CAPABILITY, 'Missing', 'missing'),
+                          spec_alignment.Departure(self.CAPABILITY, 'Different', 'different'),
+                          spec_alignment.Departure(self.CAPABILITY, 'Extra', 'extra')):
+            self.assertIn(departure, departures)
+        self.assertEqual(len(departures), 3)
+
+    def test_wrapper_check_reports_missing_product_and_family_capabilities(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule')),
+                     self.FAMILY: self.spec(self.requirement('Family rule'))}
+        manifest = self.manifest_of(reference, {self.CAPABILITY: 'product', self.FAMILY: 'family'})
+        wrapper = {self.FAMILY: self.spec(self.requirement('Family rule'))}
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest), [
+            spec_alignment.Departure(self.CAPABILITY, None, 'missing-capability'),
+            spec_alignment.Departure(self.FAMILY, None, 'family-capability'),
+        ])
+
+    def test_wrapper_own_capability_is_not_compared(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(reference)
+        wrapper = {self.CAPABILITY: reference[self.CAPABILITY],
+                   self.OWN: self.spec(self.requirement('Own rule'))}
+        self.assertEqual(spec_alignment.compare_specs(wrapper, self.profile, manifest), [])
+
+    def test_stale_and_unknown_exceptions_are_reported(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(reference)
+        entries = self.exceptions(
+            self.exception(self.CAPABILITY, 'Rule', 'variant', '0' * 64),
+            self.exception(self.CAPABILITY, 'Ghost', 'omitted', '0' * 64),
+        )
+        departures = spec_alignment.compare_specs(reference, self.profile, manifest, entries)
+        self.assertIn(spec_alignment.Departure(self.CAPABILITY, 'Rule', 'stale-exception'), departures)
+        self.assertIn(spec_alignment.Departure(self.CAPABILITY, 'Ghost', 'unknown-exception'), departures)
+
+    def test_unneeded_variant_exception_is_reported(self):
+        reference = {self.CAPABILITY: self.spec(self.requirement('Rule'))}
+        manifest = self.manifest_of(reference)
+        entries = self.exceptions(self.exception(
+            self.CAPABILITY, 'Rule', 'variant', manifest['product'][self.CAPABILITY]['Rule']))
+        self.assertEqual(spec_alignment.compare_specs(reference, self.profile, manifest, entries),
+                         [spec_alignment.Departure(self.CAPABILITY, 'Rule', 'unneeded-exception')])
+
+    def test_manifest_of_another_normalization_is_refused_with_both_versions(self):
+        manifest = self.manifest_of({self.CAPABILITY: self.spec(self.requirement('Rule'))})
+        manifest['normalization'] = 2
+        with self.assertRaisesRegex(spec_alignment.SpecAlignmentError, r'2.*1'):
+            spec_alignment.compare_specs({self.CAPABILITY: self.spec(self.requirement('Rule'))},
+                                         self.profile, manifest)
+
+    def test_malformed_exception_file_is_refused_and_names_the_entry(self):
+        with self.assertRaisesRegex(spec_alignment.SpecAlignmentError, r'lacks a non-empty reason'):
+            spec_alignment.parse_exceptions({'schema': 1, 'exceptions': [
+                {'capability': self.CAPABILITY, 'requirement': 'Rule', 'kind': 'variant',
+                 'reference': 'a' * 64, 'reason': '  '}]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(spec_alignment.load_exceptions(root / 'missing.json'), [])
+            malformed = root / 'reference-exceptions.json'
+            malformed.write_text('{not json')
+            with self.assertRaisesRegex(spec_alignment.SpecAlignmentError, 'reference-exceptions.json'):
+                spec_alignment.load_exceptions(malformed)
+            malformed.write_text(json.dumps({'schema': 1, 'exceptions': [
+                self.exception(self.CAPABILITY, 'Rule', 'variant', 'a' * 64, reason='')]}))
+            with self.assertRaisesRegex(spec_alignment.SpecAlignmentError, r'Rule.*lacks a non-empty reason'):
+                spec_alignment.load_exceptions(malformed)
+
+
+    def test_wrapper_checkout_requires_manifest_and_lists_departures(self):
+        spec = self.spec(self.requirement('Rule'))
+        manifest = self.manifest_of({self.CAPABILITY: spec})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / REFERENCE_COPY).parent.mkdir()
+            (root / REFERENCE_COPY).write_text('# wrapper reference copy manifest\n')
+            problems = checkout_spec_problems(root, self.profile)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(MANIFEST_FILE + ' is missing', problems[0])
+
+            spec_path = root / 'openspec/specs' / self.CAPABILITY / 'spec.md'
+            spec_path.parent.mkdir(parents=True)
+            spec_path.write_text(spec)
+            (root / MANIFEST_FILE).write_text(spec_alignment.manifest_text(manifest))
+            self.assertEqual(checkout_spec_problems(root, self.profile), [])
+
+            spec_path.write_text(self.spec(self.requirement('Rule', text='Wrapper text.')))
+            problems = checkout_spec_problems(root, self.profile)
+            self.assertEqual(len(problems), 1, problems)
+            for text in ('different', self.CAPABILITY, 'Rule'):
+                self.assertIn(text, problems[0])
+
+            spec_path.write_text(spec)
+            (root / EXCEPTIONS_FILE).write_text('{not json')
+            problems = checkout_spec_problems(root, self.profile)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(EXCEPTIONS_FILE, problems[0])
+
+            (root / EXCEPTIONS_FILE).unlink()
+            manifest['normalization'] = 2
+            (root / MANIFEST_FILE).write_text(spec_alignment.manifest_text(manifest))
+            problems = checkout_spec_problems(root, self.profile)
+            self.assertEqual(len(problems), 1, problems)
+            for text in ('2', '1', 'normalization'):
+                self.assertIn(text, problems[0])
+
+    def test_reference_checkout_requires_unique_titles_in_product_capabilities(self):
+        duplicate = self.spec(self.requirement('Rule'), self.requirement('Rule'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'tools').mkdir()
+            (root / CLASSES_FILE).write_text(json.dumps({
+                'schema': 1, 'product': [self.CAPABILITY, 'missing-capability'], 'family': [self.FAMILY]}))
+            for capability in (self.CAPABILITY, self.FAMILY):
+                path = root / 'openspec/specs' / capability / 'spec.md'
+                path.parent.mkdir(parents=True)
+                path.write_text(duplicate)
+            problems = checkout_spec_problems(root, self.profile)
+            self.assertTrue(any(self.CAPABILITY in problem and 'duplicate requirement title' in problem
+                                and 'Rule' in problem for problem in problems), problems)
+            self.assertTrue(any('missing-capability' in problem and 'no main spec' in problem
+                                for problem in problems), problems)
+            self.assertFalse([problem for problem in problems if self.FAMILY in problem])
+
+
+class SpecAlignmentCheckout(unittest.TestCase):
+    """The checkout spec check run by test_alignment in the reference and in a wrapper."""
+
+    def test_checkout_specs_are_aligned(self):
+        problems = checkout_spec_problems(ROOT, PROFILE)
+        self.assertEqual(problems, [], '\n'.join(problems))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-REFERENCE_TAG = 'hull-ref-22'
-REFERENCE_COMMIT = '439f7409ac242912037f36332bb44010534fdf12'
+REFERENCE_TAG = 'hull-ref-23'
+REFERENCE_COMMIT = 'b9ec8a27b70bf455a633b19f6da928484fff8e1b'
 SIBLING = ROOT.parent / 'hull-core'
 # Shared directories whose complete file set is fixed by the manifest.
 CLOSED_DIRECTORIES = ('.github', 'launcher', 'network', 'setup')
@@ -30,7 +30,7 @@ MANIFEST = {
     'launcher/engine/.containerignore': '41145317329e25d97b965c86958e771887bf4501b604b1491920ba3e220010f1',
     'launcher/engine/Containerfile': '0c4e179ea67c42227e157e1529ac82eed8fdd076d0ef449554c2e571473ff8da',
     'launcher/engine/cgroup.sh': '55d44f034c88f423b8a06c685455aa516f2932ccccec99a753be96b758870387',
-    'launcher/engine/containers.conf': '6ef3194f2d73f2f945655349950d51e54300e652264bfe9cbd3a3c28954d7848',
+    'launcher/engine/containers.conf': '9622c44cf2e3d89bf86098b88f08f02d05a8de1f6d248a87b09e0992a62e1687',
     'launcher/engine/entrypoint.sh': '8aaca4242559a846e735fe80690e7fa03b497a8e789f0332d49f4d63bd893863',
     'launcher/engine/resolv.conf': '8e40d95c29f83fe652b8a5d0dfda2ecfd94f9b51e0f406a517de1a3aa3fc6ad5',
     'launcher/engine/start.sh': '71be15dfe695fe96387db6d7511f1ba939d2adce3cec6cf1e6ae8177283dfe99',
@@ -90,7 +90,9 @@ MANIFEST = {
     'setup/setup.py': '4561a040ee5c842072fc5b05ac9a177c94e50ef89802589ec83ab0b4b2b2da4a',
     'setup/smoke.py': 'd6eaf1899877b8b3c4f8433d41e57afd557bd528629ddd0030941fe322e985ea',
     'setup/toolchains.py': '6bb585ebad23b2f435a05b42c55fe55c3ec56ec6d0fb3a473b7eaa5b84a76f82',
-    'tests/fake_podman.py': '7353ef5d09a49d298d2dd0d6750bcc959e4810dfe995f9d92b9c6359776481c8',
+    'tests/common_runtime_cases.py': 'f52d9d26643fdf7c8ed66c55ab71b1cd0053a03efb1cda86894594d063aa17d2',
+    'tests/engine_runtime_cases.py': '57e6b708ec89c5e93ae0abb93e66a46b9d8952989127bd529fbae94e2492b505',
+    'tests/fake_podman.py': '6799b3b68d697957557cb958a7bafae780cf79ef11c1738b2af2af53ace4a956',
     'tests/fixtures/agent/help.txt': '88e49b62b113b5a2aecf07c3f3ca9184ecbf65edb04782d3a077ec3020410e85',
     'tests/fixtures/agent/help/acl.txt': 'bf032e9f471fc465af63187b97a8a668162f8e5f370d2eb04c293ae726b54314',
     'tests/fixtures/agent/help/cache.txt': 'd9df1c5e19eb5e227fa8a999f347a4002200572411539d45c632a2d459193755',
@@ -122,14 +124,17 @@ MANIFEST = {
     'tests/network_fixture.py': '1ca72af54ca825c4c081d04a26fd2a7deeeee9b785bd8da6aa945c2e87050786',
     'tests/proxy_budget_fixture.py': 'cde9c888d3842045752a93ec1963110749a3d9cd4d48ef76d199e0b4847fea67',
     'tests/sandbox_profile.py': 'cb17cee77c8676ec00a39c7bd18751dc3690cd4b277a76cc8127b1b025ce0265',
+    'tests/spec_alignment.py': 'fee18a039b4827045456a25f07a6caac8c63bf7d32b7e8ccb82ca823c7a89269',
+    'tests/systemd-sample.aarch64.Containerfile': '67201d62583ef27901507ad22414da3344b024605daa69786c07e5805c8ca3b9',
+    'tests/systemd-sample.x86_64.Containerfile': '3bcc713012482af889f8ff5801fc103bc801dc4dba7a9789838edf1aa4bea297',
     'tests/test_acl.py': 'e68a8aba19a5a6a61aac8eed027d20152bfadb1033460080300cc46810975960',
     'tests/test_agent_profile.py': 'c46bb23698d5960c5e4e0fc3019474e7f708fb21b238a4322dddcc86ae1b610e',
-    'tests/test_alignment.py': '6ca12c55b39e4578e73e5c02f207a3010b7c6b5e9f711f25c8c415dbb70c34a9',
+    'tests/test_alignment.py': '37d42a068f7d2c5b3067de5c7d98295d42151063880da4b8e84e254915de5c2a',
     'tests/test_cache.py': '108f09af01ec4a8cf2146ff4732d8d1fcf190c75898084de9c0f75985eef668b',
     'tests/test_dependency_mirror.py': 'ad94e26206e8d303dea92388545df0190fa413a444f776845d7c4b7f524ccea4',
-    'tests/test_engine.py': 'f506c360bbe87c36532d3df3d134f04a7de47889dd156267982dad8333f60edb',
-    'tests/test_guard.py': 'fc9b6e8e199adab9d2b397086e8b45a9cc63050eb3a8e37585a83ed407efe459',
-    'tests/test_launcher.py': 'acb0582f75f6d521ddefc0f648c40b05641aea5ff9db909f2a80d622daf77458',
+    'tests/test_engine.py': '150251acabbd0403deedbe4364073e4566b8df2e12489e015c48d6c17558bf48',
+    'tests/test_guard.py': '97171af757d9a66da000eb96bfce09780ecbdcd16a1cdb89dd5ea2ef95a115d5',
+    'tests/test_launcher.py': 'd3d7398e0efc4b1d862a9a0bbd4a698856859edd63e77cd1c3b030fa27c148b6',
     'tests/test_macos_launcher.py': '8fa4a88ca527acc6fd5b67bd298a3dd34e6d4a055914980a5a0b5ff398222503',
     'tests/test_mirror_profiles.py': '2c1e62f8aab237bc77d084746b444297ad23a52f4b2c80ff8869f8f50f8ad83e',
     'tests/test_mux.py': '2b238c3390f9dca5ba6ab4b78f58495ca0dcf549931ab60da183801aa3fbb5e8',
@@ -147,7 +152,7 @@ MANIFEST = {
     'tests/test_windows_bootstrap.py': 'c9d473b1d9098a514276d6cec33b1159aa0ef96c29c224e87a00d394d0df33c3',
     'tests/test_windows_enter.py': '9b9c87d121c7bd29b0354030c68a51623a609b93a73ff46b1d2e91a3dadd78cb',
     'tests/tls_binding_fixture.py': '062fe63ec1fc8ad399199a5f5823515070d5d1fa4ac62607f8722a61347f3331',
-    'tests/windows/shim_tests.ps1': '24b3afd041c9c29a804f12e6b3f6acc2a7e410cb8dab9994f9dd4f64cea51dfe',
+    'tests/windows/shim_tests.ps1': '3482cea811c5fe3fd598340361ab22cbb26bfc208bdc9890b026dac1716c8538',
 }
 
 

@@ -570,28 +570,28 @@ try {
         $env:FAKE_WSL_INSTALLED = '0'
         Assert-Equal 127 (Invoke-Entry { & $Entry }).Code '127 from the session'
     }
-    Test-Case 'Arguments reach Bash unchanged / Quotes and empty values' {
+    Test-Case 'Arguments reach the session unchanged / Quotes and empty values' {
         $r = Invoke-Entry { & $Entry -c 'printf "<%s>" "$@"' x '' 'a "b" c\' '\\server\x' ('tab' + "`t" + 'nl' + "`n" + 'end') }
         Assert-Equal @('-c', 'printf "<%s>" "$@"', 'x', '', 'a "b" c\', '\\server\x', ('tab' + "`t" + 'nl' + "`n" + 'end')) (Get-Argument $r) 'arguments'
         Assert-True (-not ($r.Calls[2].Arguments -contains 'x')) 'no argument value on the wsl.exe command line'
     }
-    Test-Case 'Arguments reach Bash unchanged / Non-ASCII argument' {
+    Test-Case 'Arguments reach the session unchanged / Non-ASCII argument' {
         Assert-Equal @(($e + $emoji)) (Get-Argument (Invoke-Entry { & $Entry ($e + $emoji) })) 'arguments'
     }
-    Test-Case 'Arguments reach Bash unchanged / No arguments and one empty argument differ' {
+    Test-Case 'Arguments reach the session unchanged / No arguments and one empty argument differ' {
         $r = Invoke-Entry { & $Entry }
         Assert-True (-not ((Get-LaunchCall $r).WslEnv -match 'WRAPPER_WINDOWS_ARGS')) 'no transport variable without arguments'
         Assert-Equal @('') (Get-Argument (Invoke-Entry { & $Entry '' })) 'one empty argument'
     }
-    Test-Case 'Arguments reach Bash unchanged / PowerShell binding of --, numbers and -x:y' {
+    Test-Case 'Arguments reach the session unchanged / PowerShell binding of --, numbers and -x:y' {
         Assert-Equal @('x') (Get-Argument (Invoke-Entry { & $Entry -- x })) 'bare -- is consumed by PowerShell'
         Assert-Equal @('--', 'x', '5', '-x:', 'y') (Get-Argument (Invoke-Entry { & $Entry '--' x 5 -x:y })) 'quoted --, number, -x:y'
     }
-    Test-Case 'Arguments reach Bash unchanged / Oversized arguments' {
+    Test-Case 'Arguments reach the session unchanged / Oversized arguments' {
         Assert-Equal 1 (Get-Argument (Invoke-Entry { & $Entry ('a' * 24572) })).Count 'largest accepted argument'
         Assert-Refused (Invoke-Entry { & $Entry ('a' * 24573) }) 'more than the 32766'
     }
-    Test-Case 'Arguments reach Bash unchanged / Host data commands' {
+    Test-Case 'Arguments reach the session unchanged / Host data commands' {
         foreach ($arguments in @(@('--hull-mirror', 'list'), @('--hull-acl', 'add', 'github.com/octo-org/docs-site'),
                 @('--hull-acl', 'add', '--tunnel', 'github.com'),
                 @('--hull-acl', 'remove', '4985b2a3'), @('--hull-netlog', '--follow'),
@@ -601,7 +601,7 @@ try {
             Assert-Equal $arguments (Get-Argument (Invoke-Entry { & $Entry @arguments })) ('arguments ' + $arguments[0])
         }
     }
-    Test-Case 'Arguments reach Bash unchanged / Unquoted comma' {
+    Test-Case 'Arguments reach the session unchanged / Unquoted comma' {
         Assert-Refused (Invoke-Entry { & $Entry -c true a,b }) 'argument 3 is a list'
     }
     Test-Case 'Environment forwarded by name / Launch settings from PowerShell; Listed variable; Name reserved; Unrelated variable' {

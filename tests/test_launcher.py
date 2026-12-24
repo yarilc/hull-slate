@@ -3696,6 +3696,38 @@ class LauncherCreationTests(LauncherCase):
         self.assertEqual(creates[0][2], 'my-project-10')
         self.assertEqual(creates[1][2], 'my-project-11')
 
+    def test_container_under_a_pre_rename_prefix_is_left_untouched(self):
+        def assert_own_label():
+            create = next(c for c in self.calls() if c[0] == 'create'
+                          and c[c.index('--name') + 1] == 'my-project-1')
+            labels = [create[i + 1] for i, arg in enumerate(create) if arg == '--label']
+            owned = [label for label in labels if label.startswith('io.fixture-shell.')]
+            self.assertEqual(len(owned), 1, labels)
+            name, separator, token = owned[0].partition('=')
+            self.assertEqual(name, 'io.fixture-shell.session')
+            self.assertTrue(separator and token, owned[0])
+
+        with self.subTest(case='listed'):
+            self.log.unlink(missing_ok=True)
+            result = self.run_wrapper(FAKE_NAMES='my-project-0')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.created_names(), ['my-project-1'])
+            self.assertFalse(any('my-project-0' in call for call in self.calls()))
+            assert_own_label()
+
+        with self.subTest(case='behind a failed create'):
+            self.log.unlink(missing_ok=True)
+            result = self.run_wrapper(
+                FAKE_COLLISION='1',
+                FAKE_NAME_LABELS='io.prior-name.session=old-token\nio.prior-name.managed=true',
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.created_names(), ['my-project-0', 'my-project-1'])
+            named = [call for call in self.calls() if 'my-project-0' in call]
+            kinds = [' '.join(call[:2]) if call[0] == 'container' else call[0] for call in named]
+            self.assertEqual(kinds, ['create', 'container exists', 'inspect'])
+            assert_own_label()
+
     def created_names(self):
         return [c[c.index('--name') + 1] for c in self.calls() if c[0] == 'create']
 
