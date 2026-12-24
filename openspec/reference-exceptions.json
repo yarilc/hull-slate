@@ -47,8 +47,8 @@
       "capability": "runtime-image",
       "requirement": "The runtime image starts Bash",
       "kind": "omitted",
-      "reference": "ae36b0909946c3d587d054d4bc8f38434e2af6f570c25afc24ff0c1b24824d3f",
-      "reason": "The OpenCode runtime image starts the agent CLI; `container-session` \"Runtime image entrypoint and home\" states its entrypoint and home."
+      "reference": "f35bfa64762ef87e6b6ba51e443bcbd08c8c2741ce2171fbb33c13501cc1c855",
+      "reason": "The OpenCode runtime image starts the agent CLI; `container-session` \"Runtime image entrypoint\" states its `opencode` entrypoint."
     }
   ]
 }

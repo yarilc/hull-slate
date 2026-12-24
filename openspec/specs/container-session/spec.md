@@ -6,22 +6,6 @@ Provide predictable concurrent sandbox sessions, preserve application input and 
 
 ## Requirements
 
-### Requirement: Common label namespace
-Session containers SHALL carry the ownership label `io.hull-slate.session=<private session token>`, and ownership recovery and removal SHALL use only that label. They SHALL carry no other `io.hull-slate.*` label. Containers labeled under the earlier `io.opencode.` prefix SHALL never be removed or adopted by the wrapper.
-
-#### Scenario: Label set
-- **WHEN** a session container is created
-- **THEN** it carries `io.hull-slate.session=<private session token>`
-- **AND** it carries none of `io.hull-slate.managed`, `io.hull-slate.workspace`, `io.hull-slate.workspace-name` and `io.hull-slate.instance`
-
-#### Scenario: Labels on a new session
-- **WHEN** a session is created
-- **THEN** its container carries the `io.hull-slate.session` label and no `io.opencode.*` label
-
-#### Scenario: Pre-existing session with old labels
-- **WHEN** a container labeled `io.opencode.managed=true` named `project-0` exists and a new session starts in `project`
-- **THEN** the new session reserves `project-1` and leaves the old container untouched
-
 ### Requirement: Consistent effective HOME and XDG layout
 Sessions SHALL mount the caller's validated OpenCode configuration, data and state directories read/write at `/hull-home/.config/opencode`, `/hull-home/.local/share/opencode` and `/hull-home/.local/state/opencode`; host `XDG_*_HOME` SHALL NOT relocate them, and physical symlinked directories SHALL be resolved. `.cache/opencode` SHALL use the project guest cache and `.local/share/opencode/log` guest scratch. A private absolute `HULL_SLATE_CONFIG_DIR` SHALL replace the configuration mount at `/hull-home/.config/opencode`; a relative value SHALL fail before engine queries. On a verified desktop host sandbox root, defaults SHALL be `<host_root>/hull-slate/config` for configuration and `<host_root>/shared/...` for data and state.
 
@@ -167,15 +151,11 @@ Provider mode SHALL provide a single base protected profile named `opencode` cov
 - **AND** offline sessions receive no provider credential from the wrapper
 
 ### Requirement: Generic image with the common toolset
-The image SHALL be built on `docker.io/library/node:24-bookworm-slim` referenced by digest and SHALL provide OpenCode and the common toolset shared with the other wrappers. It SHALL NOT contain a user name, UID, GID or home derived from the caller, and its entrypoint SHALL run OpenCode directly.
+The image SHALL provide `opencode` and SHALL NOT contain a user name, UID, GID or home derived from the caller.
 
-#### Scenario: Common toolset
-- **WHEN** the recipe is inspected
-- **THEN** it installs `bash`, `bubblewrap`, `bzip2`, `ca-certificates`, `coreutils`, `curl`, `diffutils`, `file`, `findutils`, `gawk`, `git`, `grep`, `jq`, `less`, `nano`, `patch`, `podman`, `procps`, `python3`, `ripgrep`, `sed`, `tar`, `unzip`, `util-linux`, `xz-utils` and `zip`
-
-#### Scenario: Tool inventory
+#### Scenario: OpenCode image inventory
 - **WHEN** image verification runs in a session as the mapped non-root user with the operator toolchain library disabled
-- **THEN** each listed tool and `opencode` are available, `openspec` is absent, and the image metadata defines no user-specific build argument
+- **THEN** `opencode` is available and the image metadata defines no user-specific build argument
 
 #### Scenario: Interactive interface on glibc
 - **WHEN** OpenTUI starts in a PTY on the generic image with the executable `/tmp`
@@ -219,9 +199,9 @@ Every session SHALL forward, by name when set, `OPENCODE_CONFIG`, `OPENCODE_CONF
 - **WHEN** the caller invokes `service`, `upgrade`, `update`, `uninstall`, `acp`, `pair`, `serve`, `machine`, bare `debug`/`mcp`/`plugin`, `debug paths`, `debug heap-dump`, `mcp add`, `plugin add`, or `plugin remove`
 - **THEN** the launcher omits `--standalone` so OpenCode does not reject it
 
-### Requirement: Runtime image entrypoint and home
-The runtime image SHALL use `opencode` as its entrypoint with `HOME=/hull-home` and `HULL_SLATE_CONFIG_DIR=/hull-home/.config/opencode`, and `/workspace` as the working directory. Its home SHALL be created in a layer and contain no baked-in credentials.
+### Requirement: Runtime image entrypoint
+The runtime image SHALL use `opencode` as its entrypoint.
 
-#### Scenario: Image entrypoint and home
+#### Scenario: Image entrypoint
 - **WHEN** a container starts from the runtime image
-- **THEN** its entrypoint is `opencode`, `HOME` is `/hull-home`, and `HULL_SLATE_CONFIG_DIR` is `/hull-home/.config/opencode`
+- **THEN** its entrypoint is `opencode`

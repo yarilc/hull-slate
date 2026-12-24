@@ -551,3 +551,10 @@ A handled signal during creation SHALL cancel the client within the shutdown bud
 #### Scenario: Stalled create
 - **WHEN** a signal arrives during creation
 - **THEN** it exits with that status after cleanup
+
+### Requirement: Session containers carry one ownership label
+Each session container SHALL carry `io.hull-slate.session=<private session token>` and no other `io.hull-slate.*` label. The wrapper SHALL treat a container as its own only when it carries that label with the session's token, so a container without it, such as one labeled under a pre-rename prefix, is never removed or adopted.
+
+#### Scenario: Container under a pre-rename prefix
+- **WHEN** a container named `<prefix>-0` carries only pre-rename labels and a session starts in that workspace
+- **THEN** the session reserves `<prefix>-1` and leaves that container untouched
