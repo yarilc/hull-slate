@@ -138,13 +138,16 @@ Every `WORKDIR` in the runtime image recipe SHALL name a directory that an earli
 - **WHEN** the recipe declares a `WORKDIR` that no earlier build step creates
 - **THEN** the credential-free unit suite fails naming the directory
 
-### Requirement: The runtime image sets the default editor
-The runtime image SHALL set the `EDITOR` and `VISUAL` environment variables to `nano`, so commands that open an editor use it without further configuration.
+### Requirement: The runtime image home and working directory
+The runtime image SHALL set `HOME=/hull-home`, created in a layer, and use `/workspace` as its working directory. The image home SHALL hold no credentials.
 
-#### Scenario: Editor variables inside the container
-- **WHEN** a user runs `echo "$EDITOR" "$VISUAL"` in a container started from the runtime image
-- **THEN** both values are `nano`
+#### Scenario: Image home
+- **WHEN** a container is started from the runtime image
+- **THEN** `HOME` is `/hull-home`, the working directory is `/workspace`, and `/hull-home` holds no credentials
 
-#### Scenario: Host editor is not forwarded
-- **WHEN** the host sets `EDITOR` to an editor that the runtime image does not provide
-- **THEN** the container still sets `EDITOR` and `VISUAL` to `nano`
+### Requirement: The runtime image provides the common toolset
+The runtime image SHALL install the Debian packages `bash`, `bzip2`, `ca-certificates`, `coreutils`, `curl`, `diffutils`, `file`, `findutils`, `gawk`, `git`, `grep`, `jq`, `less`, `patch`, `podman`, `procps`, `ripgrep`, `sed`, `tar`, `unzip`, `util-linux`, `xz-utils` and `zip`. Python 3, Bubblewrap and `nano` have requirements of their own.
+
+#### Scenario: Common toolset
+- **WHEN** the image recipe is inspected
+- **THEN** it installs every listed package
