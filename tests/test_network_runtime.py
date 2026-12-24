@@ -168,6 +168,10 @@ class NetworkRuntime(unittest.TestCase):
     def assert_success(self, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def sessions(self):
+        """Session directories left in the runtime directory; retained traffic logs stay in netlog/."""
+        return (path for path in self.runtime.iterdir() if path.name != 'netlog')
+
     def test_leftover_delegation_opt_in_and_other_values(self):
         # Host Podman delegation was removed: exact HULL_SLATE_PODMAN=1 stops
         # every launch in all modes, and other values or the old socket override are ignored.
@@ -379,7 +383,7 @@ sys.exit(37)
                     cli_version = re.search(r'^ARG OPENCODE_VERSION=(\S+)$',
                                             (ROOT / 'Containerfile').read_text(), re.MULTILINE)[1]
                     self.assertEqual(result.stdout.strip(), f'opencode v{cli_version}')
-            self.assertFalse(list(self.runtime.iterdir()))
+            self.assertFalse(list(self.sessions()))
 
     def test_actual_opencode_shell_tool_with_synthetic_chat_api(self):
         context, environment = self.provider_fixture()
