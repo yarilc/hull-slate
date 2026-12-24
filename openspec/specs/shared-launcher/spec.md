@@ -316,3 +316,10 @@ Each wrapper's `<wrapper>-container.sh` SHALL only set the shell options, keep t
 #### Scenario: Help without readlink
 - **WHEN** `--hull-help` runs on a host without readlink, Podman or timeout
 - **THEN** the help is printed and the exit status is 0
+
+### Requirement: Agent session settings win over toolchain variables
+The launcher core SHALL apply the agent part's fixed session settings after toolchain and forwarded variables, so those settings keep their values. A toolchain recipe SHALL NOT override them.
+
+#### Scenario: Toolchain sets an agent setting
+- **WHEN** a toolchain sets a variable the agent part fixes
+- **THEN** the session keeps the agent part's value

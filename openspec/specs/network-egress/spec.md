@@ -885,7 +885,7 @@ After a TLS 1.3 HelloRetryRequest, the trusted proxy SHALL validate the second C
 - **THEN** the tunnel is rejected and the held data is discarded without unchecked forwarding
 - **AND** unrelated streams continue within existing multiplex bounds
 
-### Requirement: Runtime modes with an offline default
+### Requirement: Runtime modes with a profile default
 The wrapper SHALL accept `HULL_SLATE_NETWORK=offline|mirror|provider|unrestricted`, with `provider` accepted only for a profile that declares authentication methods. An unset or empty mode SHALL select `provider` with authentication methods and `offline` otherwise. `mirror` SHALL require explicit selection or a validated saved choice. Other values SHALL fail before image operations. Only explicit `unrestricted` SHALL remove the boundary; session-writable configuration SHALL NOT broaden it.
 
 #### Scenario: Default and invalid selection
@@ -915,3 +915,10 @@ The wrapper SHALL accept `HULL_SLATE_NETWORK=offline|mirror|provider|unrestricte
 #### Scenario: Toolchains or workspace request mirror profiles in offline mode
 - **WHEN** the effective mode is offline and a workspace or toolchain names mirror profiles
 - **THEN** the session starts without the mirror, relay egress descriptor or external access
+
+### Requirement: Other provider upstreams need named profiles
+Provider mode SHALL admit only the selected profile's hosts. Other upstreams, endpoints and gateways SHALL need separately named, approved profiles; a base profile SHALL NOT be extended in place, and writable settings, keys and extensions SHALL NOT add hosts. Browser callbacks SHALL open no port or host-network exception.
+
+#### Scenario: Other upstream
+- **WHEN** settings name another host
+- **THEN** it is denied, adding no host

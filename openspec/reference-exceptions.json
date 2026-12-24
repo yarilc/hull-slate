@@ -6,7 +6,7 @@
       "requirement": "Offline is the default runtime mode",
       "kind": "omitted",
       "reference": "2837846e9434aa89a9e469373a079a9bf233beffb601989cee10c3d2b68fa5bf",
-      "reason": "OpenCode declares authentication methods, so the shared rule defaults to provider mode and `Runtime modes with an offline default` states it."
+      "reason": "OpenCode declares authentication methods, so the shared rule defaults to provider mode and `Runtime modes with a profile default` states it."
     },
     {
       "capability": "network-egress",
@@ -48,7 +48,7 @@
       "requirement": "The runtime image starts Bash",
       "kind": "omitted",
       "reference": "ae36b0909946c3d587d054d4bc8f38434e2af6f570c25afc24ff0c1b24824d3f",
-      "reason": "The OpenCode runtime image starts the agent CLI."
+      "reason": "The OpenCode runtime image starts the agent CLI; `container-session` \"Runtime image entrypoint and home\" states its entrypoint and home."
     }
   ]
 }
